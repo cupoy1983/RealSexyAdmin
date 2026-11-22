@@ -171,25 +171,32 @@ def _build_cat_nodes(
 
     by_cid = {_to_int(c.get("cid")): c for c in cats if isinstance(c, dict)}
     by_parent_name: dict[tuple[int, str], dict[str, Any]] = {}
-    for c in cats:
+    # 快麦同一父节点下的兄弟顺序 = 它们在返回数组里的下标；用于渲染时还原快麦界面顺序。
+    sort_by_cid: dict[int, int] = {}
+    for index, c in enumerate(cats):
         if isinstance(c, dict):
             by_parent_name.setdefault((_to_int(c.get("parentCid")), str(c.get("name") or "")), c)
+            sort_by_cid.setdefault(_to_int(c.get("cid")), index)
 
     nodes: dict[int, dict[str, Any]] = {}
 
     def ensure(
         cid: int, parent_cid: int, name: str, level: int, full_path: str,
-        inferred: bool, raw: dict[str, Any] | None = None,
+        inferred: bool, raw: dict[str, Any] | None = None, sort_order: int | None = None,
     ) -> dict[str, Any]:
         if cid in nodes:
             return nodes[cid]
         raw = raw or {}
+        # 真实节点取快麦返回下标；补链节点没有下标，排在同层真实节点之后。
+        if sort_order is None:
+            sort_order = sort_by_cid.get(cid, 1000000 + cid % 100000)
         node = {
             "cid": cid,
             "parent_cid": parent_cid,
             "name": name,
             "level": level,
             "full_name_path": full_path,
+            "sort_order": sort_order,
             "root_cid": root_cid,
             "source": "fullname_backfill" if inferred else "api",
             "is_inferred": inferred,
@@ -352,6 +359,7 @@ async def _rebuild(
         db.add(SellerCatModel(
             cid=node["cid"], parent_cid=node["parent_cid"], name=node["name"],
             level=node["level"], full_name_path=node["full_name_path"],
+            sort_order=node["sort_order"],
             root_cid=node["root_cid"], source=node["source"], is_inferred=node["is_inferred"],
             km_created=node["km_created"], km_modified=node["km_modified"],
             created_id=uid, updated_id=uid,

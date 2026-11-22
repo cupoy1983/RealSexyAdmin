@@ -25,6 +25,9 @@ class SellerCatModel(ModelMixin, UserMixin):
     name: Mapped[str] = mapped_column(String(128), nullable=False, comment="分类名称")
     level: Mapped[int] = mapped_column(Integer, default=1, nullable=False, comment="层级(1为一级)")
     full_name_path: Mapped[str] = mapped_column(Text, default="", nullable=False, comment="物化路径(以/分隔)")
+    sort_order: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False, comment="快麦返回顺序(同级内按下标排,越小越靠前)"
+    )
     root_cid: Mapped[int | None] = mapped_column(BigInteger, default=None, nullable=True, comment="所属一级根cid")
     source: Mapped[str] = mapped_column(String(32), default="api", nullable=False, comment="来源(api/fullname_backfill)")
     is_inferred: Mapped[bool] = mapped_column(default=False, nullable=False, comment="是否补链推断节点")

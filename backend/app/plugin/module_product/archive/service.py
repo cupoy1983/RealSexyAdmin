@@ -72,7 +72,7 @@ class ProductArchiveService:
             (
                 await self.db.scalars(
                     select(SellerCatModel).where(SellerCatModel.is_deleted.is_(False)).order_by(
-                        SellerCatModel.level, SellerCatModel.cid
+                        SellerCatModel.level, SellerCatModel.sort_order, SellerCatModel.cid
                     )
                 )
             ).all()

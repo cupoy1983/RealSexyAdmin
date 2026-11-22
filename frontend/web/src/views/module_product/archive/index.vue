@@ -81,7 +81,8 @@
         </div>
       </div>
 
-      <ElTable :data="data" v-loading="loading" border stripe height="100%">
+      <div style="flex: 1; min-height: 0; display: flex">
+        <ElTable :data="data" v-loading="loading" border stripe height="100%">
         <ElTableColumn prop="outer_id" label="商家编码" min-width="150" show-overflow-tooltip />
         <ElTableColumn prop="title" label="商品名称" min-width="180" show-overflow-tooltip />
         <ElTableColumn prop="price_output" label="销售价" width="100" />
@@ -95,32 +96,37 @@
         <ElTableColumn prop="last_writeback_at" label="最近写回" width="168" show-overflow-tooltip />
         <ElTableColumn label="操作" width="140" fixed="right" align="center">
           <template #default="{ row }">
-            <ElButton
-              v-hasPerm="['module_product:archive:update']"
-              link
-              type="primary"
-              @click="handleEdit(row)"
-            >
-              编辑
-            </ElButton>
-            <ElButton
-              v-hasPerm="['module_product:archive:delete']"
-              link
-              type="danger"
-              @click="handleDelete(row)"
-            >
-              删除
-            </ElButton>
+            <div style="display: flex; align-items: center; justify-content: center; gap: 10px">
+              <ElButton
+                v-hasPerm="['module_product:archive:update']"
+                link
+                type="primary"
+                @click="handleEdit(row)"
+              >
+                编辑
+              </ElButton>
+              <ElButton
+                v-hasPerm="['module_product:archive:delete']"
+                link
+                type="danger"
+                @click="handleDelete(row)"
+              >
+                删除
+              </ElButton>
+            </div>
           </template>
         </ElTableColumn>
-      </ElTable>
+        </ElTable>
+      </div>
 
-      <FaPagination
-        v-model:page="query.page_no"
-        v-model:limit="query.page_size"
-        :total="total"
-        @pagination="loadData"
-      />
+      <div style="flex: 0 0 auto">
+        <FaPagination
+          v-model:page="query.page_no"
+          v-model:limit="query.page_size"
+          :total="total"
+          @pagination="loadData"
+        />
+      </div>
     </ElCard>
 
     <ElDialog v-model="editVisible" title="编辑商品" width="680px" :close-on-click-modal="false">
@@ -258,6 +264,8 @@ async function handleSync() {
   try {
     const res = await ArchiveAPI.manualSync(selectedRootCid.value);
     ElMessage.success(`同步完成：${res.data.data?.item_count ?? 0} 个商品`);
+    // 同步重建了本地副本：回到第 1 页再刷新右表，确保立刻看到新数据。
+    query.page_no = 1;
     await Promise.all([loadRootCats(), loadTree(), loadData()]);
   } finally {
     syncLoading.value = false;
