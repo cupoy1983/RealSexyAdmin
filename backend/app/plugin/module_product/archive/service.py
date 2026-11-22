@@ -12,7 +12,7 @@ from app.core.exceptions import CustomException
 from app.utils.common_util import search_to_dict
 
 from .crud import ItemCRUD
-from .kuaimai_sync import manual_sync
+from .kuaimai_sync import fetch_live_root_cats, manual_sync
 from .kuaimai_writeback import writeback
 from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel
 from .schema import (
@@ -61,6 +61,10 @@ class ProductArchiveService:
             {"cid": r.cid, "name": r.name, "child_count": counts.get(r.cid, 0)}
             for r in roots
         ]
+
+    async def remote_root_cats(self) -> list[dict[str, Any]]:
+        """快麦实时一级根类目（同步下拉用）；不读本地副本。"""
+        return await fetch_live_root_cats(self.redis)
 
     async def cat_tree(self) -> list[SellerCatNodeSchema]:
         """左树：按 parent_cid 组装，支持点击展开子类目（B4）。"""

@@ -25,6 +25,16 @@ from .service import ProductArchiveService
 ArchiveRouter = APIRouter(route_class=OperationLogRoute, prefix="/archive", tags=["商品档案"])
 
 
+@ArchiveRouter.get("/remote-root-cats", summary="快麦实时一级根类目（同步下拉用）", response_model=ResponseSchema[list[dict]])
+async def get_remote_root_cats_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:query"]))],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis, Depends(redis_getter)],
+) -> JSONResponse:
+    result = await ProductArchiveService(auth, db, redis).remote_root_cats()
+    return SuccessResponse(data=result, msg="查询快麦根类目成功")
+
+
 @ArchiveRouter.get("/root-cats", summary="已同步的一级根类目", response_model=ResponseSchema[list[dict]])
 async def get_root_cats_controller(
     auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:query"]))],

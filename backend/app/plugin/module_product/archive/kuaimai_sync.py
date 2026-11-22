@@ -58,6 +58,28 @@ def _to_int(value: Any, default: int = 0) -> int:
         return default
 
 
+async def fetch_live_root_cats(redis: Redis) -> list[dict[str, Any]]:
+    """快麦实时一级根类目：供同步下拉使用，不写库、不读本地副本。"""
+    cats = await KuaimaiClient(redis).get_seller_cats()
+    roots: list[dict[str, Any]] = []
+    for row in cats:
+        if not isinstance(row, dict) or row.get("parentCid") is None:
+            continue
+        cid = _to_int(row.get("cid"))
+        # 只允许 parentCid=0 的真根；cid=0 是占位行，cid=-1 是快麦内置「未分类」根，必须保留。
+        if cid == 0 or _to_int(row.get("parentCid")) != 0:
+            continue
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        child_count = sum(
+            1 for child in cats
+            if isinstance(child, dict) and _to_int(child.get("parentCid")) == cid
+        )
+        roots.append({"cid": cid, "name": name, "child_count": child_count})
+    return sorted(roots, key=lambda item: (item["name"], item["cid"]))
+
+
 def _to_float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None

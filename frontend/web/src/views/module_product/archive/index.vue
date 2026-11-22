@@ -1,9 +1,9 @@
 <!-- 商品档案：左商品分类树（来自快麦）+ 右商品表（手动按根同步，编辑/停用写回快麦） -->
 <template>
-  <div class="fa-full-height flex gap-3">
-    <ElCard class="fa-table-card" style="width: 280px; flex: 0 0 280px">
+  <div class="fa-full-height" style="display: flex; flex-direction: row; gap: 12px">
+    <ElCard class="fa-table-card" style="width: 280px; flex: 0 0 280px; min-height: 0">
       <template #header>
-        <div class="flex items-center justify-between">
+        <div style="display: flex; align-items: center; justify-content: space-between">
           <span>商品类目</span>
           <ElButton
             v-hasPerm="['module_product:archive:sync']"
@@ -22,7 +22,7 @@
         v-model="selectedRootCid"
         placeholder="请选择根类目"
         clearable
-        class="w-full mb-2"
+        style="flex: 0 0 auto; width: 100%; margin-bottom: 8px"
       >
         <ElOption
           v-for="root in rootCats"
@@ -32,26 +32,28 @@
         />
       </ElSelect>
 
-      <ElTree
-        :data="catTree"
-        node-key="cid"
-        :props="{ label: 'name', children: 'children' }"
-        :expand-on-click-node="true"
-        :default-expanded-keys="expandedRoots"
-        highlight-current
-        empty-text="尚未同步类目，请先选择根类目并点击同步"
-      >
-        <template #default="{ data }">
-          <span class="tree-node">
-            <span>{{ data.name }}</span>
-            <ElTag v-if="data.is_inferred" size="small" type="info" class="ml-1">补链</ElTag>
-          </span>
-        </template>
-      </ElTree>
+      <div style="flex: 1; min-height: 0; overflow-y: auto">
+        <ElTree
+          :data="catTree"
+          node-key="cid"
+          :props="{ label: 'name', children: 'children' }"
+          :expand-on-click-node="true"
+          :default-expanded-keys="expandedRoots"
+          highlight-current
+          empty-text="尚未同步类目，请先选择根类目并点击同步"
+        >
+          <template #default="{ data }">
+            <span class="tree-node">
+              <span>{{ data.name }}</span>
+              <ElTag v-if="data.is_inferred" size="small" type="info" class="ml-1">补链</ElTag>
+            </span>
+          </template>
+        </ElTree>
+      </div>
     </ElCard>
 
-    <ElCard class="fa-table-card" style="flex: 1; min-width: 0">
-      <div class="flex items-center gap-2 mb-3">
+    <ElCard class="fa-table-card" style="flex: 1; min-width: 0; min-height: 0">
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px">
         <ElInput
           v-model="searchForm.title"
           placeholder="商品名称"
@@ -70,7 +72,7 @@
         <ElButton @click="handleReset">重置</ElButton>
         <ElButton :loading="loading" @click="loadData">刷新</ElButton>
 
-        <div class="ml-auto flex items-center gap-2">
+        <div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
           <ElTooltip content="主商家编码前缀与自增规则尚未给出（ADR-0046 决策 7），本期不实现新增；请在快麦 ERP 新建后同步">
             <span>
               <ElButton v-hasPerm="['module_product:archive:create']" type="primary" disabled>新增</ElButton>
@@ -203,8 +205,16 @@ function stateTagType(state?: string): "info" | "warning" | "success" | "danger"
 }
 
 async function loadRootCats() {
-  const res = await ArchiveAPI.listRootCats();
-  rootCats.value = res.data.data ?? [];
+  try {
+    const res = await ArchiveAPI.listRemoteRootCats();
+    rootCats.value = res.data.data ?? [];
+    if (!rootCats.value.length) {
+      ElMessage.warning("快麦未返回可同步的一级根类目");
+    }
+  } catch {
+    rootCats.value = [];
+    ElMessage.error("拉取快麦一级类目失败，请稍后重试");
+  }
 }
 
 async function loadTree() {

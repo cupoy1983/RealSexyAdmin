@@ -88,6 +88,13 @@ export interface ArchiveUpdateForm {
 }
 
 const ArchiveAPI = {
+  listRemoteRootCats() {
+    return request<ApiResponse<RootCat[]>>({
+      url: `${ARCHIVE_API_PATH}/remote-root-cats`,
+      method: "get",
+    });
+  },
+
   listRootCats() {
     return request<ApiResponse<RootCat[]>>({
       url: `${ARCHIVE_API_PATH}/root-cats`,
