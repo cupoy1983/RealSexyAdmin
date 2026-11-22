@@ -183,7 +183,7 @@ def upgrade() -> None:
     sa.Column('id', sa.Integer(), autoincrement=True, nullable=False, comment='主键ID'),
     sa.Column('item_id', sa.Integer(), nullable=False, comment='商品表ID'),
     sa.Column('seller_cat_cid', sa.BigInteger(), nullable=False, comment='分类cid'),
-    sa.Column('full_name_path', sa.Text(), nullable=False, comment='fullName路径(原文)'),
+    sa.Column('full_name_path', sa.String(length=512), nullable=False, comment='fullName路径(原文)'),
     sa.Column('ordinal', sa.Integer(), nullable=False, comment='路径序号'),
     sa.Column('is_leaf', sa.Boolean(), nullable=False, comment='是否末级路径'),
     sa.ForeignKeyConstraint(['item_id'], ['epc_item.id'], name=op.f('fk_epc_item_seller_cat_item_id_epc_item'), onupdate='CASCADE', ondelete='CASCADE'),

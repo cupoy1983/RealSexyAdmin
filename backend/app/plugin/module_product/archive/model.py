@@ -100,7 +100,9 @@ class ItemSellerCatModel(MappedBase):
         nullable=False, comment="商品表ID",
     )
     seller_cat_cid: Mapped[int] = mapped_column(BigInteger, nullable=False, comment="分类cid")
-    full_name_path: Mapped[str] = mapped_column(Text, nullable=False, comment="fullName路径(原文)")
+    # 参与 UniqueConstraint，MySQL 不允许 TEXT 无前缀入唯一键（实测报错 1170）；
+    # 快麦 fullName 原文实测最长 31 字符，String(512) 留足余量。
+    full_name_path: Mapped[str] = mapped_column(String(512), nullable=False, comment="fullName路径(原文)")
     ordinal: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="路径序号")
     is_leaf: Mapped[bool] = mapped_column(default=False, nullable=False, comment="是否末级路径")
 
