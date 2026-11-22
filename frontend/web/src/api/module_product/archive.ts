@@ -1,0 +1,144 @@
+import { request } from "@utils";
+
+const ARCHIVE_API_PATH = "/product/archive";
+
+export interface SellerCatNode {
+  cid?: number;
+  parent_cid?: number;
+  name?: string;
+  level?: number;
+  full_name_path?: string;
+  root_cid?: number;
+  is_inferred?: boolean;
+  children?: SellerCatNode[];
+}
+
+export interface RootCat {
+  cid?: number;
+  name?: string;
+  child_count?: number;
+}
+
+export interface SyncResult {
+  batch_id?: string;
+  root_cid?: number;
+  root_name?: string;
+  status?: string;
+  item_count?: number;
+  cat_count?: number;
+  message?: string;
+}
+
+export interface ArchiveSku extends BaseType {
+  sys_sku_id?: number;
+  sku_outer_id?: string;
+  properties_name?: string;
+  sku_pic_path?: string;
+  price_output?: number;
+  purchase_price?: number;
+  active_status?: number;
+  ordinal?: number;
+}
+
+export interface ArchiveItem extends BaseType {
+  sys_item_id?: number;
+  outer_id?: string;
+  title?: string;
+  pic_path?: string;
+  extend_pics?: string[];
+  price_output?: number;
+  purchase_price?: number;
+  active_status?: number;
+  cat_id?: number;
+  seller_cats_snapshot?: unknown[];
+  root_cid?: number;
+  sync_batch_id?: string;
+  km_created?: number;
+  km_modified?: number;
+  pub_state?: string;
+  last_writeback_at?: string;
+  status?: number;
+  skus?: ArchiveSku[];
+  cat_paths?: string[];
+}
+
+export interface ArchiveQuery extends PageQuery {
+  title?: string;
+  outer_id?: string;
+  root_cid?: number;
+  pub_state?: string;
+  status?: number;
+}
+
+export interface SkuPatch {
+  id: number;
+  price_output?: number;
+  purchase_price?: number;
+  sku_pic_path?: string;
+  active_status?: number;
+}
+
+export interface ArchiveUpdateForm {
+  title?: string;
+  price_output?: number;
+  purchase_price?: number;
+  pic_path?: string;
+  extend_pics?: string[];
+  skus?: SkuPatch[];
+}
+
+const ArchiveAPI = {
+  listRootCats() {
+    return request<ApiResponse<RootCat[]>>({
+      url: `${ARCHIVE_API_PATH}/root-cats`,
+      method: "get",
+    });
+  },
+
+  listCatTree() {
+    return request<ApiResponse<SellerCatNode[]>>({
+      url: `${ARCHIVE_API_PATH}/cat-tree`,
+      method: "get",
+    });
+  },
+
+  listItems(query: ArchiveQuery) {
+    return request<ApiResponse<PageResult<ArchiveItem>>>({
+      url: `${ARCHIVE_API_PATH}/list`,
+      method: "get",
+      params: query,
+    });
+  },
+
+  detailItem(id: number) {
+    return request<ApiResponse<ArchiveItem>>({
+      url: `${ARCHIVE_API_PATH}/detail/${id}`,
+      method: "get",
+    });
+  },
+
+  manualSync(root_cid: number) {
+    return request<ApiResponse<SyncResult>>({
+      url: `${ARCHIVE_API_PATH}/manual-sync`,
+      method: "post",
+      data: { root_cid },
+    });
+  },
+
+  updateItem(id: number, body: ArchiveUpdateForm) {
+    return request<ApiResponse>({
+      url: `${ARCHIVE_API_PATH}/update/${id}`,
+      method: "put",
+      data: body,
+    });
+  },
+
+  deactivateItem(id: number) {
+    return request<ApiResponse>({
+      url: `${ARCHIVE_API_PATH}/delete/${id}`,
+      method: "delete",
+    });
+  },
+};
+
+export default ArchiveAPI;

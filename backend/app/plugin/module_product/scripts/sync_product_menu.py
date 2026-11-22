@@ -1,0 +1,193 @@
+"""把「商品中心 / 商品档案」菜单同步进系统（幂等）。
+
+结构：
+    商品中心（目录，/product）
+    └── 商品档案（页面，左商品分类树 + 右商品表）
+        └── 按钮：查询 / 同步 / 编辑 / 删除 / 新增
+
+    新增按钮虽然按 ADR-0046 决策 7 置灰，但权限点照建；等编码规则给齐后
+    只需放开按钮，不必再改菜单。
+
+行为：按 (name, parent_id) 判重，已存在则更新字段；权限授给 ADMIN/SUPER_ADMIN，
+可用 --role 追加。不删除任何既有菜单。
+
+用法（在 backend 目录下执行）：
+    python app/plugin/module_product/scripts/sync_product_menu.py
+    python app/plugin/module_product/scripts/sync_product_menu.py --role SUPER_ADMIN
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parents[4]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from sqlalchemy import false, select, text  # noqa: E402
+
+from app.core.base_model import MappedBase  # noqa: E402
+from app.core.database import async_db_session  # noqa: E402
+from app.core.logger import logger  # noqa: E402
+from app.modules.system.menu.model import MenuModel  # noqa: E402
+from app.utils.import_util import ImportUtil  # noqa: E402
+
+ImportUtil.find_models(MappedBase)
+
+DEFAULT_MANAGE_ROLE_CODES = ["SUPER_ADMIN", "ADMIN"]
+
+# (名称, 路由名, 路径, 组件, 图标, 顺序, [(按钮名, 权限串)])
+PAGES = [
+    (
+        "商品档案",
+        "ProductArchive",
+        "archive",
+        "module_product/archive/index",
+        "ri:archive-line",
+        1,
+        [
+            ("查询", "module_product:archive:query"),
+            ("同步", "module_product:archive:sync"),
+            ("编辑", "module_product:archive:update"),
+            ("删除", "module_product:archive:delete"),
+            ("新增", "module_product:archive:create"),
+            ("详情", "module_product:archive:detail"),
+        ],
+    ),
+]
+
+
+async def find_or_create(session, *, name: str, route_path: str | None, parent_id: int | None, defaults: dict):
+    """按 (name, parent_id) 查找菜单，不存在则创建。返回 (菜单对象, 是否新建)"""
+    stmt = select(MenuModel).where(
+        MenuModel.name == name,
+        MenuModel.is_deleted == false(),
+        MenuModel.parent_id.is_(parent_id) if parent_id is None else MenuModel.parent_id == parent_id,
+    )
+    exists = (await session.execute(stmt)).scalars().first()
+    if exists:
+        for key, value in defaults.items():
+            setattr(exists, key, value)
+        await session.flush()
+        return exists, False
+
+    menu = MenuModel(name=name, route_path=route_path, parent_id=parent_id, **defaults)
+    session.add(menu)
+    await session.flush()
+    return menu, True
+
+
+async def grant_roles(session, role_codes: list[str], menu_ids: list[int]) -> None:
+    """把菜单授权给指定角色（sys_role_menus 关联表）"""
+    for code in dict.fromkeys(role_codes):
+        role_id = (
+            await session.execute(text("SELECT id FROM sys_role WHERE code = :code AND is_deleted = 0"), {"code": code})
+        ).scalar()
+        if not role_id:
+            logger.warning(f"角色不存在，跳过授权: {code}")
+            continue
+        inserted = 0
+        for menu_id in menu_ids:
+            exists = (
+                await session.execute(
+                    text("SELECT 1 FROM sys_role_menus WHERE role_id = :rid AND menu_id = :mid"),
+                    {"rid": role_id, "mid": menu_id},
+                )
+            ).scalar()
+            if exists:
+                continue
+            await session.execute(
+                text("INSERT INTO sys_role_menus (role_id, menu_id) VALUES (:rid, :mid)"),
+                {"rid": role_id, "mid": menu_id},
+            )
+            inserted += 1
+        logger.info(f"角色 {code} 新增菜单授权 {inserted} 条")
+
+
+async def sync_menu_tree(session, role_codes: list[str]) -> dict:
+    stats = {"created": 0, "skipped": 0}
+    root, created = await find_or_create(
+        session,
+        name="商品中心",
+        route_path="/product",
+        parent_id=None,
+        defaults={
+            "type": 1,
+            "icon": "ri:box-3-line",
+            "order": 8,
+            "route_name": "Product",
+            "redirect": "/product/archive",
+            "title": "商品中心",
+            "always_show": True,
+            "description": "商品档案与快麦 ERP 商品同步",
+            "scope": "web",
+        },
+    )
+    stats["created" if created else "skipped"] += 1
+    menu_ids = [root.id]
+
+    for page_name, route_name, path, component, icon, order, buttons in PAGES:
+        page, created = await find_or_create(
+            session,
+            name=page_name,
+            route_path=path,
+            parent_id=root.id,
+            defaults={
+                "type": 2,
+                "icon": icon,
+                "order": order,
+                "permission": buttons[0][1] if buttons else None,
+                "route_name": route_name,
+                "component_path": component,
+                "title": page_name,
+                "description": page_name,
+                "always_show": False,
+                "scope": "web",
+            },
+        )
+        stats["created" if created else "skipped"] += 1
+        menu_ids.append(page.id)
+
+        for btn_order, (btn_label, btn_permission) in enumerate(buttons, start=1):
+            btn, btn_created = await find_or_create(
+                session,
+                name=btn_label,
+                route_path=None,
+                parent_id=page.id,
+                defaults={
+                    "type": 3,
+                    "order": btn_order,
+                    "permission": btn_permission,
+                    "title": btn_label,
+                    "description": btn_label,
+                    "scope": "web",
+                },
+            )
+            stats["created" if btn_created else "skipped"] += 1
+            menu_ids.append(btn.id)
+
+    await grant_roles(session, [*DEFAULT_MANAGE_ROLE_CODES, *role_codes], menu_ids)
+    return stats
+
+
+async def main(role_codes: list[str]) -> int:
+    async with async_db_session() as session:
+        try:
+            stats = await sync_menu_tree(session, role_codes)
+            await session.commit()
+            logger.info(f"✅ 商品中心菜单同步完成: 新建 {stats['created']} 个节点，跳过 {stats['skipped']} 个已存在节点")
+        except Exception as e:
+            await session.rollback()
+            logger.error(f"❌ 商品中心菜单同步失败，已回滚: {e!s}")
+            raise
+    return 0
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="同步商品中心菜单")
+    parser.add_argument("--role", action="append", default=[], help="按角色编码追加授权，可重复传入")
+    args = parser.parse_args()
+    sys.exit(asyncio.run(main(args.role)))

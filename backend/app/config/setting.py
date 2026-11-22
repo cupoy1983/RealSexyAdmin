@@ -173,6 +173,8 @@ class Settings(BaseSettings):
     # ================================================= #
     KUAIMAI_APP_KEY: str = ""  # 快麦 ERP AppKey
     KUAIMAI_APP_SECRET: str = ""  # 快麦 ERP AppSecret
+    KUAIMAI_ACCESS_TOKEN: str = ""  # 快麦 ERP Access Token
+    KUAIMAI_REFRESH_TOKEN: str = ""  # 快麦 ERP Refresh Token
     WECOM_WEBHOOK_URL: str = ""  # 企业微信群机器人 webhook 地址
     WECOM_WEBHOOK_SECRET: str = ""  # 企业微信群机器人 webhook 密钥
 

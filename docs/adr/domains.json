@@ -33,6 +33,18 @@
       "context": "docs/internal/CONTEXT.md",
       "origin": "0001–0018 从兄弟 clone RealSexy-OA 合并进来，号未改"
     },
+    "product": {
+      "label": "商品",
+      "code_dirs": [
+        "backend/app/plugin/module_product",
+        "backend/tests/module_product",
+        "backend/tests/live/product",
+        "frontend/web/src/views/module_product",
+        "frontend/web/src/api/module_product"
+      ],
+      "context": "docs/product/CONTEXT.md",
+      "origin": "本仓新建域（2026-11-21）：对接快麦 ERP 与 1688 采集，表前缀 epc_ 为 ecommerce_product_center 缩写，不表示归属电商域"
+    },
     "system": {
       "label": "全局",
       "code_dirs": [],

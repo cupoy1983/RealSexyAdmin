@@ -1,0 +1,414 @@
+"""手动同步引擎：快麦全量拉取 → 分类树补链 → 按根过滤 → 单事务重建本地从属副本。
+
+不新增任何调度、定时器或重试；一次按钮 = 一次快照 = 一次重建（ADR-0046、设计文档第五节）。
+失败时抛异常让请求级事务整批回滚，不留半套数据或悬挂 running 批次。
+"""
+
+import asyncio
+import hashlib
+import json
+import uuid
+from datetime import datetime
+from typing import Any
+
+from redis.asyncio import Redis
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.base_schema import AuthSchema
+from app.core.exceptions import CustomException
+from app.plugin.infra.integration.kuaimai_client import KuaimaiClient
+
+from .model import (
+    ClassifyDictModel,
+    ItemModel,
+    ItemSellerCatModel,
+    ItemSkuModel,
+    SellerCatModel,
+    SyncBatchModel,
+)
+
+_PAGE_SIZE = 200  # 快麦单页硬上限，超过报参数错误
+_MAX_PAGES = 10  # 保护闸：本期账套 581 条 = 3 页，翻倍留余量，超了宁可失败不静默截断
+
+# 同根同步并发闸：进程内锁即可（手动按钮低频、单进程后端）；跨 worker 场景
+# 由 SyncBatchModel 的 running 记录做审计，不做分布式锁（本期无调度、无多 worker 同步）。
+_SYNC_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _lock_for(root_cid: int) -> asyncio.Lock:
+    lock = _SYNC_LOCKS.get(root_cid)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SYNC_LOCKS[root_cid] = lock
+    return lock
+
+
+def _to_int(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    if not text:
+        return default
+    try:
+        return int(float(text))
+    except ValueError:
+        return default
+
+
+def _to_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_ts(value: Any) -> int | None:
+    """快麦 created/modified 既可能是时间戳也可能是日期串，统一成秒级整数。"""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return int(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        number = int(float(text))
+        return number if number > 0 else None
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try:
+            return int(datetime.strptime(text[:19], fmt).timestamp())
+        except ValueError:
+            continue
+    return None
+
+
+def _json_load(value: Any, default: Any = None) -> Any:
+    if isinstance(value, (list, dict)):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return default
+    try:
+        return json.loads(value)
+    except (ValueError, TypeError):
+        return default
+
+
+def _fullname_paths(item: dict[str, Any]) -> list[list[str]]:
+    """sellerCats[].fullName 实测是 JSON 字符串（如 '["未分类"]'），先 loads 再过滤。"""
+    rows = item.get("sellerCats") or []
+    if not isinstance(rows, list):
+        return []
+    paths: list[list[str]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        names = _json_load(row.get("fullName"))
+        if isinstance(names, list):
+            cleaned = [str(x).strip() for x in names if str(x).strip()]
+            if cleaned:
+                paths.append(cleaned)
+        elif isinstance(row.get("fullName"), str) and str(row["fullName"]).strip():
+            paths.append([str(row["fullName"]).strip()])
+    return paths
+
+
+def _inferred_cid(path_key: str) -> int:
+    """补链节点的伪 cid：用负数，保证永远不与快麦真实 cid 撞唯一键。"""
+    return -int(hashlib.md5(path_key.encode("utf-8")).hexdigest()[:12], 16)
+
+
+def _real_ancestor_path(cid: int, by_cid: dict[int, dict[str, Any]]) -> list[str]:
+    """真实节点沿 parentCid 上溯到根；父级不在返回集（57 个孤儿）时返回从孤儿起的名字链。"""
+    path: list[str] = []
+    seen: set[int] = set()
+    current = by_cid.get(cid)
+    while current and cid not in seen:
+        seen.add(cid)
+        path.append(str(current.get("name") or ""))
+        parent = _to_int(current.get("parentCid"))
+        if parent == 0:
+            break
+        cid = parent
+        current = by_cid.get(cid)
+    return list(reversed(path))
+
+
+def _build_cat_nodes(
+    cats: list[dict[str, Any]], items: list[dict[str, Any]], root: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """建本次根的子树：真实节点先入，再用商品 fullName 补 57 个孤儿父链。"""
+    root_cid = _to_int(root.get("cid"))
+    root_name = str(root.get("name") or "")
+
+    by_cid = {_to_int(c.get("cid")): c for c in cats if isinstance(c, dict)}
+    by_parent_name: dict[tuple[int, str], dict[str, Any]] = {}
+    for c in cats:
+        if isinstance(c, dict):
+            by_parent_name.setdefault((_to_int(c.get("parentCid")), str(c.get("name") or "")), c)
+
+    nodes: dict[int, dict[str, Any]] = {}
+
+    def ensure(
+        cid: int, parent_cid: int, name: str, level: int, full_path: str,
+        inferred: bool, raw: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if cid in nodes:
+            return nodes[cid]
+        raw = raw or {}
+        node = {
+            "cid": cid,
+            "parent_cid": parent_cid,
+            "name": name,
+            "level": level,
+            "full_name_path": full_path,
+            "root_cid": root_cid,
+            "source": "fullname_backfill" if inferred else "api",
+            "is_inferred": inferred,
+            "km_created": _to_ts(raw.get("created")),
+            "km_modified": _to_ts(raw.get("modified")),
+        }
+        nodes[cid] = node
+        return node
+
+    ensure(root_cid, _to_int(root.get("parentCid")), root_name, 1, root_name, False, root)
+
+    # ① 真实节点：能沿 parentCid 上溯到本根的整条链都落库
+    for c in cats:
+        if not isinstance(c, dict):
+            continue
+        path = _real_ancestor_path(_to_int(c.get("cid")), by_cid)
+        if not path or path[0] != root_name:
+            continue
+        parent_cid = root_cid
+        for i, name in enumerate(path):
+            if i == 0:
+                ensure(root_cid, _to_int(root.get("parentCid")), root_name, 1, root_name, False, root)
+                parent_cid = root_cid
+                continue
+            key = (parent_cid, name)
+            real = by_parent_name.get(key)
+            cid = _to_int(real.get("cid")) if real else _inferred_cid("/".join(path[: i + 1]))
+            ensure(cid, parent_cid, name, i + 1, "/".join(path[: i + 1]), real is None, real)
+            parent_cid = cid
+
+    # ② 商品 fullName 补链：孤儿父节点靠这条补齐（标 is_inferred）
+    for item in items:
+        for names in _fullname_paths(item):
+            if not names or names[0] != root_name:
+                continue
+            parent_cid = root_cid
+            for i, name in enumerate(names):
+                if i == 0:
+                    parent_cid = root_cid
+                    continue
+                key = (parent_cid, name)
+                real = by_parent_name.get(key)
+                if real is not None:
+                    cid = _to_int(real.get("cid"))
+                    ensure(cid, parent_cid, name, i + 1, "/".join(names[: i + 1]), False, real)
+                else:
+                    cid = _inferred_cid("/".join(names[: i + 1]))
+                    ensure(cid, parent_cid, name, i + 1, "/".join(names[: i + 1]), True)
+                parent_cid = cid
+
+    return list(nodes.values())
+
+
+async def _fetch_all_items(client: KuaimaiClient) -> list[dict[str, Any]]:
+    """全量分页拉商品；任一页失败整次失败，不返回半套快照。"""
+    collected: list[dict[str, Any]] = []
+    total: int | None = None
+    for page in range(1, _MAX_PAGES + 1):
+        resp = await client.list_items(page_no=page, page_size=_PAGE_SIZE)
+        rows = resp.get("items") or []
+        if not isinstance(rows, list):
+            raise CustomException(msg="快麦商品列表返回格式异常")
+        collected.extend(rows)
+        if total is None:
+            total = _to_int(resp.get("total"), 0)
+            if total > _MAX_PAGES * _PAGE_SIZE:
+                raise CustomException(
+                    msg=f"快麦商品总数 {total} 超出本期同步上限 {_MAX_PAGES * _PAGE_SIZE}，请先收窄账套"
+                )
+        if not rows or len(collected) >= total:
+            return collected
+    raise CustomException(msg="快麦商品分页未能在上限内拉完，本次同步放弃（旧副本保持不变）")
+
+
+def _sku_fields(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    props = raw.get("propertiesName")
+    if isinstance(props, list):
+        props = ";".join(str(p) for p in props)
+    outer = str(raw.get("skuOuterId") or "")
+    if not outer:
+        return None
+    return {
+        "sys_sku_id": _to_int(raw.get("sysSkuId"), 0) or None,
+        "sku_outer_id": outer,
+        "properties_name": str(props or "")[:256],
+        "sku_pic_path": raw.get("skuPicPath"),
+        "price_output": _to_float(raw.get("priceOutput")),
+        "purchase_price": _to_float(raw.get("purchasePrice")),
+        "active_status": _to_int(raw.get("activeStatus"), 1),
+    }
+
+
+async def _rebuild(
+    auth: AuthSchema,
+    db: AsyncSession,
+    redis: Redis,
+    root_cid: int,
+) -> dict[str, Any]:
+    # 同步前硬闸：有待提交/已提交记录时拒绝，避免重建覆盖未推送的编辑
+    pending = await db.scalar(
+        select(func.count()).select_from(ItemModel).where(
+            ItemModel.pub_state.in_(["pending", "committed"]),
+            ItemModel.is_deleted.is_(False),
+        )
+    )
+    if pending:
+        raise CustomException(msg=f"本地有 {pending} 条商品处于待提交/已提交状态，请先完成写回再同步")
+
+    client = KuaimaiClient(redis)
+    cats = await client.get_seller_cats()
+    classifies = await client.get_classifies()
+    items = await _fetch_all_items(client)
+
+    root = next(
+        (c for c in cats if isinstance(c, dict) and _to_int(c.get("cid")) == root_cid
+         and _to_int(c.get("parentCid")) == 0),
+        None,
+    )
+    if root is None:
+        raise CustomException(msg=f"快麦商品分类树中没有该一级根(cid={root_cid})")
+    root_name = str(root.get("name") or "")
+
+    nodes = _build_cat_nodes(cats, items, root)
+    uid = auth.user.id or None
+    batch_id = str(uuid.uuid4())
+    batch = SyncBatchModel(
+        batch_id=batch_id, root_cid=root_cid, root_name=root_name,
+        status="running", trigger="manual_button",
+        created_id=uid, updated_id=uid,
+    )
+    db.add(batch)
+    await db.flush()
+
+    # 单事务整体重建：先清全部从属副本，再写本次根子树（设计文档第五节）
+    await db.execute(delete(ItemSkuModel))
+    await db.execute(delete(ItemSellerCatModel))
+    await db.execute(delete(ItemModel))
+    await db.execute(delete(SellerCatModel))
+
+    # 辅助字典单独 upsert，不随重建删除
+    existing_kmids = set((await db.scalars(select(ClassifyDictModel.km_id))).all())
+    for c in classifies:
+        if not isinstance(c, dict):
+            continue
+        km_id = _to_int(c.get("id"))
+        if not km_id:
+            continue
+        if km_id in existing_kmids:
+            continue
+        db.add(ClassifyDictModel(
+            km_id=km_id, name=str(c.get("name") or ""),
+            parent_id=_to_int(c.get("parentId"), -1),
+            km_created=_to_ts(c.get("created")), km_modified=_to_ts(c.get("modified")),
+            created_id=uid, updated_id=uid,
+        ))
+
+    for node in nodes:
+        db.add(SellerCatModel(
+            cid=node["cid"], parent_cid=node["parent_cid"], name=node["name"],
+            level=node["level"], full_name_path=node["full_name_path"],
+            root_cid=node["root_cid"], source=node["source"], is_inferred=node["is_inferred"],
+            km_created=node["km_created"], km_modified=node["km_modified"],
+            created_id=uid, updated_id=uid,
+        ))
+    await db.flush()
+
+    node_by_cid = {n["cid"]: n for n in nodes}
+    item_count = 0
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        outer_id = str(raw.get("outerId") or "")
+        sys_item_id = _to_int(raw.get("sysItemId"))
+        if not outer_id or not sys_item_id:
+            continue  # 无商家编码/无系统ID的行无法做写回定位，按脏数据跳过
+        paths = [p for p in _fullname_paths(raw) if p and p[0] == root_name]
+        if not paths:
+            continue  # B3：未选中根的商品不落库
+
+        extend = _json_load(raw.get("extendPics"))
+        if isinstance(extend, str):
+            extend = [x.strip() for x in extend.split(",") if x.strip()]
+        if not isinstance(extend, list):
+            extend = None
+
+        item = ItemModel(
+            sys_item_id=sys_item_id, outer_id=outer_id,
+            title=str(raw.get("title") or ""),
+            pic_path=raw.get("picPath"),
+            extend_pics=extend,
+            price_output=_to_float(raw.get("priceOutput")),
+            purchase_price=_to_float(raw.get("purchasePrice")),
+            item_request_type=_to_int(raw.get("itemRequestType"), 0) or None,
+            active_status=_to_int(raw.get("activeStatus"), 1),
+            cat_id=_to_int(raw.get("catId"), 0) or None,
+            classify_snapshot=_json_load(raw.get("classify")),
+            seller_cats_snapshot=raw.get("sellerCats") if isinstance(raw.get("sellerCats"), list) else None,
+            root_cid=root_cid, sync_batch_id=batch_id,
+            km_created=_to_ts(raw.get("created")), km_modified=_to_ts(raw.get("modified")),
+            pub_state="idle", status=0,
+            created_id=uid, updated_id=uid,
+        )
+        db.add(item)
+        await db.flush()
+
+        for ordinal, names in enumerate(paths):
+            leaf_key = "/".join(names)
+            leaf = next((n for cid, n in node_by_cid.items() if n["full_name_path"] == leaf_key), None)
+            if leaf is None:
+                leaf = next((n for cid, n in node_by_cid.items() if n["name"] == names[-1]), None)
+            db.add(ItemSellerCatModel(
+                item_id=item.id,
+                seller_cat_cid=leaf["cid"] if leaf else _inferred_cid(leaf_key),
+                full_name_path=json.dumps(names, ensure_ascii=False),
+                ordinal=ordinal, is_leaf=True,
+            ))
+
+        for ordinal, raw_sku in enumerate(raw.get("skus") or []):
+            fields = _sku_fields(raw_sku)
+            if fields is None:
+                continue
+            db.add(ItemSkuModel(item_id=item.id, ordinal=ordinal, **fields))
+        item_count += 1
+
+    batch.status = "success"
+    batch.item_count = item_count
+    batch.cat_count = len(nodes)
+    await db.flush()
+    return {
+        "batch_id": batch_id, "root_cid": root_cid, "root_name": root_name,
+        "status": "success", "item_count": item_count, "cat_count": len(nodes),
+        "message": None,
+    }
+
+
+async def manual_sync(auth: AuthSchema, db: AsyncSession, redis: Redis, root_cid: int) -> dict[str, Any]:
+    """手动按根同步入口；同根并发直接拒绝，不让两次重建互相覆盖。"""
+    lock = _lock_for(root_cid)
+    if lock.locked():
+        raise CustomException(msg="该根类目正在同步中，请等待本次完成后重试")
+    async with lock:
+        return await _rebuild(auth, db, redis, root_cid)

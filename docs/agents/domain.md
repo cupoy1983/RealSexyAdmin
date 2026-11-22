@@ -21,6 +21,7 @@ This repo is **multi-context**: several business domains share one FastApiAdmin 
 ├── docs/
 │   ├── ecommerce/                     ← 电商: CONTEXT.md (glossary) + design docs and audits
 │   ├── internal/                      ← 内务: CONTEXT.md (glossary) + design docs and audits
+│   ├── product/                       ← 商品: CONTEXT.md (glossary) + 快麦/1688 design docs
 │   ├── system/                        ← 全局: CONTEXT.md (cross-domain vocabulary, no code territory)
 │   ├── agents/                        ← agent 共用的干活规矩：shared-rules.md / issue-tracker.md / triage-labels.md / pii-inventory.md（本文件就住在这）
 │   └── adr/
@@ -31,6 +32,7 @@ This repo is **multi-context**: several business domains share one FastApiAdmin 
 └── backend/app/plugin/
     ├── module_ecommerce/              ← 电商 territory
     ├── module_internal/               ← 内务 territory
+    ├── module_product/                ← 商品 territory
     └── infra/                         ← shared third-party layer, belongs to no domain
 ```
 
