@@ -96,6 +96,7 @@ class ItemQueryParam(BaseQueryParam, UserByQueryParam):
     title: str | None = Field(None, description="商品名称", json_schema_extra={"q": "like"})
     outer_id: str | None = Field(None, description="主商家编码", json_schema_extra={"q": "like"})
     root_cid: int | None = Field(None, description="根cid", json_schema_extra={"q": "eq"})
+    seller_cat_cid: int | None = Field(None, description="点击类目联动:按关联表过滤该类目下商品(含子类目路径)")
     pub_state: str | None = Field(None, description="写回状态", json_schema_extra={"q": "eq"})
     status: int | None = Field(None, description="状态", json_schema_extra={"q": "eq"})
 

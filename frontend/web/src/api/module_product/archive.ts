@@ -66,6 +66,7 @@ export interface ArchiveQuery extends PageQuery {
   title?: string;
   outer_id?: string;
   root_cid?: number;
+  seller_cat_cid?: number;
   pub_state?: string;
   status?: number;
 }

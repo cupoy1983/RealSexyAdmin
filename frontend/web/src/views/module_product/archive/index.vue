@@ -33,15 +33,17 @@
       </ElSelect>
 
       <div style="flex: 1; min-height: 0; overflow-y: auto">
-        <ElTree
-          :data="catTree"
-          node-key="cid"
-          :props="{ label: 'name', children: 'children' }"
-          :expand-on-click-node="true"
-          :default-expanded-keys="expandedRoots"
-          highlight-current
-          empty-text="尚未同步类目，请先选择根类目并点击同步"
-        >
+      <ElTree
+        :data="catTree"
+        node-key="cid"
+        :props="{ label: 'name', children: 'children' }"
+        :expand-on-click-node="true"
+        :default-expanded-keys="expandedRoots"
+        :current-node-key="selectedCatCid"
+        highlight-current
+        empty-text="尚未同步类目，请先选择根类目并点击同步"
+        @node-click="handleCatClick"
+      >
           <template #default="{ data }">
             <span class="tree-node">
               <span>{{ data.name }}</span>
@@ -71,6 +73,9 @@
         <ElButton @click="handleSearch">查询</ElButton>
         <ElButton @click="handleReset">重置</ElButton>
         <ElButton :loading="loading" @click="loadData">刷新</ElButton>
+        <ElTag v-if="selectedCatCid" closable type="info" @close="clearCatFilter">
+          类目：{{ selectedCatName }}（点标签×清除）
+        </ElTag>
 
         <div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
           <ElTooltip content="主商家编码前缀与自增规则尚未给出（ADR-0046 决策 7），本期不实现新增；请在快麦 ERP 新建后同步">
@@ -82,7 +87,26 @@
       </div>
 
       <div style="flex: 1; min-height: 0; display: flex">
-        <ElTable :data="data" v-loading="loading" border stripe height="100%">
+        <ElTable :data="data" v-loading="loading" border stripe height="100%" row-key="id">
+        <ElTableColumn type="expand">
+          <template #default="{ row }">
+            <div style="padding: 4px 24px; background: var(--el-fill-color-lighter)">
+              <div style="font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-secondary)">
+                规格明细（共 {{ row.skus?.length ?? 0 }} 项）
+              </div>
+              <ElTable :data="row.skus ?? []" size="small" border>
+                <ElTableColumn prop="sku_outer_id" label="规格商家编码" min-width="150" />
+                <ElTableColumn prop="properties_name" label="规格名" min-width="120" />
+                <ElTableColumn prop="price_output" label="销售价" width="100" />
+                <ElTableColumn prop="purchase_price" label="成本价" width="100" />
+                <ElTableColumn prop="active_status" label="状态" width="80">
+                  <template #default="{ row: sku }">{{ sku.active_status ? '启用' : '停用' }}</template>
+                </ElTableColumn>
+                <ElTableColumn prop="sku_pic_path" label="规格图" min-width="160" show-overflow-tooltip />
+              </ElTable>
+            </div>
+          </template>
+        </ElTableColumn>
         <ElTableColumn prop="outer_id" label="商家编码" min-width="150" show-overflow-tooltip />
         <ElTableColumn prop="title" label="商品名称" min-width="180" show-overflow-tooltip />
         <ElTableColumn prop="price_output" label="销售价" width="100" />
@@ -179,6 +203,8 @@ const catTree = ref<SellerCatNode[]>([]);
 const selectedRootCid = ref<number | undefined>(undefined);
 const expandedRoots = ref<number[]>([]);
 const syncLoading = ref(false);
+const selectedCatCid = ref<number | undefined>(undefined);
+const selectedCatName = ref<string>("");
 
 const data = ref<ArchiveItem[]>([]);
 const total = ref(0);
@@ -236,12 +262,29 @@ async function loadData() {
       ...query,
       title: searchForm.title || undefined,
       outer_id: searchForm.outer_id || undefined,
+      seller_cat_cid: selectedCatCid.value,
     });
     data.value = res.data.data?.items ?? [];
     total.value = res.data.data?.total ?? 0;
   } finally {
     loading.value = false;
   }
+}
+
+// 点左侧类目：右侧只显示该类目下商品（关联表挂了整条路径，点父类目含子类目商品）
+function handleCatClick(data: SellerCatNode) {
+  if (!data.cid) return;
+  selectedCatCid.value = data.cid;
+  selectedCatName.value = data.name ?? "";
+  query.page_no = 1;
+  void loadData();
+}
+
+function clearCatFilter() {
+  selectedCatCid.value = undefined;
+  selectedCatName.value = "";
+  query.page_no = 1;
+  void loadData();
 }
 
 function handleSearch() {
@@ -252,7 +295,7 @@ function handleSearch() {
 function handleReset() {
   searchForm.title = undefined;
   searchForm.outer_id = undefined;
-  handleSearch();
+  clearCatFilter();
 }
 
 async function handleSync() {
@@ -264,7 +307,9 @@ async function handleSync() {
   try {
     const res = await ArchiveAPI.manualSync(selectedRootCid.value);
     ElMessage.success(`同步完成：${res.data.data?.item_count ?? 0} 个商品`);
-    // 同步重建了本地副本：回到第 1 页再刷新右表，确保立刻看到新数据。
+    // 同步重建了本地副本：清除旧类目筛选、回到第 1 页，确保立刻看到新数据。
+    selectedCatCid.value = undefined;
+    selectedCatName.value = "";
     query.page_no = 1;
     await Promise.all([loadRootCats(), loadTree(), loadData()]);
   } finally {

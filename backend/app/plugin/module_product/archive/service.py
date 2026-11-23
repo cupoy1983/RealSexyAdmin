@@ -98,6 +98,30 @@ class ProductArchiveService:
 
         return [build(root, frozenset()) for root in by_parent.get(0, [])]
 
+    async def _subtree_cids(self, root_cid: int) -> list[int]:
+        """类目自身 + 所有后代 cid（按 parent_cid 逐层下探；本域类目仅 3 层，最多几轮查询）。"""
+        result = [root_cid]
+        frontier = [root_cid]
+        visited = {root_cid}
+        while frontier:
+            children = list(
+                (
+                    await self.db.scalars(
+                        select(SellerCatModel.cid).where(
+                            SellerCatModel.parent_cid.in_(frontier),
+                            SellerCatModel.is_deleted.is_(False),
+                        )
+                    )
+                ).all()
+            )
+            next_frontier = [c for c in children if c not in visited]
+            if not next_frontier:
+                break
+            visited.update(next_frontier)
+            result.extend(next_frontier)
+            frontier = next_frontier
+        return result
+
     async def _fill_details(self, items: list[ItemOutSchema]) -> None:
         """批量补 SKU 与分类路径，避免逐行访问触发 N+1 / MissingGreenlet。"""
         if not items:
@@ -130,11 +154,28 @@ class ProductArchiveService:
         search: ItemQueryParam | None = None,
         order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[ItemOutSchema]:
+        seller_cat_cid = search.seller_cat_cid if search else None
+        where = search_to_dict(search, {}) or {}
+        # 类目联动：先取该类目整棵子树（含自身）的 cid，再按关联表过滤商品 id，
+        # 注入 id in 条件。点父类目要带出子类目下的商品，故不能只按单个 cid 过滤。
+        where.pop("seller_cat_cid", None)
+        if seller_cat_cid is not None:
+            subtree_cids = await self._subtree_cids(seller_cat_cid)
+            ids = list(
+                (
+                    await self.db.scalars(
+                        select(ItemSellerCatModel.item_id).where(
+                            ItemSellerCatModel.seller_cat_cid.in_(subtree_cids)
+                        )
+                    )
+                ).all()
+            )
+            where["id"] = ("in", ids)
         result: PageResultSchema[ItemOutSchema] = await ItemCRUD(self.auth, self.db).page(
             offset=(page_no - 1) * page_size,
             limit=page_size,
             order_by=order_by or [{"id": "asc"}],
-            search=search_to_dict(search, {}),
+            search=where,
             out_schema=ItemOutSchema,
         )
         await self._fill_details(result.items)
