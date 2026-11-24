@@ -110,6 +110,7 @@ class SkuPatchSchema(BaseModel):
     """编辑时单个 SKU 的可写字段（按本地 id 定位；未列出的字段沿用本地副本）"""
 
     id: int = Field(description="本地SKU表ID")
+    properties_name: str | None = Field(default=None, min_length=1, max_length=256, description="规格名(写propertiesName)")
     price_output: float | None = Field(default=None, ge=0, description="规格销售价")
     purchase_price: float | None = Field(default=None, ge=0, description="规格成本价")
     weight: float | None = Field(default=None, ge=0, description="规格重量(Kg)")

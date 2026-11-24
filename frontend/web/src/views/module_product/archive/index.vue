@@ -202,15 +202,12 @@
         <ElFormItem label="保质期(天)">
           <ElInputNumber v-model="editForm.period_cast" :min="0" :precision="0" placeholder="可留空" />
         </ElFormItem>
-        <ElFormItem label="主图">
-          <ElInput v-model="editForm.pic_path" />
-        </ElFormItem>
         <ElDivider content-position="left">规格（写回时必须整体提交）</ElDivider>
         <div v-for="sku in editForm.skus" :key="sku.id" class="sku-row">
           <span class="sku-code">{{ skuCode(sku.id) }}</span>
+          <ElInput v-model="sku.properties_name" placeholder="规格名" />
           <ElInputNumber v-model="sku.purchase_price" :min="0" :precision="2" controls-position="right" placeholder="成本价" />
           <ElInputNumber v-model="sku.weight" :min="0" :precision="3" controls-position="right" placeholder="重量Kg" />
-          <ElInput v-model="sku.sku_pic_path" placeholder="规格图URL" />
         </div>
       </ElForm>
       <template #footer>
@@ -369,7 +366,7 @@ function emptySku(): SkuCreateItem {
   return { properties_name: "", purchase_price: undefined, weight: undefined };
 }
 const createForm = reactive<ItemCreateForm>({
-  seller_cat_cid: 0,
+  seller_cat_cid: undefined,
   title: "",
   purchase_price: undefined,
   weight: undefined,
@@ -494,7 +491,7 @@ async function submitPrefix() {
 }
 
 function openCreateDialog() {
-  createForm.seller_cat_cid = leafCats.value.find((c) => c.cid === selectedCatCid.value)?.cid ?? 0;
+  createForm.seller_cat_cid = leafCats.value.find((c) => c.cid === selectedCatCid.value)?.cid ?? undefined;
   createForm.title = "";
   createForm.purchase_price = undefined;
   createForm.weight = undefined;
@@ -572,9 +569,9 @@ function handleEdit(row: ArchiveItem) {
     skuCodeMap.value[s.id!] = s.sku_outer_id ?? "";
     return {
       id: s.id!,
+      properties_name: s.properties_name,
       purchase_price: s.purchase_price,
       weight: s.weight,
-      sku_pic_path: s.sku_pic_path,
     };
   });
   editForm.value = {

@@ -78,6 +78,7 @@ export interface ArchiveQuery extends PageQuery {
 
 export interface SkuPatch {
   id: number;
+  properties_name?: string;
   price_output?: number;
   purchase_price?: number;
   weight?: number;
@@ -103,7 +104,7 @@ export interface SkuCreateItem {
 }
 
 export interface ItemCreateForm {
-  seller_cat_cid: number;
+  seller_cat_cid?: number;
   title: string;
   purchase_price?: number;
   weight?: number;
