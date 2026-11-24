@@ -80,6 +80,7 @@ export interface SkuPatch {
   id: number;
   price_output?: number;
   purchase_price?: number;
+  weight?: number;
   sku_pic_path?: string;
   active_status?: number;
 }
@@ -88,6 +89,8 @@ export interface ArchiveUpdateForm {
   title?: string;
   price_output?: number;
   purchase_price?: number;
+  weight?: number;
+  period_cast?: number;
   pic_path?: string;
   extend_pics?: string[];
   skus?: SkuPatch[];

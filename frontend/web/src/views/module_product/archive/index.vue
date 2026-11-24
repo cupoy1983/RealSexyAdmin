@@ -193,11 +193,14 @@
         <ElFormItem label="商品名称">
           <ElInput v-model="editForm.title" maxlength="128" />
         </ElFormItem>
-        <ElFormItem label="销售价">
-          <ElInputNumber v-model="editForm.price_output" :min="0" :precision="2" />
-        </ElFormItem>
         <ElFormItem label="成本价">
           <ElInputNumber v-model="editForm.purchase_price" :min="0" :precision="2" />
+        </ElFormItem>
+        <ElFormItem label="重量(Kg)">
+          <ElInputNumber v-model="editForm.weight" :min="0" :precision="3" placeholder="可留空，如 0.05" />
+        </ElFormItem>
+        <ElFormItem label="保质期(天)">
+          <ElInputNumber v-model="editForm.period_cast" :min="0" :precision="0" placeholder="可留空" />
         </ElFormItem>
         <ElFormItem label="主图">
           <ElInput v-model="editForm.pic_path" />
@@ -205,8 +208,8 @@
         <ElDivider content-position="left">规格（写回时必须整体提交）</ElDivider>
         <div v-for="sku in editForm.skus" :key="sku.id" class="sku-row">
           <span class="sku-code">{{ skuCode(sku.id) }}</span>
-          <ElInputNumber v-model="sku.price_output" :min="0" :precision="2" controls-position="right" />
-          <ElInputNumber v-model="sku.purchase_price" :min="0" :precision="2" controls-position="right" />
+          <ElInputNumber v-model="sku.purchase_price" :min="0" :precision="2" controls-position="right" placeholder="成本价" />
+          <ElInputNumber v-model="sku.weight" :min="0" :precision="3" controls-position="right" placeholder="重量Kg" />
           <ElInput v-model="sku.sku_pic_path" placeholder="规格图URL" />
         </div>
       </ElForm>
@@ -569,15 +572,16 @@ function handleEdit(row: ArchiveItem) {
     skuCodeMap.value[s.id!] = s.sku_outer_id ?? "";
     return {
       id: s.id!,
-      price_output: s.price_output,
       purchase_price: s.purchase_price,
+      weight: s.weight,
       sku_pic_path: s.sku_pic_path,
     };
   });
   editForm.value = {
     title: row.title,
-    price_output: row.price_output,
     purchase_price: row.purchase_price,
+    weight: row.weight,
+    period_cast: row.period_cast,
     pic_path: row.pic_path ?? undefined,
     extend_pics: row.extend_pics ?? [],
     skus,
