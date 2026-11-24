@@ -1,4 +1,4 @@
-"""商品档案 A 类测试：8 个接口必须被动态路由发现并挂载。"""
+"""商品档案 A 类测试：9 个接口必须被动态路由发现并挂载。"""
 
 from fastapi.testclient import TestClient
 
@@ -17,6 +17,7 @@ def test_archive_routes_registered(test_client: TestClient, auth_headers: dict[s
         ("post", f"{PREFIX}/manual-sync"),
         ("put", f"{PREFIX}/update/1"),
         ("delete", f"{PREFIX}/delete/1"),
+        ("put", f"{PREFIX}/cat-prefix"),
         ("post", f"{PREFIX}/create"),
     ]
     for method, path in cases:
@@ -30,3 +31,10 @@ def test_archive_list_query_shape(test_client: TestClient, auth_headers: dict[st
     body = resp.json()
     assert body["success"] is True
     assert isinstance(body["data"]["items"], list)
+
+
+def test_archive_cat_tree_shape(test_client: TestClient, auth_headers: dict[str, str]) -> None:
+    """类目树新增 code_prefix / is_leaf 出参后，空库也应返回 200 + 数组。"""
+    resp = test_client.get(f"{PREFIX}/cat-tree", headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    assert isinstance(resp.json()["data"], list)

@@ -13,11 +13,13 @@ from app.core.dependencies import AuthPermission, db_getter, redis_getter
 from app.core.router_class import OperationLogRoute
 
 from .schema import (
+    ItemCreateSchema,
     ItemOutSchema,
     ItemQueryParam,
     ItemUpdateSchema,
     ManualSyncSchema,
     SellerCatNodeSchema,
+    SellerCatPrefixSchema,
     SyncResultSchema,
 )
 from .service import ProductArchiveService
@@ -118,11 +120,25 @@ async def deactivate_item_controller(
     return ErrorResponse(msg=result.msg)
 
 
-@ArchiveRouter.post("/create", status_code=status.HTTP_201_CREATED, summary="新增商品（编码规则未给，阻塞）")
+@ArchiveRouter.put("/cat-prefix", summary="设置末级类目商家编码前缀", response_model=ResponseSchema[dict])
+async def set_cat_prefix_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:update"]))],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis, Depends(redis_getter)],
+    data: Annotated[SellerCatPrefixSchema, Body(description="末级类目cid与前缀")],
+) -> JSONResponse:
+    result = await ProductArchiveService(auth, db, redis).set_cat_prefix(
+        cid=data.cid, code_prefix=data.code_prefix
+    )
+    return SuccessResponse(data=result, msg="编码前缀已保存")
+
+
+@ArchiveRouter.post("/create", status_code=status.HTTP_201_CREATED, summary="新增商品并写回快麦", response_model=ResponseSchema[ItemOutSchema])
 async def create_item_controller(
     auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:create"]))],
     db: Annotated[AsyncSession, Depends(db_getter)],
     redis: Annotated[Redis, Depends(redis_getter)],
+    data: Annotated[ItemCreateSchema, Body(description="新增参数")],
 ) -> JSONResponse:
-    await ProductArchiveService(auth, db, redis).create()
-    return SuccessResponse(msg="新增商品成功")
+    result = await ProductArchiveService(auth, db, redis).create(data=data)
+    return SuccessResponse(data=result, msg=f"新增商品成功，商家编码 {result.outer_id}")

@@ -1,4 +1,4 @@
-"""商品档案服务层：查询编排 + 同步/写回调用。新增按 ADR-0046 决策 7 阻塞。"""
+"""商品档案服务层：查询编排 + 同步／写回调用（新增按 ADR-0046 决策 7／12 实现）。"""
 
 from collections import defaultdict
 from typing import Any
@@ -13,17 +13,16 @@ from app.utils.common_util import search_to_dict
 
 from .crud import ItemCRUD
 from .kuaimai_sync import fetch_live_root_cats, manual_sync
-from .kuaimai_writeback import writeback
+from .kuaimai_writeback import next_outer_id, publish_new_item, sku_outer_id, writeback
 from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel
 from .schema import (
+    ItemCreateSchema,
     ItemOutSchema,
     ItemQueryParam,
     ItemSkuOutSchema,
     ItemUpdateSchema,
     SellerCatNodeSchema,
 )
-
-_CODE_RULE_BLOCK_MSG = "主商家编码前缀与自增规则尚未给出（ADR-0046 决策 7），本期不实现新增；请在快麦 ERP 新建后同步"
 
 
 class ProductArchiveService:
@@ -67,7 +66,7 @@ class ProductArchiveService:
         return await fetch_live_root_cats(self.redis)
 
     async def cat_tree(self) -> list[SellerCatNodeSchema]:
-        """左树：按 parent_cid 组装，支持点击展开子类目（B4）。"""
+        """左树：按 parent_cid 组装，支持点击展开子类目；末级节点带编码前缀。"""
         rows = list(
             (
                 await self.db.scalars(
@@ -82,17 +81,17 @@ class ProductArchiveService:
             by_parent[row.parent_cid].append(row)
 
         def build(row: SellerCatModel, visited: frozenset[int]) -> SellerCatNodeSchema:
+            common = {
+                "cid": row.cid, "parent_cid": row.parent_cid, "name": row.name, "level": row.level,
+                "full_name_path": row.full_name_path, "root_cid": row.root_cid,
+                "is_inferred": bool(row.is_inferred), "code_prefix": row.code_prefix or "",
+                "is_leaf": not by_parent.get(row.cid, []),
+            }
             if row.id in visited:
-                return SellerCatNodeSchema(
-                    cid=row.cid, parent_cid=row.parent_cid, name=row.name, level=row.level,
-                    full_name_path=row.full_name_path, root_cid=row.root_cid,
-                    is_inferred=bool(row.is_inferred),
-                )
+                return SellerCatNodeSchema(**common)
             next_visited = visited | {row.id}
             return SellerCatNodeSchema(
-                cid=row.cid, parent_cid=row.parent_cid, name=row.name, level=row.level,
-                full_name_path=row.full_name_path, root_cid=row.root_cid,
-                is_inferred=bool(row.is_inferred),
+                **common,
                 children=[build(child, next_visited) for child in by_parent.get(row.cid, [])],
             )
 
@@ -204,9 +203,124 @@ class ProductArchiveService:
     async def deactivate(self, id: int) -> Any:
         return await writeback(self.auth, self.db, self.redis, id, deactivate=True)
 
-    async def create(self) -> None:
-        """新增被编码规则阻塞：不写库、不调快麦、不给临时编码（ADR-0046 决策 7）。"""
-        raise CustomException(msg=_CODE_RULE_BLOCK_MSG)
+    async def set_cat_prefix(self, cid: int, code_prefix: str) -> dict[str, Any]:
+        """管理员手工给末级类目配编码前缀（商品A16／A17）：父级拒绝，不做批量回填。"""
+        cat = await self.db.scalar(
+            select(SellerCatModel).where(
+                SellerCatModel.cid == cid, SellerCatModel.is_deleted.is_(False)
+            )
+        )
+        if cat is None:
+            raise CustomException(msg="该类目不存在，请先同步该根类目")
+        child_count = int(
+            await self.db.scalar(
+                select(func.count()).select_from(SellerCatModel).where(
+                    SellerCatModel.parent_cid == cid, SellerCatModel.is_deleted.is_(False)
+                )
+            )
+            or 0
+        )
+        if child_count:
+            raise CustomException(msg="只能给末级类目配置编码前缀，请先选择末级节点")
+        prefix = code_prefix.strip()
+        if any(ch.isspace() for ch in prefix):
+            raise CustomException(msg="编码前缀不能包含空白字符")
+        if len(prefix) > 32:
+            raise CustomException(msg="编码前缀最长 32 个字符")
+        cat.code_prefix = prefix
+        await self.db.flush()
+        return {"cid": cid, "code_prefix": prefix}
+
+    async def _next_outer_id(self, prefix: str) -> str:
+        """序号取本地 epc_item 副本里该前缀已用最大值 +1（官方无按前缀查序号的接口）。"""
+        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        codes = list(
+            (
+                await self.db.scalars(
+                    select(ItemModel.outer_id).where(
+                        ItemModel.outer_id.like(f"{escaped}%", escape="\\"),
+                        ItemModel.is_deleted.is_(False),
+                    )
+                )
+            ).all()
+        )
+        return next_outer_id(prefix, codes)
+
+    async def _cat_path(self, cat: SellerCatModel) -> tuple[list[str], int | None]:
+        """从末级类目沿 parent_cid 上溯出完整路径名，与同步落库的 fullName 原文格式一致。"""
+        names: list[str] = []
+        current: SellerCatModel | None = cat
+        visited: set[int] = set()
+        while current is not None and current.cid not in visited:
+            visited.add(current.cid)
+            names.append(current.name)
+            if not current.parent_cid:
+                break
+            current = await self.db.scalar(
+                select(SellerCatModel).where(
+                    SellerCatModel.cid == current.parent_cid,
+                    SellerCatModel.is_deleted.is_(False),
+                )
+            )
+        names.reverse()
+        return names, cat.root_cid
+
+    async def create(self, data: ItemCreateSchema) -> ItemOutSchema:
+        """新增商品：生成编码 → 判存 → 先调快麦拿 id → 再落库（决策 12，与编辑落库顺序相反）。"""
+        cat = await self.db.scalar(
+            select(SellerCatModel).where(
+                SellerCatModel.cid == data.seller_cat_cid,
+                SellerCatModel.is_deleted.is_(False),
+            )
+        )
+        if cat is None:
+            raise CustomException(msg="所选末级类目不存在，请先同步该根类目")
+        child_count = int(
+            await self.db.scalar(
+                select(func.count()).select_from(SellerCatModel).where(
+                    SellerCatModel.parent_cid == data.seller_cat_cid,
+                    SellerCatModel.is_deleted.is_(False),
+                )
+            )
+            or 0
+        )
+        if child_count:
+            raise CustomException(msg="新增商品只能选末级类目，请勿选择父类目")
+        if cat.is_inferred:
+            raise CustomException(msg="该类目是 fullName 补链的推断节点，cid 非快麦真实值，不能用于新增写回")
+        prefix = (cat.code_prefix or "").strip()
+        if not prefix:
+            raise CustomException(msg="该末级类目尚未配置商家编码前缀，请先在左侧类目树上设置")
+
+        title = data.title.strip()
+        if not title:
+            raise CustomException(msg="商品名称不能为空")
+        outer_id = await self._next_outer_id(prefix)
+        if len(outer_id) > 64:
+            raise CustomException(msg="生成的主商家编码超过 64 字符，请先缩短该类目前缀")
+
+        skus: list[dict[str, Any]] = []
+        for ordinal, row in enumerate(data.skus, start=1):
+            properties_name = row.properties_name.strip()
+            if not properties_name:
+                raise CustomException(msg="规格名不能为空")
+            skus.append({
+                "sku_outer_id": sku_outer_id(outer_id, ordinal),
+                "properties_name": properties_name,
+                "price_output": row.price_output,
+                "purchase_price": row.purchase_price,
+            })
+        cat_path, root_cid = await self._cat_path(cat)
+        item = await publish_new_item(
+            self.auth, self.db, self.redis,
+            cat=cat, cat_path=cat_path, root_cid=root_cid,
+            outer_id=outer_id, title=title,
+            price_output=data.price_output, purchase_price=data.purchase_price,
+            skus=skus,
+        )
+        out = ItemOutSchema.model_validate(item)
+        await self._fill_details([out])
+        return out
 
     async def seller_cat_count(self) -> int:
         return int(

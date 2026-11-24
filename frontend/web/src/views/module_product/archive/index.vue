@@ -1,4 +1,4 @@
-<!-- 商品档案：左商品分类树（来自快麦）+ 右商品表（手动按根同步，编辑/停用写回快麦） -->
+<!-- 商品档案：左商品分类树（来自快麦）+ 右商品表（手动按根同步，编辑/停用/新增写回快麦） -->
 <template>
   <div class="fa-full-height" style="display: flex; flex-direction: row; gap: 12px">
     <ElCard class="fa-table-card" style="width: 280px; flex: 0 0 280px; min-height: 0">
@@ -33,21 +33,35 @@
       </ElSelect>
 
       <div style="flex: 1; min-height: 0; overflow-y: auto">
-      <ElTree
-        :data="catTree"
-        node-key="cid"
-        :props="{ label: 'name', children: 'children' }"
-        :expand-on-click-node="true"
-        :default-expanded-keys="expandedRoots"
-        :current-node-key="selectedCatCid"
-        highlight-current
-        empty-text="尚未同步类目，请先选择根类目并点击同步"
-        @node-click="handleCatClick"
-      >
+        <ElTree
+          :data="catTree"
+          node-key="cid"
+          :props="{ label: 'name', children: 'children' }"
+          :expand-on-click-node="true"
+          :default-expanded-keys="expandedRoots"
+          :current-node-key="selectedCatCid"
+          highlight-current
+          empty-text="尚未同步类目，请先选择根类目并点击同步"
+          @node-click="handleCatClick"
+        >
           <template #default="{ data }">
             <span class="tree-node">
               <span>{{ data.name }}</span>
               <ElTag v-if="data.is_inferred" size="small" type="info" class="ml-1">补链</ElTag>
+              <ElTag v-if="data.is_leaf && data.code_prefix" size="small" type="success" style="margin-left: 4px">
+                {{ data.code_prefix }}
+              </ElTag>
+              <ElButton
+                v-if="data.is_leaf"
+                v-hasPerm="['module_product:archive:update']"
+                link
+                type="primary"
+                size="small"
+                style="margin-left: 4px"
+                @click.stop="openPrefixDialog(data)"
+              >
+                前缀
+              </ElButton>
             </span>
           </template>
         </ElTree>
@@ -78,68 +92,70 @@
         </ElTag>
 
         <div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
-          <ElTooltip content="主商家编码前缀与自增规则尚未给出（ADR-0046 决策 7），本期不实现新增；请在快麦 ERP 新建后同步">
-            <span>
-              <ElButton v-hasPerm="['module_product:archive:create']" type="primary" disabled>新增</ElButton>
-            </span>
-          </ElTooltip>
+          <ElButton
+            v-hasPerm="['module_product:archive:create']"
+            type="primary"
+            @click="openCreateDialog"
+          >
+            新增
+          </ElButton>
         </div>
       </div>
 
       <div style="flex: 1; min-height: 0; display: flex">
         <ElTable :data="data" v-loading="loading" border stripe height="100%" row-key="id">
-        <ElTableColumn type="expand">
-          <template #default="{ row }">
-            <div style="padding: 4px 24px; background: var(--el-fill-color-lighter)">
-              <div style="font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-secondary)">
-                规格明细（共 {{ row.skus?.length ?? 0 }} 项）
+          <ElTableColumn type="expand">
+            <template #default="{ row }">
+              <div style="padding: 4px 24px; background: var(--el-fill-color-lighter)">
+                <div style="font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-secondary)">
+                  规格明细（共 {{ row.skus?.length ?? 0 }} 项）
+                </div>
+                <ElTable :data="row.skus ?? []" size="small" border>
+                  <ElTableColumn prop="sku_outer_id" label="规格商家编码" min-width="150" />
+                  <ElTableColumn prop="properties_name" label="规格名" min-width="120" />
+                  <ElTableColumn prop="price_output" label="销售价" width="100" />
+                  <ElTableColumn prop="purchase_price" label="成本价" width="100" />
+                  <ElTableColumn prop="active_status" label="状态" width="80">
+                    <template #default="{ row: sku }">{{ sku.active_status ? '启用' : '停用' }}</template>
+                  </ElTableColumn>
+                  <ElTableColumn prop="sku_pic_path" label="规格图" min-width="160" show-overflow-tooltip />
+                </ElTable>
               </div>
-              <ElTable :data="row.skus ?? []" size="small" border>
-                <ElTableColumn prop="sku_outer_id" label="规格商家编码" min-width="150" />
-                <ElTableColumn prop="properties_name" label="规格名" min-width="120" />
-                <ElTableColumn prop="price_output" label="销售价" width="100" />
-                <ElTableColumn prop="purchase_price" label="成本价" width="100" />
-                <ElTableColumn prop="active_status" label="状态" width="80">
-                  <template #default="{ row: sku }">{{ sku.active_status ? '启用' : '停用' }}</template>
-                </ElTableColumn>
-                <ElTableColumn prop="sku_pic_path" label="规格图" min-width="160" show-overflow-tooltip />
-              </ElTable>
-            </div>
-          </template>
-        </ElTableColumn>
-        <ElTableColumn prop="outer_id" label="商家编码" min-width="150" show-overflow-tooltip />
-        <ElTableColumn prop="title" label="商品名称" min-width="180" show-overflow-tooltip />
-        <ElTableColumn prop="price_output" label="销售价" width="100" />
-        <ElTableColumn prop="purchase_price" label="成本价" width="100" />
-        <ElTableColumn prop="pub_state" label="写回状态" width="100">
-          <template #default="{ row }">
-            <ElTag :type="stateTagType(row.pub_state)" size="small">{{ stateLabel(row.pub_state) }}</ElTag>
-          </template>
-        </ElTableColumn>
-        <ElTableColumn prop="root_cid" label="根类目" width="100" />
-        <ElTableColumn prop="last_writeback_at" label="最近写回" width="168" show-overflow-tooltip />
-        <ElTableColumn label="操作" width="140" fixed="right" align="center">
-          <template #default="{ row }">
-            <div style="display: flex; align-items: center; justify-content: center; gap: 10px">
-              <ElButton
-                v-hasPerm="['module_product:archive:update']"
-                link
-                type="primary"
-                @click="handleEdit(row)"
-              >
-                编辑
-              </ElButton>
-              <ElButton
-                v-hasPerm="['module_product:archive:delete']"
-                link
-                type="danger"
-                @click="handleDelete(row)"
-              >
-                删除
-              </ElButton>
-            </div>
-          </template>
-        </ElTableColumn>
+            </template>
+          </ElTableColumn>
+          <ElTableColumn prop="outer_id" label="商家编码" min-width="150" show-overflow-tooltip />
+          <ElTableColumn prop="title" label="商品名称" min-width="180" show-overflow-tooltip />
+          <ElTableColumn prop="price_output" label="销售价" width="100" />
+          <ElTableColumn prop="purchase_price" label="成本价" width="100" />
+          <ElTableColumn prop="pub_state" label="写回状态" width="100">
+            <template #default="{ row }">
+              <ElTag :type="stateTagType(row.pub_state)" size="small">{{ stateLabel(row.pub_state) }}</ElTag>
+            </template>
+          </ElTableColumn>
+          <ElTableColumn prop="root_cid" label="根类目" width="100" />
+          <ElTableColumn prop="last_writeback_at" label="最近写回" width="168" show-overflow-tooltip />
+          <ElTableColumn label="操作" width="140" fixed="right" align="center">
+            <template #default="{ row }">
+              <div style="display: flex; align-items: center; justify-content: center; gap: 10px">
+                <ElButton
+                  v-hasPerm="['module_product:archive:update']"
+                  link
+                  type="primary"
+                  @click="handleEdit(row)"
+                >
+                  编辑
+                </ElButton>
+                <ElButton
+                  v-hasPerm="['module_product:archive:delete']"
+                  link
+                  type="danger"
+                  @click="handleDelete(row)"
+                >
+                  删除
+                </ElButton>
+              </div>
+            </template>
+          </ElTableColumn>
         </ElTable>
       </div>
 
@@ -154,6 +170,14 @@
     </ElCard>
 
     <ElDialog v-model="editVisible" title="编辑商品" width="680px" :close-on-click-modal="false">
+      <ElAlert
+        v-if="editingCatPaths.length > 1"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="该商品在快麦挂了多个末级类目，请到快麦 ERP 手动调整到唯一目录后再同步"
+        style="margin-bottom: 12px"
+      />
       <ElForm :model="editForm" label-width="100px">
         <ElFormItem label="商品名称">
           <ElInput v-model="editForm.title" maxlength="128" />
@@ -180,6 +204,78 @@
         <ElButton type="primary" :loading="submitLoading" @click="submitEdit">保存并写回快麦</ElButton>
       </template>
     </ElDialog>
+
+    <ElDialog v-model="prefixVisible" title="设置商家编码前缀" width="440px" :close-on-click-modal="false">
+      <ElForm label-width="100px">
+        <ElFormItem label="末级类目">
+          <span>{{ prefixCatName }}</span>
+        </ElFormItem>
+        <ElFormItem label="编码前缀">
+          <ElInput v-model="prefixForm.code_prefix" maxlength="32" placeholder="如 SM-ZCS" />
+        </ElFormItem>
+      </ElForm>
+      <div class="hint">
+        新建商品时主商家编码 = 前缀 + 3 位序号（001 起，取库里该前缀已用最大 +1），
+        规格编码 = 主编码 + 两位序号（如 SM-ZCS001-01）。留空可清空配置；存量前缀需管理员逐个手工填写。
+      </div>
+      <template #footer>
+        <ElButton @click="prefixVisible = false">取消</ElButton>
+        <ElButton type="primary" :loading="prefixLoading" @click="submitPrefix">保存</ElButton>
+      </template>
+    </ElDialog>
+
+    <ElDialog
+      v-model="createVisible"
+      title="新增商品（发布到快麦 ERP）"
+      width="720px"
+      :close-on-click-modal="false"
+    >
+      <ElForm :model="createForm" label-width="110px">
+        <ElFormItem label="末级类目" required>
+          <ElSelect v-model="createForm.seller_cat_cid" filterable placeholder="请选择末级类目" style="width: 100%">
+            <ElOption
+              v-for="cat in leafCats"
+              :key="cat.cid"
+              :label="`${cat.path}（前缀：${cat.code_prefix || '未配置'}）`"
+              :value="cat.cid"
+            />
+          </ElSelect>
+        </ElFormItem>
+        <ElFormItem label="商品名称" required>
+          <ElInput v-model="createForm.title" maxlength="128" placeholder="手工填写，将作为快麦商品名称" />
+        </ElFormItem>
+        <ElFormItem label="销售价">
+          <ElInputNumber v-model="createForm.price_output" :min="0" :precision="2" />
+        </ElFormItem>
+        <ElFormItem label="成本价">
+          <ElInputNumber v-model="createForm.purchase_price" :min="0" :precision="2" />
+        </ElFormItem>
+        <ElDivider content-position="left">规格（至少一条）</ElDivider>
+        <div class="hint" style="margin-bottom: 10px">
+          主商家编码与规格编码由系统按所选末级类目的前缀自动生成（规格编码形如 SM-ZCS001-01），
+          此处只填规格名与价格；价格可留空。确定后直接发布到快麦并写入本地副本。
+        </div>
+        <div v-for="(sku, index) in createForm.skus" :key="index" class="create-sku-row">
+          <ElTag size="small" type="info">-{{ skuSuffix(index) }}</ElTag>
+          <ElInput v-model="sku.properties_name" maxlength="256" placeholder="规格名（必填）" />
+          <ElInputNumber v-model="sku.price_output" :min="0" :precision="2" controls-position="right" />
+          <ElInputNumber v-model="sku.purchase_price" :min="0" :precision="2" controls-position="right" />
+          <ElButton
+            link
+            type="danger"
+            :disabled="createForm.skus.length <= 1"
+            @click="removeSku(index)"
+          >
+            移除
+          </ElButton>
+        </div>
+        <ElButton size="small" @click="addSku">+ 添加规格</ElButton>
+      </ElForm>
+      <template #footer>
+        <ElButton @click="createVisible = false">取消</ElButton>
+        <ElButton type="primary" :loading="createLoading" @click="submitCreate">确定并发布到快麦</ElButton>
+      </template>
+    </ElDialog>
   </div>
 </template>
 
@@ -188,8 +284,10 @@ import ArchiveAPI, {
   type ArchiveItem,
   type ArchiveQuery,
   type ArchiveUpdateForm,
+  type ItemCreateForm,
   type RootCat,
   type SellerCatNode,
+  type SkuCreateItem,
 } from "@/api/module_product/archive";
 import { ElMessage, ElMessageBox } from "element-plus";
 
@@ -197,6 +295,12 @@ defineOptions({
   name: "ProductArchive",
   inheritAttrs: false,
 });
+
+interface LeafCat {
+  cid: number;
+  path: string;
+  code_prefix: string;
+}
 
 const rootCats = ref<RootCat[]>([]);
 const catTree = ref<SellerCatNode[]>([]);
@@ -216,7 +320,42 @@ const editVisible = ref(false);
 const submitLoading = ref(false);
 const editForm = ref<ArchiveUpdateForm>({});
 const editingId = ref<number | undefined>(undefined);
+const editingCatPaths = ref<string[]>([]);
 const skuCodeMap = ref<Record<number, string>>({});
+
+const prefixVisible = ref(false);
+const prefixLoading = ref(false);
+const prefixForm = reactive({ cid: 0, code_prefix: "" });
+const prefixCatName = ref("");
+
+const createVisible = ref(false);
+const createLoading = ref(false);
+function emptySku(): SkuCreateItem {
+  return { properties_name: "", price_output: undefined, purchase_price: undefined };
+}
+const createForm = reactive<ItemCreateForm>({
+  seller_cat_cid: 0,
+  title: "",
+  price_output: undefined,
+  purchase_price: undefined,
+  skus: [emptySku()],
+});
+
+// 新增表单只列末级类目：天然满足「不能选父类目」，label 带完整路径与前缀状态。
+const leafCats = computed<LeafCat[]>(() => {
+  const out: LeafCat[] = [];
+  const walk = (nodes: SellerCatNode[], parents: string[]) => {
+    for (const node of nodes ?? []) {
+      const parts = [...parents, node.name ?? ""];
+      if (node.is_leaf && node.cid != null) {
+        out.push({ cid: node.cid, path: parts.filter(Boolean).join(" / "), code_prefix: node.code_prefix ?? "" });
+      }
+      walk(node.children ?? [], parts);
+    }
+  };
+  walk(catTree.value, []);
+  return out;
+});
 
 function stateLabel(state?: string): string {
   const map: Record<string, string> = {
@@ -272,10 +411,10 @@ async function loadData() {
 }
 
 // 点左侧类目：右侧只显示该类目下商品（关联表挂了整条路径，点父类目含子类目商品）
-function handleCatClick(data: SellerCatNode) {
-  if (!data.cid) return;
-  selectedCatCid.value = data.cid;
-  selectedCatName.value = data.name ?? "";
+function handleCatClick(node: SellerCatNode) {
+  if (!node.cid) return;
+  selectedCatCid.value = node.cid;
+  selectedCatName.value = node.name ?? "";
   query.page_no = 1;
   void loadData();
 }
@@ -317,9 +456,85 @@ async function handleSync() {
   }
 }
 
+function openPrefixDialog(node: SellerCatNode) {
+  prefixForm.cid = node.cid ?? 0;
+  prefixForm.code_prefix = node.code_prefix ?? "";
+  prefixCatName.value = node.name ?? "";
+  prefixVisible.value = true;
+}
+
+async function submitPrefix() {
+  if (!prefixForm.cid) return;
+  prefixLoading.value = true;
+  try {
+    await ArchiveAPI.setCatPrefix(prefixForm.cid, prefixForm.code_prefix.trim());
+    prefixVisible.value = false;
+    await loadTree();
+  } finally {
+    prefixLoading.value = false;
+  }
+}
+
+function openCreateDialog() {
+  createForm.seller_cat_cid = leafCats.value.find((c) => c.cid === selectedCatCid.value)?.cid ?? 0;
+  createForm.title = "";
+  createForm.price_output = undefined;
+  createForm.purchase_price = undefined;
+  createForm.skus = [emptySku()];
+  createVisible.value = true;
+}
+
+function skuSuffix(index: number): string {
+  return String(index + 1).padStart(2, "0");
+}
+
+function addSku() {
+  createForm.skus.push(emptySku());
+}
+
+function removeSku(index: number) {
+  if (createForm.skus.length > 1) createForm.skus.splice(index, 1);
+}
+
+async function submitCreate() {
+  if (!createForm.seller_cat_cid) {
+    ElMessage.warning("请选择末级类目");
+    return;
+  }
+  if (!createForm.title.trim()) {
+    ElMessage.warning("请填写商品名称");
+    return;
+  }
+  if (createForm.skus.some((s) => !s.properties_name.trim())) {
+    ElMessage.warning("每条规格都要填规格名");
+    return;
+  }
+  createLoading.value = true;
+  try {
+    const res = await ArchiveAPI.createItem({
+      seller_cat_cid: createForm.seller_cat_cid,
+      title: createForm.title.trim(),
+      price_output: createForm.price_output,
+      purchase_price: createForm.purchase_price,
+      skus: createForm.skus.map((s) => ({
+        properties_name: s.properties_name.trim(),
+        price_output: s.price_output,
+        purchase_price: s.purchase_price,
+      })),
+    });
+    ElMessage.success(`新增成功，商家编码 ${res.data.data?.outer_id ?? ""}`);
+    createVisible.value = false;
+    query.page_no = 1;
+    await loadData();
+  } finally {
+    createLoading.value = false;
+  }
+}
+
 function handleEdit(row: ArchiveItem) {
   if (!row.id) return;
   editingId.value = row.id;
+  editingCatPaths.value = row.cat_paths ?? [];
   skuCodeMap.value = {};
   const skus = (row.skus ?? []).filter((s) => s.id != null).map((s) => {
     skuCodeMap.value[s.id!] = s.sku_outer_id ?? "";
@@ -389,5 +604,17 @@ onMounted(async () => {
 .sku-code {
   font-size: 12px;
   word-break: break-all;
+}
+.hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+}
+.create-sku-row {
+  display: grid;
+  grid-template-columns: 44px 1fr 130px 130px 56px;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
 }
 </style>

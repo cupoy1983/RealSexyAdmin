@@ -10,6 +10,8 @@ export interface SellerCatNode {
   full_name_path?: string;
   root_cid?: number;
   is_inferred?: boolean;
+  code_prefix?: string;
+  is_leaf?: boolean;
   children?: SellerCatNode[];
 }
 
@@ -88,6 +90,20 @@ export interface ArchiveUpdateForm {
   skus?: SkuPatch[];
 }
 
+export interface SkuCreateItem {
+  properties_name: string;
+  price_output?: number;
+  purchase_price?: number;
+}
+
+export interface ItemCreateForm {
+  seller_cat_cid: number;
+  title: string;
+  price_output?: number;
+  purchase_price?: number;
+  skus: SkuCreateItem[];
+}
+
 const ArchiveAPI = {
   listRemoteRootCats() {
     return request<ApiResponse<RootCat[]>>({
@@ -145,6 +161,22 @@ const ArchiveAPI = {
     return request<ApiResponse>({
       url: `${ARCHIVE_API_PATH}/delete/${id}`,
       method: "delete",
+    });
+  },
+
+  setCatPrefix(cid: number, code_prefix: string) {
+    return request<ApiResponse<{ cid: number; code_prefix: string }>>({
+      url: `${ARCHIVE_API_PATH}/cat-prefix`,
+      method: "put",
+      data: { cid, code_prefix },
+    });
+  },
+
+  createItem(body: ItemCreateForm) {
+    return request<ApiResponse<ArchiveItem>>({
+      url: `${ARCHIVE_API_PATH}/create`,
+      method: "post",
+      data: body,
     });
   },
 };

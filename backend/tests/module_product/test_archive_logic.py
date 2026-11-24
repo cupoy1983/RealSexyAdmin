@@ -1,16 +1,14 @@
-"""商品档案 B 类测试：补链、过滤、读写映射、新增阻塞（不连库、不调快麦）。"""
+"""商品档案 B 类测试：补链、过滤、读写映射、编码生成与新增报文（不连库、不调快麦）。"""
 
-import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
-import pytest
-
-from app.core.base_schema import AuthSchema
-from app.core.exceptions import CustomException
 from app.plugin.module_product.archive.kuaimai_sync import _build_cat_nodes, _fullname_paths, _to_ts
-from app.plugin.module_product.archive.kuaimai_writeback import _build_payload
-from app.plugin.module_product.archive.service import ProductArchiveService
+from app.plugin.module_product.archive.kuaimai_writeback import (
+    _build_payload,
+    build_create_payload,
+    next_outer_id,
+    sku_outer_id,
+)
 
 CATS = [
     {"cid": 100, "parentCid": 0, "name": "成人用品", "created": 1000, "modified": 1001},
@@ -77,8 +75,45 @@ def test_payload_maps_read_fields_to_write_fields() -> None:
     assert payload["title"] == "待删除" and payload["activeStatus"] == 0
 
 
-def test_create_is_blocked_until_code_rule() -> None:
-    """编码规则未给：新增直接抛错，不写库、不调快麦。"""
-    service = ProductArchiveService(AuthSchema(), AsyncMock(), AsyncMock())
-    with pytest.raises(CustomException, match="主商家编码前缀与自增规则尚未给出"):
-        asyncio.run(service.create())
+def test_next_outer_id_takes_local_max_plus_one() -> None:
+    """主编码＝前缀 + 3 位序号，取本地副本里该前缀已用最大 +1（商品A9）。"""
+    assert next_outer_id("SM-ZCS", []) == "SM-ZCS001"
+    assert next_outer_id("SM-ZCS", ["SM-ZCS001", "SM-ZCS004", "SM-ZCS012"]) == "SM-ZCS013"
+    # 规格编码、别的前缀、非数字后缀都不该被当成主编码序号
+    assert next_outer_id("SM-ZCS", ["SM-ZCS001", "SM-ZCS001-01", "NY-FJB001", "SM-ZCS-备用"]) == "SM-ZCS002"
+
+
+def test_sku_outer_id_is_two_digits() -> None:
+    """规格编码＝主编码 + '-' + 两位序号（存量实测 SM-ZCS001-01）。"""
+    assert sku_outer_id("SM-ZCS001", 1) == "SM-ZCS001-01"
+    assert sku_outer_id("JS-BYT001", 4) == "JS-BYT001-04"
+
+
+def test_build_create_payload_fixed_fields() -> None:
+    """商品A11–A14：type=0、单个末级 sellerCids、≥1 规格、价格可选、规格编码 -01 起。"""
+    payload = build_create_payload(
+        outer_id="SM-ZCS001",
+        title="测试商品",
+        seller_cat_cid=123456,
+        skus=[
+            {"sku_outer_id": "SM-ZCS001-01", "properties_name": "红色", "price_output": 12.5},
+            {"sku_outer_id": "SM-ZCS001-02", "properties_name": "蓝色"},
+        ],
+    )
+    assert payload["itemRequestType"] == 0
+    assert payload["sellerCids"] == [123456]
+    assert payload["activeStatus"] == 1
+    assert "sellingPrice" not in payload and "purchasePrice" not in payload
+    assert payload["skus"][0]["outerId"] == "SM-ZCS001-01"
+    assert payload["skus"][0]["propertiesName"] == "红色"
+    assert payload["skus"][0]["sellingPrice"] == 12.5
+    assert "sellingPrice" not in payload["skus"][1]
+    priced = build_create_payload(
+        outer_id="A001",
+        title="x",
+        seller_cat_cid=1,
+        skus=[{"sku_outer_id": "A001-01", "properties_name": "默认"}],
+        price_output=9.9,
+        purchase_price=3.0,
+    )
+    assert priced["sellingPrice"] == 9.9 and priced["purchasePrice"] == 3.0

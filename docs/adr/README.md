@@ -49,6 +49,6 @@
 | ADR-0040 | 电商与内务两套迁移链保留双根、用一个无 DDL 合并点收成单一 head | 已采纳（2026-11-13） | [0040-two-alembic-chains-one-empty-merge-head.md](./0040-two-alembic-chains-one-empty-merge-head.md) |
 | ADR-0041 | 本仓保持与上游 FastApiAdmin 可同步：上游自带文件一字不动 | 已采纳（2026-11-13） | [0041-keep-upstream-files-byte-identical.md](./0041-keep-upstream-files-byte-identical.md) |
 | ADR-0042 | 一个仓库一份规则：所有在这个仓库上干活的 agent 受同一套约束 | 已采纳（2026-11-13） | [0042-one-repo-one-rulebook-all-agents-share-the-same-constraints.md](./0042-one-repo-one-rulebook-all-agents-share-the-same-constraints.md) |
-| ADR-0046 | 商品中心作为独立业务域，对接快麦 ERP 商品档案并采集 1688 | 已采纳（2026-11-21）；2026-11-22 就地修订决策 5 与后果段范围句、追加决策 9（同步根下拉数据源）、决策 10（类目顺序还原快麦）与决策 11（类目联动与 SKU 展开）；2026-11-24 就地修订决策 7（编码口径商品A8–A10）、决策 11 尾句与后果段范围句，追加决策 12（新增商品报文口径商品A11–A15），编号不变。 | [0046-product-center-domain-and-kuaimai-integration.md](./0046-product-center-domain-and-kuaimai-integration.md) |
+| ADR-0046 | 商品中心作为独立业务域，对接快麦 ERP 商品档案并采集 1688 | 已采纳（2026-11-21）；2026-11-22 就地修订决策 5 与后果段范围句、追加决策 9（同步根下拉数据源）、决策 10（类目顺序还原快麦）与决策 11（类目联动与 SKU 展开）；2026-11-24 就地修订决策 7（编码口径商品A8–A10）、决策 11 尾句与后果段范围句，追加决策 12（新增商品报文口径商品A11–A15，并就地补商品A16–A20 交互口径），编号不变。 | [0046-product-center-domain-and-kuaimai-integration.md](./0046-product-center-domain-and-kuaimai-integration.md) |
 
 > 号段来源：电商 0019–0039 由旧电商号 0001–0021 各加 18 而来；内务 0001–0018 从兄弟 clone RealSexy-OA 合并进来，号未改；商品 本仓新建域（2026-11-21）：对接快麦 ERP 与 1688 采集，表前缀 epc_ 为 ecommerce_product_center 缩写，不表示归属电商域；全局 不属于任何业务域的决策（框架改动、跨域口径）也直接进 docs/adr/，号同样是全仓往下排。2026-11-12 统一化之前的电商号 = 现号减 18，读那之前的老句子时用。

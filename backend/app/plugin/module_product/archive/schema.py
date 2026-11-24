@@ -17,6 +17,8 @@ class SellerCatNodeSchema(BaseModel):
     full_name_path: str = Field(description="物化路径(以/分隔)")
     root_cid: int = Field(description="所属一级根cid")
     is_inferred: bool = Field(description="是否由 fullName 补链的推断节点")
+    code_prefix: str = Field(default="", description="商家编码前缀(仅末级类目配置)")
+    is_leaf: bool = Field(default=True, description="是否末级类目(无子节点)")
     children: list["SellerCatNodeSchema"] = Field(default_factory=list, description="子类目")
 
 
@@ -120,3 +122,28 @@ class ItemUpdateSchema(BaseModel):
     pic_path: str | None = Field(default=None, description="主图URL")
     extend_pics: list[str] | None = Field(default=None, max_length=10, description="辅图URL列表(<=10)")
     skus: list[SkuPatchSchema] | None = Field(default=None, description="SKU改动（按id定位）")
+
+
+class SellerCatPrefixSchema(BaseModel):
+    """设置末级类目的商家编码前缀（商品A16）"""
+
+    cid: int = Field(description="末级类目cid")
+    code_prefix: str = Field(max_length=32, description="商家编码前缀(留空表示清空)")
+
+
+class SkuCreateSchema(BaseModel):
+    """新增商品的一条规格：规格名手工填，价格可选（商品A12／A18）"""
+
+    properties_name: str = Field(min_length=1, max_length=256, description="规格名(写propertiesName)")
+    price_output: float | None = Field(default=None, ge=0, description="规格销售价")
+    purchase_price: float | None = Field(default=None, ge=0, description="规格成本价")
+
+
+class ItemCreateSchema(BaseModel):
+    """新增商品并写回快麦：只提交白名单，主商家编码由系统生成（商品A8–A20）"""
+
+    seller_cat_cid: int = Field(description="新建时选中的末级类目cid")
+    title: str = Field(min_length=1, max_length=128, description="商品名称")
+    price_output: float | None = Field(default=None, ge=0, description="销售价(可选)")
+    purchase_price: float | None = Field(default=None, ge=0, description="成本价(可选)")
+    skus: list[SkuCreateSchema] = Field(min_length=1, max_length=100, description="规格列表(至少一条)")
