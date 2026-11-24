@@ -125,9 +125,9 @@
                       <ElImage
                         v-if="sku.sku_pic_path"
                         :src="sku.sku_pic_path"
-                        :preview-src-list="[sku.sku_pic_path]"
                         fit="cover"
-                        style="width: 56px; height: 56px; border-radius: 4px"
+                        style="width: 56px; height: 56px; border-radius: 4px; cursor: zoom-in"
+                        @click.stop="openSkuPic(sku.sku_pic_path)"
                       />
                       <span v-else style="color: var(--el-text-color-secondary)">—</span>
                     </template>
@@ -291,6 +291,20 @@
         <ElButton type="primary" :loading="createLoading" @click="submitCreate">确定并发布到快麦</ElButton>
       </template>
     </ElDialog>
+
+    <!-- 规格图预览：ElDialog 默认 teleport 到 body，带关闭按钮、点遮罩可关，不受表格层叠影响 -->
+    <ElDialog
+      v-model="picVisible"
+      title="规格图"
+      width="min(90vw, 900px)"
+      top="6vh"
+      align-center
+      append-to-body
+    >
+      <div style="display: flex; justify-content: center; align-items: center; min-height: 200px">
+        <ElImage :src="picUrl" fit="contain" style="max-width: 100%; max-height: 78vh" />
+      </div>
+    </ElDialog>
   </div>
 </template>
 
@@ -326,6 +340,8 @@ const selectedCatCid = ref<number | undefined>(undefined);
 const selectedCatName = ref<string>("");
 
 const tableRef = ref<TableInstance>();
+const picVisible = ref(false);
+const picUrl = ref("");
 const data = ref<ArchiveItem[]>([]);
 const total = ref(0);
 const loading = ref(false);
@@ -535,6 +551,13 @@ async function submitCreate() {
 /** 点击商品行任意位置展开/收起 SKU（编辑/删除按钮已 .stop 阻止冒泡）。 */
 function handleRowClick(row: ArchiveItem) {
   tableRef.value?.toggleRowExpansion(row);
+}
+
+/** 规格图预览：单独 Dialog，避免 ElImage 内置预览被表格层叠遮挡且关不掉。 */
+function openSkuPic(url?: string) {
+  if (!url) return;
+  picUrl.value = url;
+  picVisible.value = true;
 }
 
 function handleEdit(row: ArchiveItem) {
