@@ -182,7 +182,7 @@
 
     <ElDialog v-model="editVisible" title="编辑商品" width="680px" :close-on-click-modal="false">
       <ElAlert
-        v-if="editingCatPaths.length > 1"
+        v-if="realLeafCount > 1"
         type="warning"
         :closable="false"
         show-icon
@@ -353,6 +353,8 @@ const submitLoading = ref(false);
 const editForm = ref<ArchiveUpdateForm>({});
 const editingId = ref<number | undefined>(undefined);
 const editingCatPaths = ref<string[]>([]);
+// 真末级类目数（商品A24）：快麦把一条路径的根/父/叶逐级返回，不能按路径条数判断多目录。
+const realLeafCount = ref(0);
 const skuCodeMap = ref<Record<number, string>>({});
 
 const prefixVisible = ref(false);
@@ -560,10 +562,31 @@ function openSkuPic(url?: string) {
   picVisible.value = true;
 }
 
+/**
+ * 真末级类目数（商品A24）：快麦 sellerCats[] 把一条路径的根/父/叶逐级各返回一条，
+ * 按条数会把单末级误报成多目录。这里解析每条 fullName 路径为名字链，
+ * 「被其他路径以它开头且更长」的是祖先，不算末级；剩下的去重即真末级数。
+ */
+function countRealLeafCats(paths: string[]): number {
+  const chains = (paths ?? []).map((raw) => {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map(String) : [String(parsed)];
+    } catch {
+      return [raw];
+    }
+  }).filter((c) => c.length > 0);
+  const leaves = chains.filter(
+    (chain) => !chains.some((other) => other.length > chain.length && chain.every((n, i) => n === other[i]))
+  );
+  return new Set(leaves.map((c) => c.join("/"))).size;
+}
+
 function handleEdit(row: ArchiveItem) {
   if (!row.id) return;
   editingId.value = row.id;
   editingCatPaths.value = row.cat_paths ?? [];
+  realLeafCount.value = countRealLeafCats(row.cat_paths ?? []);
   skuCodeMap.value = {};
   const skus = (row.skus ?? []).filter((s) => s.id != null).map((s) => {
     skuCodeMap.value[s.id!] = s.sku_outer_id ?? "";
