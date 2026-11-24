@@ -6,6 +6,7 @@ from app.plugin.module_product.archive.kuaimai_sync import _build_cat_nodes, _fu
 from app.plugin.module_product.archive.kuaimai_writeback import (
     _build_payload,
     build_create_payload,
+    infer_code_prefix,
     next_outer_id,
     sku_outer_id,
 )
@@ -73,6 +74,17 @@ def test_payload_maps_read_fields_to_write_fields() -> None:
     assert payload["skus"][0]["sellingPrice"] == 13.0
     assert payload["skus"][0]["activeStatus"] == 0
     assert payload["title"] == "待删除" and payload["activeStatus"] == 0
+
+
+def test_infer_code_prefix_from_existing_codes() -> None:
+    """商品A17：按叶子类目下存量主商家编码去掉末尾 3 位序号反推前缀。"""
+    assert infer_code_prefix(["NY-FJB001", "NY-FJB002", "NY-FJB017"]) == "NY-FJB"
+    assert infer_code_prefix(["SM-ZCS001"]) == "SM-ZCS"
+    assert infer_code_prefix(["QTCR001", "QTCR027"]) == "QTCR"
+    # 多前缀冲突、无数字序号、空都不自动写，留管理员手工兜底
+    assert infer_code_prefix(["NY-FJB001", "SM-ZCS001"]) is None
+    assert infer_code_prefix(["备用", "无编码"]) is None
+    assert infer_code_prefix([]) is None
 
 
 def test_next_outer_id_takes_local_max_plus_one() -> None:

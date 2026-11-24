@@ -13,7 +13,13 @@ from app.utils.common_util import search_to_dict
 
 from .crud import ItemCRUD
 from .kuaimai_sync import fetch_live_root_cats, manual_sync
-from .kuaimai_writeback import next_outer_id, publish_new_item, sku_outer_id, writeback
+from .kuaimai_writeback import (
+    infer_code_prefix,
+    next_outer_id,
+    publish_new_item,
+    sku_outer_id,
+    writeback,
+)
 from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel
 from .schema import (
     ItemCreateSchema,
@@ -189,7 +195,55 @@ class ProductArchiveService:
         return out
 
     async def sync(self, root_cid: int) -> dict[str, Any]:
-        return await manual_sync(self.auth, self.db, self.redis, root_cid)
+        result = await manual_sync(self.auth, self.db, self.redis, root_cid)
+        # 商品A17：同步重建后按本次落库的存量商品编码自动补齐叶子类目前缀（幂等、只填空）。
+        result["prefix_auto_fill"] = await self.auto_fill_cat_prefixes()
+        return result
+
+    async def auto_fill_cat_prefixes(self) -> dict[str, Any]:
+        """按叶子类目下存量主商家编码自动推断并回填 code_prefix（商品A17 改自动）。
+
+        只填空，不覆盖管理员手工值；跳过补链推断节点、无商品类目与多前缀冲突类目。
+        同步成功后自动调用；新增时若所选类目仍为空也会现算一次（懒兜底）。
+        """
+        cats = list(
+            (
+                await self.db.scalars(
+                    select(SellerCatModel).where(SellerCatModel.is_deleted.is_(False))
+                )
+            ).all()
+        )
+        parents = {c.parent_cid for c in cats}
+        leaves = [c for c in cats if c.cid not in parents]
+        stats = {"filled": 0, "conflict": 0, "no_items": 0}
+        if not leaves:
+            return stats
+        links = (
+            await self.db.execute(
+                select(ItemSellerCatModel.seller_cat_cid, ItemModel.outer_id)
+                .join(ItemModel, ItemModel.id == ItemSellerCatModel.item_id)
+                .where(ItemSellerCatModel.seller_cat_cid.in_([c.cid for c in leaves]))
+            )
+        ).all()
+        by_cat: dict[int, list[str]] = defaultdict(list)
+        for cid, code in links:
+            by_cat[cid].append(str(code))
+        for cat in leaves:
+            if cat.code_prefix or cat.is_inferred:
+                continue
+            codes = by_cat.get(cat.cid, [])
+            if not codes:
+                stats["no_items"] += 1
+                continue
+            prefix = infer_code_prefix(codes)
+            if prefix is None or len(prefix) > 32:
+                stats["conflict"] += 1
+                continue
+            cat.code_prefix = prefix
+            stats["filled"] += 1
+        if stats["filled"]:
+            await self.db.flush()
+        return stats
 
     async def update(self, id: int, data: ItemUpdateSchema) -> Any:
         patches: dict[str, Any] = data.model_dump(exclude_unset=True, exclude_none=True, exclude={"skus"})
@@ -267,7 +321,7 @@ class ProductArchiveService:
         names.reverse()
         return names, cat.root_cid
 
-    async def create(self, data: ItemCreateSchema) -> ItemOutSchema:
+    async def create(self, data: ItemCreateSchema) -> dict[str, Any]:
         """新增商品：生成编码 → 判存 → 先调快麦拿 id → 再落库（决策 12，与编辑落库顺序相反）。"""
         cat = await self.db.scalar(
             select(SellerCatModel).where(
@@ -292,7 +346,13 @@ class ProductArchiveService:
             raise CustomException(msg="该类目是 fullName 补链的推断节点，cid 非快麦真实值，不能用于新增写回")
         prefix = (cat.code_prefix or "").strip()
         if not prefix:
-            raise CustomException(msg="该末级类目尚未配置商家编码前缀，请先在左侧类目树上设置")
+            # 商品A17 懒兜底：即使没跑过同步后的批量回填，也按该类目存量编码现算一次。
+            await self.auto_fill_cat_prefixes()
+            prefix = (cat.code_prefix or "").strip()
+        if not prefix:
+            raise CustomException(
+                msg="该末级类目下没有可参照的存量商品编码，无法自动推断前缀，请在左侧类目树上手工设置"
+            )
 
         title = data.title.strip()
         if not title:
@@ -320,9 +380,15 @@ class ProductArchiveService:
             price_output=data.price_output, purchase_price=data.purchase_price,
             skus=skus,
         )
-        out = ItemOutSchema.model_validate(item)
-        await self._fill_details([out])
-        return out
+        # 不套 ItemOutSchema：新建 ORM 对象的 created_by / updated_by 是懒加载关系，
+        # model_validate 会触发 MissingGreenlet（端到端测试实测 400），这里只回列字段。
+        return {
+            "id": item.id,
+            "sys_item_id": item.sys_item_id,
+            "outer_id": item.outer_id,
+            "title": item.title,
+            "sku_outer_ids": [row["sku_outer_id"] for row in skus],
+        }
 
     async def seller_cat_count(self) -> int:
         return int(

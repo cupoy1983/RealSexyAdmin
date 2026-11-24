@@ -6,6 +6,8 @@
 """
 
 import json
+import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -209,6 +211,27 @@ async def writeback(
 # 与编辑的关键差异：sys_item_id 非空且唯一，只有快麦新增成功后才返回，
 # 因此必须「先调快麦拿 id → 再落库」，不能套用落库先行标 pending 的状态机。
 # ---------------------------------------------------------------------------
+
+
+_TRAILING_SEQ = re.compile(r"^(.*?)(\d{3})$")
+
+
+def infer_code_prefix(codes: list[str]) -> str | None:
+    """按叶子类目下存量主商家编码反推前缀：去掉末尾 3 位数字序号（商品A17 自动设置）。
+
+    实测 24 个有商品的叶子类目全部唯一、无冲突（NY-FJB／SM-ZCS／JS-BYT／QTCR …）。
+    多前缀冲突或无有效编码时返回 None，不自动写，避免生成错误编码，留给管理员手工兜底。
+    """
+    guesses = [
+        m.group(1)
+        for code in codes
+        if isinstance(code, str) and (m := _TRAILING_SEQ.match(code)) and m.group(1)
+    ]
+    if not guesses:
+        return None
+    if len(Counter(guesses)) > 1:
+        return None
+    return guesses[0]
 
 
 def next_outer_id(prefix: str, existing: list[str]) -> str:

@@ -173,12 +173,20 @@ const ArchiveAPI = {
   },
 
   createItem(body: ItemCreateForm) {
-    return request<ApiResponse<ArchiveItem>>({
+    return request<ApiResponse<ItemCreateResult>>({
       url: `${ARCHIVE_API_PATH}/create`,
       method: "post",
       data: body,
     });
   },
 };
+
+export interface ItemCreateResult {
+  id: number;
+  sys_item_id: number;
+  outer_id: string;
+  title: string;
+  sku_outer_ids: string[];
+}
 
 export default ArchiveAPI;
