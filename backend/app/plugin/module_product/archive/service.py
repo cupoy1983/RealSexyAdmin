@@ -369,15 +369,16 @@ class ProductArchiveService:
             skus.append({
                 "sku_outer_id": sku_outer_id(outer_id, ordinal),
                 "properties_name": properties_name,
-                "price_output": row.price_output,
                 "purchase_price": row.purchase_price,
+                "weight": row.weight,
             })
         cat_path, root_cid = await self._cat_path(cat)
         item = await publish_new_item(
             self.auth, self.db, self.redis,
             cat=cat, cat_path=cat_path, root_cid=root_cid,
             outer_id=outer_id, title=title,
-            price_output=data.price_output, purchase_price=data.purchase_price,
+            purchase_price=data.purchase_price,
+            weight=data.weight, period_cast=data.period_cast,
             skus=skus,
         )
         # 不套 ItemOutSchema：新建 ORM 对象的 created_by / updated_by 是懒加载关系，

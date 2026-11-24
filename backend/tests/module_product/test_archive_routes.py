@@ -83,6 +83,7 @@ def test_auto_prefix_and_create_under_parent_cat(
             return None  # 判存：该编码在快麦不存在
 
         async def add_or_update_item(self, payload: dict) -> dict:
+            FakeKuaimaiClient.last_payload = payload  # type: ignore[attr-defined]
             return {"id": 987654, "sysItemId": 987654, "outerId": payload["outerId"]}
 
     with patch("app.plugin.module_product.archive.kuaimai_writeback.KuaimaiClient", FakeKuaimaiClient):
@@ -91,7 +92,9 @@ def test_auto_prefix_and_create_under_parent_cat(
             json={
                 "seller_cat_cid": leaf_cid,
                 "title": "新增测试商品",
-                "skus": [{"properties_name": "默认"}],
+                "weight": 0.05,
+                "period_cast": 730,
+                "skus": [{"properties_name": "默认", "weight": 0.04}],
             },
             headers=auth_headers,
         )
@@ -100,6 +103,11 @@ def test_auto_prefix_and_create_under_parent_cat(
     assert body["success"] is True
     assert body["data"]["outer_id"] == "ZZT003"
     assert body["data"]["sku_outer_ids"] == ["ZZT003-01"]
+    # 商品A23：重量/保质期写进快麦报文，销售价一律不出现
+    sent = FakeKuaimaiClient.last_payload  # type: ignore[attr-defined]
+    assert sent["weight"] == 0.05 and sent["periodCast"] == 730
+    assert "sellingPrice" not in sent
+    assert sent["skus"][0]["weight"] == 0.04 and "sellingPrice" not in sent["skus"][0]
 
     # 写回只放一个末级 sellerCids，但点父类目仍要能带出这个新商品
     linked = test_client.get(

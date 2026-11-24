@@ -75,6 +75,8 @@ class ItemModel(ModelMixin, UserMixin):
     extend_pics: Mapped[list | None] = mapped_column(JSON, default=None, nullable=True, comment="辅图URL列表(<=10)")
     price_output: Mapped[float | None] = mapped_column(Numeric(14, 2), default=None, nullable=True, comment="销售价(读)")
     purchase_price: Mapped[float | None] = mapped_column(Numeric(14, 2), default=None, nullable=True, comment="成本价")
+    weight: Mapped[float | None] = mapped_column(Numeric(14, 3), default=None, nullable=True, comment="商品重量(Kg,写回weight)")
+    period_cast: Mapped[int | None] = mapped_column(Integer, default=None, nullable=True, comment="保质期(天,写回periodCast)")
     item_request_type: Mapped[int | None] = mapped_column(Integer, default=None, nullable=True, comment="商品类型(新增必填)")
     active_status: Mapped[int] = mapped_column(Integer, default=1, nullable=False, comment="快麦启用状态(1启用0停用)")
     cat_id: Mapped[int | None] = mapped_column(BigInteger, default=None, nullable=True, comment="快麦类目id(辅助快照)")
@@ -134,6 +136,7 @@ class ItemSkuModel(MappedBase):
     sku_pic_path: Mapped[str | None] = mapped_column(String(512), default=None, nullable=True, comment="规格图URL(读)")
     price_output: Mapped[float | None] = mapped_column(Numeric(14, 2), default=None, nullable=True, comment="规格销售价(读)")
     purchase_price: Mapped[float | None] = mapped_column(Numeric(14, 2), default=None, nullable=True, comment="规格成本价")
+    weight: Mapped[float | None] = mapped_column(Numeric(14, 3), default=None, nullable=True, comment="规格重量(Kg,写回weight)")
     active_status: Mapped[int] = mapped_column(Integer, default=1, nullable=False, comment="快麦规格启用状态")
     ordinal: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="规格序号")
 

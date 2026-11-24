@@ -82,6 +82,11 @@ def _build_payload(item: ItemModel, skus: list[ItemSkuModel], *, title: str, act
     cost = _numeric(item.purchase_price)
     if cost is not None:
         payload["purchasePrice"] = cost
+    weight = _numeric(item.weight)
+    if weight is not None:
+        payload["weight"] = weight
+    if item.period_cast is not None:
+        payload["periodCast"] = int(item.period_cast)
 
     for sku in skus:
         row: dict[str, Any] = {
@@ -99,6 +104,9 @@ def _build_payload(item: ItemModel, skus: list[ItemSkuModel], *, title: str, act
         sku_cost = _numeric(sku.purchase_price)
         if sku_cost is not None:
             row["purchasePrice"] = sku_cost
+        sku_weight = _numeric(sku.weight)
+        if sku_weight is not None:
+            row["weight"] = sku_weight
         payload["skus"].append(row)
     return payload
 
@@ -257,10 +265,11 @@ def build_create_payload(
     title: str,
     seller_cat_cid: int,
     skus: list[dict[str, Any]],
-    price_output: float | None = None,
     purchase_price: float | None = None,
+    weight: float | None = None,
+    period_cast: int | None = None,
 ) -> dict[str, Any]:
-    """新增报文：itemRequestType 固定 0，sellerCids 只放一个末级 cid，价格与规格价可选。"""
+    """新增报文：itemRequestType 固定 0，sellerCids 只放一个末级 cid；销售价不填（商品A23）。"""
     payload: dict[str, Any] = {
         "itemRequestType": 0,
         "outerId": outer_id,
@@ -269,20 +278,22 @@ def build_create_payload(
         "sellerCids": [seller_cat_cid],
         "skus": [],
     }
-    if price_output is not None:
-        payload["sellingPrice"] = float(price_output)
     if purchase_price is not None:
         payload["purchasePrice"] = float(purchase_price)
+    if weight is not None:
+        payload["weight"] = float(weight)
+    if period_cast is not None:
+        payload["periodCast"] = int(period_cast)
     for row in skus:
         sku: dict[str, Any] = {
             "outerId": row["sku_outer_id"],
             "propertiesName": row["properties_name"],
             "activeStatus": 1,
         }
-        if row.get("price_output") is not None:
-            sku["sellingPrice"] = float(row["price_output"])
         if row.get("purchase_price") is not None:
             sku["purchasePrice"] = float(row["purchase_price"])
+        if row.get("weight") is not None:
+            sku["weight"] = float(row["weight"])
         payload["skus"].append(sku)
     return payload
 
@@ -325,8 +336,9 @@ async def publish_new_item(
     outer_id: str,
     title: str,
     skus: list[dict[str, Any]],
-    price_output: float | None = None,
     purchase_price: float | None = None,
+    weight: float | None = None,
+    period_cast: int | None = None,
 ) -> ItemModel:
     """新增发布：判存 → 调快麦 → 拿 sysItemId → 落库（主档、规格、类目关联）。
 
@@ -335,7 +347,7 @@ async def publish_new_item(
     """
     payload = build_create_payload(
         outer_id=outer_id, title=title, seller_cat_cid=cat.cid, skus=skus,
-        price_output=price_output, purchase_price=purchase_price,
+        purchase_price=purchase_price, weight=weight, period_cast=period_cast,
     )
     client = KuaimaiClient(redis)
     if await find_remote_item(client, outer_id) is not None:
@@ -369,8 +381,9 @@ async def publish_new_item(
         sys_item_id=sys_item_id,
         outer_id=outer_id,
         title=title,
-        price_output=price_output,
         purchase_price=purchase_price,
+        weight=weight,
+        period_cast=period_cast,
         item_request_type=0,
         active_status=1,
         root_cid=root_cid,
@@ -389,8 +402,8 @@ async def publish_new_item(
             item_id=item.id,
             sku_outer_id=row["sku_outer_id"],
             properties_name=row["properties_name"],
-            price_output=row.get("price_output"),
             purchase_price=row.get("purchase_price"),
+            weight=row.get("weight"),
             active_status=1,
             ordinal=ordinal,
         ))

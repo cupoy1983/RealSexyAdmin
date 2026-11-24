@@ -62,6 +62,7 @@ class ItemSkuOutSchema(BaseSchema):
     sku_pic_path: str | None = Field(default=None, description="规格图URL")
     price_output: float | None = Field(default=None, description="规格销售价(读priceOutput)")
     purchase_price: float | None = Field(default=None, description="规格成本价")
+    weight: float | None = Field(default=None, description="规格重量(Kg)")
     active_status: int = Field(description="快麦规格启用状态")
     ordinal: int = Field(description="规格序号")
 
@@ -78,6 +79,8 @@ class ItemOutSchema(BaseSchema, UserBySchema):
     extend_pics: list | None = Field(default=None, description="辅图URL列表")
     price_output: float | None = Field(default=None, description="销售价(读)")
     purchase_price: float | None = Field(default=None, description="成本价")
+    weight: float | None = Field(default=None, description="商品重量(Kg)")
+    period_cast: int | None = Field(default=None, description="保质期(天)")
     active_status: int = Field(description="快麦启用状态")
     cat_id: int | None = Field(default=None, description="快麦类目id(辅助快照)")
     seller_cats_snapshot: list | None = Field(default=None, description="sellerCats原始快照")
@@ -109,6 +112,7 @@ class SkuPatchSchema(BaseModel):
     id: int = Field(description="本地SKU表ID")
     price_output: float | None = Field(default=None, ge=0, description="规格销售价")
     purchase_price: float | None = Field(default=None, ge=0, description="规格成本价")
+    weight: float | None = Field(default=None, ge=0, description="规格重量(Kg)")
     sku_pic_path: str | None = Field(default=None, description="规格图URL")
     active_status: int | None = Field(default=None, ge=0, le=1, description="规格启用状态")
 
@@ -119,6 +123,8 @@ class ItemUpdateSchema(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=128, description="商品名称")
     price_output: float | None = Field(default=None, ge=0, description="销售价")
     purchase_price: float | None = Field(default=None, ge=0, description="成本价")
+    weight: float | None = Field(default=None, ge=0, description="商品重量(Kg)")
+    period_cast: int | None = Field(default=None, ge=0, description="保质期(天)")
     pic_path: str | None = Field(default=None, description="主图URL")
     extend_pics: list[str] | None = Field(default=None, max_length=10, description="辅图URL列表(<=10)")
     skus: list[SkuPatchSchema] | None = Field(default=None, description="SKU改动（按id定位）")
@@ -132,18 +138,19 @@ class SellerCatPrefixSchema(BaseModel):
 
 
 class SkuCreateSchema(BaseModel):
-    """新增商品的一条规格：规格名手工填，价格可选（商品A12／A18）"""
+    """新增商品的一条规格：规格名手工填，成本价/重量可选（商品A12／A18／A23）"""
 
     properties_name: str = Field(min_length=1, max_length=256, description="规格名(写propertiesName)")
-    price_output: float | None = Field(default=None, ge=0, description="规格销售价")
     purchase_price: float | None = Field(default=None, ge=0, description="规格成本价")
+    weight: float | None = Field(default=None, ge=0, description="规格重量(Kg,写回weight)")
 
 
 class ItemCreateSchema(BaseModel):
-    """新增商品并写回快麦：只提交白名单，主商家编码由系统生成（商品A8–A20）"""
+    """新增商品并写回快麦：只提交白名单，主商家编码由系统生成（商品A8–A23）"""
 
     seller_cat_cid: int = Field(description="新建时选中的末级类目cid")
     title: str = Field(min_length=1, max_length=128, description="商品名称")
-    price_output: float | None = Field(default=None, ge=0, description="销售价(可选)")
     purchase_price: float | None = Field(default=None, ge=0, description="成本价(可选)")
+    weight: float | None = Field(default=None, ge=0, description="商品重量(Kg,可选)")
+    period_cast: int | None = Field(default=None, ge=0, description="保质期(天,可选,写回periodCast)")
     skus: list[SkuCreateSchema] = Field(min_length=1, max_length=100, description="规格列表(至少一条)")

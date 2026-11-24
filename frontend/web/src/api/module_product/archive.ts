@@ -38,6 +38,7 @@ export interface ArchiveSku extends BaseType {
   sku_pic_path?: string;
   price_output?: number;
   purchase_price?: number;
+  weight?: number;
   active_status?: number;
   ordinal?: number;
 }
@@ -50,6 +51,8 @@ export interface ArchiveItem extends BaseType {
   extend_pics?: string[];
   price_output?: number;
   purchase_price?: number;
+  weight?: number;
+  period_cast?: number;
   active_status?: number;
   cat_id?: number;
   seller_cats_snapshot?: unknown[];
@@ -92,15 +95,16 @@ export interface ArchiveUpdateForm {
 
 export interface SkuCreateItem {
   properties_name: string;
-  price_output?: number;
   purchase_price?: number;
+  weight?: number;
 }
 
 export interface ItemCreateForm {
   seller_cat_cid: number;
   title: string;
-  price_output?: number;
   purchase_price?: number;
+  weight?: number;
+  period_cast?: number;
   skus: SkuCreateItem[];
 }
 

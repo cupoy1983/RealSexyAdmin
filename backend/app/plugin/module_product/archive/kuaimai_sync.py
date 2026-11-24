@@ -287,6 +287,7 @@ def _sku_fields(raw: Any) -> dict[str, Any] | None:
         "sku_pic_path": raw.get("skuPicPath"),
         "price_output": _to_float(raw.get("priceOutput")),
         "purchase_price": _to_float(raw.get("purchasePrice")),
+        "weight": _to_float(raw.get("weight")),
         "active_status": _to_int(raw.get("activeStatus"), 1),
     }
 
@@ -338,6 +339,17 @@ async def _rebuild(
             await db.execute(
                 select(SellerCatModel.cid, SellerCatModel.code_prefix).where(
                     SellerCatModel.code_prefix != ""
+                )
+            )
+        ).all()
+    )
+
+    # 保质期只写快麦、读接口不回显：删除前按 outerId 留存本地已填值，重建时回填，避免同步冲掉。
+    period_by_outer = dict(
+        (
+            await db.execute(
+                select(ItemModel.outer_id, ItemModel.period_cast).where(
+                    ItemModel.period_cast.is_not(None)
                 )
             )
         ).all()
@@ -404,6 +416,9 @@ async def _rebuild(
             extend_pics=extend,
             price_output=_to_float(raw.get("priceOutput")),
             purchase_price=_to_float(raw.get("purchasePrice")),
+            weight=_to_float(raw.get("weight")),
+            # 快麦读接口不回显 periodCast：同步重建不覆盖，保留本地已有的手工值。
+            period_cast=period_by_outer.get(outer_id),
             item_request_type=_to_int(raw.get("itemRequestType"), 0) or None,
             active_status=_to_int(raw.get("activeStatus"), 1),
             cat_id=_to_int(raw.get("catId"), 0) or None,

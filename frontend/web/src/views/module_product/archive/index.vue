@@ -256,22 +256,25 @@
         <ElFormItem label="商品名称" required>
           <ElInput v-model="createForm.title" maxlength="128" placeholder="手工填写，将作为快麦商品名称" />
         </ElFormItem>
-        <ElFormItem label="销售价">
-          <ElInputNumber v-model="createForm.price_output" :min="0" :precision="2" />
-        </ElFormItem>
         <ElFormItem label="成本价">
-          <ElInputNumber v-model="createForm.purchase_price" :min="0" :precision="2" />
+          <ElInputNumber v-model="createForm.purchase_price" :min="0" :precision="2" placeholder="可留空" />
+        </ElFormItem>
+        <ElFormItem label="重量(Kg)">
+          <ElInputNumber v-model="createForm.weight" :min="0" :precision="3" placeholder="可留空，如 0.05" />
+        </ElFormItem>
+        <ElFormItem label="保质期(天)">
+          <ElInputNumber v-model="createForm.period_cast" :min="0" :precision="0" placeholder="可留空" />
         </ElFormItem>
         <ElDivider content-position="left">规格（至少一条）</ElDivider>
         <div class="hint" style="margin-bottom: 10px">
-          主商家编码与规格编码由系统按所选末级类目的前缀自动生成（规格编码形如 SM-ZCS001-01），
-          此处只填规格名与价格；价格可留空。确定后直接发布到快麦并写入本地副本。
+          主商家编码与规格编码由系统按所选末级类目的前缀自动生成（规格编码形如 SM-ZCS001-01）。
+          规格名必填，成本价与重量可选、可留空。确定后直接发布到快麦并写入本地副本。
         </div>
         <div v-for="(sku, index) in createForm.skus" :key="index" class="create-sku-row">
           <ElTag size="small" type="info">-{{ skuSuffix(index) }}</ElTag>
           <ElInput v-model="sku.properties_name" maxlength="256" placeholder="规格名（必填）" />
-          <ElInputNumber v-model="sku.price_output" :min="0" :precision="2" controls-position="right" />
-          <ElInputNumber v-model="sku.purchase_price" :min="0" :precision="2" controls-position="right" />
+          <ElInputNumber v-model="sku.purchase_price" :min="0" :precision="2" controls-position="right" placeholder="成本价" />
+          <ElInputNumber v-model="sku.weight" :min="0" :precision="3" controls-position="right" placeholder="重量Kg" />
           <ElButton
             link
             type="danger"
@@ -344,13 +347,14 @@ const prefixCatName = ref("");
 const createVisible = ref(false);
 const createLoading = ref(false);
 function emptySku(): SkuCreateItem {
-  return { properties_name: "", price_output: undefined, purchase_price: undefined };
+  return { properties_name: "", purchase_price: undefined, weight: undefined };
 }
 const createForm = reactive<ItemCreateForm>({
   seller_cat_cid: 0,
   title: "",
-  price_output: undefined,
   purchase_price: undefined,
+  weight: undefined,
+  period_cast: undefined,
   skus: [emptySku()],
 });
 
@@ -473,8 +477,9 @@ async function submitPrefix() {
 function openCreateDialog() {
   createForm.seller_cat_cid = leafCats.value.find((c) => c.cid === selectedCatCid.value)?.cid ?? 0;
   createForm.title = "";
-  createForm.price_output = undefined;
   createForm.purchase_price = undefined;
+  createForm.weight = undefined;
+  createForm.period_cast = undefined;
   createForm.skus = [emptySku()];
   createVisible.value = true;
 }
@@ -509,12 +514,13 @@ async function submitCreate() {
     const res = await ArchiveAPI.createItem({
       seller_cat_cid: createForm.seller_cat_cid,
       title: createForm.title.trim(),
-      price_output: createForm.price_output,
       purchase_price: createForm.purchase_price,
+      weight: createForm.weight,
+      period_cast: createForm.period_cast,
       skus: createForm.skus.map((s) => ({
         properties_name: s.properties_name.trim(),
-        price_output: s.price_output,
         purchase_price: s.purchase_price,
+        weight: s.weight,
       })),
     });
     ElMessage.success(`新增成功，商家编码 ${res.data.data?.outer_id ?? ""}`);

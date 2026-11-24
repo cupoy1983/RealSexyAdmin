@@ -56,14 +56,15 @@ def test_timestamp_parsing() -> None:
 
 
 def test_payload_maps_read_fields_to_write_fields() -> None:
-    """sales price 读 priceOutput 写 sellingPrice；SKU 编码读 skuOuterId 写 outerId。"""
+    """sales price 读 priceOutput 写 sellingPrice；SKU 编码读 skuOuterId 写 outerId；A23 重量/保质期也带齐。"""
     item = SimpleNamespace(
         outer_id="A-1", sys_item_id=555, title="原名称", active_status=1, pic_path="http://p",
         extend_pics=["http://1"], price_output=12.5, purchase_price=8.0,
+        weight=0.05, period_cast=730,
     )
     sku = SimpleNamespace(
         sys_sku_id=777, sku_outer_id="A-1-1", properties_name="颜色:红", sku_pic_path="http://s",
-        price_output=13.0, purchase_price=9.0, active_status=0,
+        price_output=13.0, purchase_price=9.0, weight=0.04, active_status=0,
     )
     payload = _build_payload(item, [sku], title="待删除", active=0)
     assert payload["id"] == 555
@@ -74,6 +75,9 @@ def test_payload_maps_read_fields_to_write_fields() -> None:
     assert payload["skus"][0]["sellingPrice"] == 13.0
     assert payload["skus"][0]["activeStatus"] == 0
     assert payload["title"] == "待删除" and payload["activeStatus"] == 0
+    # 编辑/停用提交完整字段：新增时写的重量与保质期必须带上，否则第一次编辑就会冲成 0
+    assert payload["weight"] == 0.05 and payload["periodCast"] == 730
+    assert payload["skus"][0]["weight"] == 0.04
 
 
 def test_infer_code_prefix_from_existing_codes() -> None:
@@ -102,13 +106,13 @@ def test_sku_outer_id_is_two_digits() -> None:
 
 
 def test_build_create_payload_fixed_fields() -> None:
-    """商品A11–A14：type=0、单个末级 sellerCids、≥1 规格、价格可选、规格编码 -01 起。"""
+    """商品A11–A14／A23：type=0、单个末级 sellerCids、≥1 规格、销售价不填、重量/保质期可选。"""
     payload = build_create_payload(
         outer_id="SM-ZCS001",
         title="测试商品",
         seller_cat_cid=123456,
         skus=[
-            {"sku_outer_id": "SM-ZCS001-01", "properties_name": "红色", "price_output": 12.5},
+            {"sku_outer_id": "SM-ZCS001-01", "properties_name": "红色", "purchase_price": 12.5, "weight": 0.05},
             {"sku_outer_id": "SM-ZCS001-02", "properties_name": "蓝色"},
         ],
     )
@@ -116,16 +120,22 @@ def test_build_create_payload_fixed_fields() -> None:
     assert payload["sellerCids"] == [123456]
     assert payload["activeStatus"] == 1
     assert "sellingPrice" not in payload and "purchasePrice" not in payload
+    assert "weight" not in payload and "periodCast" not in payload
     assert payload["skus"][0]["outerId"] == "SM-ZCS001-01"
     assert payload["skus"][0]["propertiesName"] == "红色"
-    assert payload["skus"][0]["sellingPrice"] == 12.5
-    assert "sellingPrice" not in payload["skus"][1]
+    assert payload["skus"][0]["purchasePrice"] == 12.5
+    assert payload["skus"][0]["weight"] == 0.05
+    assert "weight" not in payload["skus"][1]
+    # 销售价即便从旧调用方误传也绝不写入（商品A23 去掉销售价）
     priced = build_create_payload(
         outer_id="A001",
         title="x",
         seller_cat_cid=1,
         skus=[{"sku_outer_id": "A001-01", "properties_name": "默认"}],
-        price_output=9.9,
         purchase_price=3.0,
+        weight=0.12,
+        period_cast=730,
     )
-    assert priced["sellingPrice"] == 9.9 and priced["purchasePrice"] == 3.0
+    assert "sellingPrice" not in priced
+    assert priced["purchasePrice"] == 3.0
+    assert priced["weight"] == 0.12 and priced["periodCast"] == 730
