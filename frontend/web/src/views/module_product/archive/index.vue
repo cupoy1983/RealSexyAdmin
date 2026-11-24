@@ -120,29 +120,31 @@
                   规格明细（共 {{ row.skus?.length ?? 0 }} 项）
                 </div>
                 <ElTable :data="row.skus ?? []" size="small" border>
+                  <ElTableColumn label="规格图" width="90">
+                    <template #default="{ row: sku }">
+                      <ElImage
+                        v-if="sku.sku_pic_path"
+                        :src="sku.sku_pic_path"
+                        :preview-src-list="[sku.sku_pic_path]"
+                        fit="cover"
+                        style="width: 56px; height: 56px; border-radius: 4px"
+                      />
+                      <span v-else style="color: var(--el-text-color-secondary)">—</span>
+                    </template>
+                  </ElTableColumn>
                   <ElTableColumn prop="sku_outer_id" label="规格商家编码" min-width="150" />
                   <ElTableColumn prop="properties_name" label="规格名" min-width="120" />
-                  <ElTableColumn prop="price_output" label="销售价" width="100" />
                   <ElTableColumn prop="purchase_price" label="成本价" width="100" />
                   <ElTableColumn prop="active_status" label="状态" width="80">
                     <template #default="{ row: sku }">{{ sku.active_status ? '启用' : '停用' }}</template>
                   </ElTableColumn>
-                  <ElTableColumn prop="sku_pic_path" label="规格图" min-width="160" show-overflow-tooltip />
                 </ElTable>
               </div>
             </template>
           </ElTableColumn>
           <ElTableColumn prop="outer_id" label="商家编码" min-width="150" show-overflow-tooltip />
           <ElTableColumn prop="title" label="商品名称" min-width="180" show-overflow-tooltip />
-          <ElTableColumn prop="price_output" label="销售价" width="100" />
           <ElTableColumn prop="purchase_price" label="成本价" width="100" />
-          <ElTableColumn prop="pub_state" label="写回状态" width="100">
-            <template #default="{ row }">
-              <ElTag :type="stateTagType(row.pub_state)" size="small">{{ stateLabel(row.pub_state) }}</ElTag>
-            </template>
-          </ElTableColumn>
-          <ElTableColumn prop="root_cid" label="根类目" width="100" />
-          <ElTableColumn prop="last_writeback_at" label="最近写回" width="168" show-overflow-tooltip />
           <ElTableColumn label="操作" width="140" fixed="right" align="center">
             <template #default="{ row }">
               <div style="display: flex; align-items: center; justify-content: center; gap: 10px">
@@ -367,24 +369,6 @@ const leafCats = computed<LeafCat[]>(() => {
   walk(catTree.value, []);
   return out;
 });
-
-function stateLabel(state?: string): string {
-  const map: Record<string, string> = {
-    idle: "空闲",
-    pending: "待提交",
-    committed: "已提交",
-    success: "成功",
-    failed: "失败",
-  };
-  return map[state ?? ""] ?? state ?? "—";
-}
-
-function stateTagType(state?: string): "info" | "warning" | "success" | "danger" {
-  if (state === "failed") return "danger";
-  if (state === "success") return "success";
-  if (state === "pending" || state === "committed") return "warning";
-  return "info";
-}
 
 async function loadRootCats() {
   try {

@@ -13,16 +13,19 @@
 `list_shops()`、Bearer 换 token、`cached_access_token` 不在商品域范围内，已删除（ADR-0046）。
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import httpx
 from redis.asyncio.client import Redis
 
 from app.config.setting import settings
 from app.core.exceptions import CustomException
+from app.core.logger import logger
 
 from .http import request_json
 
@@ -32,6 +35,13 @@ _VERSION = "1.0"
 _SIGN_METHOD = "hmac"  # 官方可选 hmac / md5 / hmac-sha256；只读探针实测 hmac 通过
 _MAX_PAGE_SIZE = 200
 _MAX_BATCH_CODES = 20
+
+# 连接层重试（ADR-0046 决策 6）：本机沙箱代理 127.0.0.1:49767 会间歇性 ConnectError，
+# 此时 TCP 未建立、请求根本没发出，只读接口重试无副作用。最多 2 次、指数退避。
+# 「请求已发出的超时」不在此列——那要走先判存再决定的原口径。
+_CONNECT_RETRIES = 2
+_CONNECT_RETRY_BASE = 0.3
+_CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 
 
 def _require_credentials() -> tuple[str, str, str]:
@@ -98,9 +108,31 @@ class KuaimaiClient:
     def __init__(self, redis: Redis) -> None:
         self.redis = redis
 
-    async def _call(self, method: str, biz: dict[str, Any] | None = None, *, action: str) -> dict[str, Any]:
-        """发一次带签名的 form 请求并按 success 判错；诊断信息只带 code/msg/trace_id。"""
-        data = await request_json("POST", _ROUTER, "快麦", data=_common_params(method, biz))
+    async def _call(
+        self,
+        method: str,
+        biz: dict[str, Any] | None = None,
+        *,
+        action: str,
+        retry_connect: bool = False,
+    ) -> dict[str, Any]:
+        """发一次带签名的 form 请求并按 success 判错；诊断信息只带 code/msg/trace_id。
+
+        `retry_connect` 仅供只读接口开启：连接未建立时最多重试 2 次（指数退避），
+        请求已发出的超时与写回接口一律不重试（ADR-0046 决策 6）。
+        """
+        for attempt in range(_CONNECT_RETRIES + 1):
+            try:
+                data = await request_json("POST", _ROUTER, "快麦", data=_common_params(method, biz))
+                break
+            except _CONNECT_ERRORS as exc:
+                if not retry_connect or attempt >= _CONNECT_RETRIES:
+                    raise
+                logger.warning(
+                    f"快麦{action}连接失败（第 {attempt + 1} 次，{type(exc).__name__}），"
+                    f"{_CONNECT_RETRY_BASE * (2**attempt):.1f}s 后重试"
+                )
+                await asyncio.sleep(_CONNECT_RETRY_BASE * (2**attempt))
         if data.get("success") is False:
             trace = data.get("trace_id") or data.get("traceId") or "-"
             raise CustomException(
@@ -110,7 +142,7 @@ class KuaimaiClient:
 
     async def ping(self) -> dict[str, Any]:
         """连通性／签名自检：open.system.time.get，无业务参数、无副作用。"""
-        return await self._call("open.system.time.get", action="连通性检查")
+        return await self._call("open.system.time.get", action="连通性检查", retry_connect=True)
 
     async def get_classifies(self) -> list[dict[str, Any]]:
         """拉取快麦类目字典（辅助），返回 classifies[]（id / name / parentId / created / modified）。
@@ -118,7 +150,7 @@ class KuaimaiClient:
         本账套实测仅「成人」一条；官方类目接口没有编码字段，只有 id。
         本域主数据是 seller cat 商品分类树，见 get_seller_cats()；二者不可混用（ADR-0046）。
         """
-        data = await self._call("item.classify.list.get", action="拉取快麦类目字典")
+        data = await self._call("item.classify.list.get", action="拉取快麦类目字典", retry_connect=True)
         rows = data.get("classifies") or []
         if not isinstance(rows, list):
             raise CustomException(msg="快麦类目字典返回格式异常")
@@ -132,7 +164,7 @@ class KuaimaiClient:
         补链由业务层用商品 sellerCats[].fullName 做，客户端不推断（ADR-0046、设计文档第二节）。
         官方无按父级／分页查询的参数，故本方法不接收入参。
         """
-        data = await self._call("erp.item.seller.cat.list.get", action="拉取商品分类树")
+        data = await self._call("erp.item.seller.cat.list.get", action="拉取商品分类树", retry_connect=True)
         rows = data.get("sellerCats") or []
         if not isinstance(rows, list):
             raise CustomException(msg="快麦商品分类树返回格式异常")
@@ -164,6 +196,7 @@ class KuaimaiClient:
                 "endModified": end_modified,
             },
             action="拉取商品列表",
+            retry_connect=True,
         )
 
     async def get_item(
@@ -188,6 +221,7 @@ class KuaimaiClient:
                 "whetherReturnPurchase": whether_return_purchase,
             },
             action="查询单个商品明细",
+            retry_connect=True,
         )
         item = data.get("item")
         return item if isinstance(item, dict) else None
@@ -218,6 +252,7 @@ class KuaimaiClient:
                 "returnSkus": return_skus,
             },
             action="批量核对商品编码",
+            retry_connect=True,
         )
         rows = data.get("items") or []
         if not isinstance(rows, list):
