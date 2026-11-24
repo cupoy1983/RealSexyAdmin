@@ -28,6 +28,9 @@ class SellerCatModel(ModelMixin, UserMixin):
     sort_order: Mapped[int] = mapped_column(
         Integer, default=0, nullable=False, comment="快麦返回顺序(同级内按下标排,越小越靠前)"
     )
+    code_prefix: Mapped[str] = mapped_column(
+        String(32), default="", nullable=False, comment="商家编码前缀(仅末级类目配置,新建商品取此前缀+自增序号)"
+    )
     root_cid: Mapped[int | None] = mapped_column(BigInteger, default=None, nullable=True, comment="所属一级根cid")
     source: Mapped[str] = mapped_column(String(32), default="api", nullable=False, comment="来源(api/fullname_backfill)")
     is_inferred: Mapped[bool] = mapped_column(default=False, nullable=False, comment="是否补链推断节点")

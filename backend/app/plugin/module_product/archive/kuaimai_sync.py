@@ -332,6 +332,17 @@ async def _rebuild(
     db.add(batch)
     await db.flush()
 
+    # 管理员在类目上配的编码前缀是本地配置，不随快麦副本重建丢失：删除前按 cid 留存，重建时回填。
+    prefix_by_cid = dict(
+        (
+            await db.execute(
+                select(SellerCatModel.cid, SellerCatModel.code_prefix).where(
+                    SellerCatModel.code_prefix != ""
+                )
+            )
+        ).all()
+    )
+
     # 单事务整体重建：先清全部从属副本，再写本次根子树（设计文档第五节）
     await db.execute(delete(ItemSkuModel))
     await db.execute(delete(ItemSellerCatModel))
@@ -360,6 +371,7 @@ async def _rebuild(
             cid=node["cid"], parent_cid=node["parent_cid"], name=node["name"],
             level=node["level"], full_name_path=node["full_name_path"],
             sort_order=node["sort_order"],
+            code_prefix=prefix_by_cid.get(node["cid"], ""),
             root_cid=node["root_cid"], source=node["source"], is_inferred=node["is_inferred"],
             km_created=node["km_created"], km_modified=node["km_modified"],
             created_id=uid, updated_id=uid,
