@@ -103,7 +103,16 @@
       </div>
 
       <div style="flex: 1; min-height: 0; display: flex">
-        <ElTable :data="data" v-loading="loading" border stripe height="100%" row-key="id">
+        <ElTable
+          ref="tableRef"
+          :data="data"
+          v-loading="loading"
+          border
+          stripe
+          height="100%"
+          row-key="id"
+          @row-click="handleRowClick"
+        >
           <ElTableColumn type="expand">
             <template #default="{ row }">
               <div style="padding: 4px 24px; background: var(--el-fill-color-lighter)">
@@ -141,7 +150,7 @@
                   v-hasPerm="['module_product:archive:update']"
                   link
                   type="primary"
-                  @click="handleEdit(row)"
+                  @click.stop="handleEdit(row)"
                 >
                   编辑
                 </ElButton>
@@ -149,7 +158,7 @@
                   v-hasPerm="['module_product:archive:delete']"
                   link
                   type="danger"
-                  @click="handleDelete(row)"
+                  @click.stop="handleDelete(row)"
                 >
                   删除
                 </ElButton>
@@ -290,7 +299,7 @@ import ArchiveAPI, {
   type SellerCatNode,
   type SkuCreateItem,
 } from "@/api/module_product/archive";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 
 defineOptions({
   name: "ProductArchive",
@@ -311,6 +320,7 @@ const syncLoading = ref(false);
 const selectedCatCid = ref<number | undefined>(undefined);
 const selectedCatName = ref<string>("");
 
+const tableRef = ref<TableInstance>();
 const data = ref<ArchiveItem[]>([]);
 const total = ref(0);
 const loading = ref(false);
@@ -530,6 +540,11 @@ async function submitCreate() {
   } finally {
     createLoading.value = false;
   }
+}
+
+/** 点击商品行任意位置展开/收起 SKU（编辑/删除按钮已 .stop 阻止冒泡）。 */
+function handleRowClick(row: ArchiveItem) {
+  tableRef.value?.toggleRowExpansion(row);
 }
 
 function handleEdit(row: ArchiveItem) {
