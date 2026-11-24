@@ -52,7 +52,7 @@
                 {{ data.code_prefix }}
               </ElTag>
               <ElButton
-                v-if="data.is_leaf"
+                v-if="data.is_leaf && !data.is_inferred"
                 v-hasPerm="['module_product:archive:update']"
                 link
                 type="primary"
@@ -347,7 +347,7 @@ const leafCats = computed<LeafCat[]>(() => {
   const walk = (nodes: SellerCatNode[], parents: string[]) => {
     for (const node of nodes ?? []) {
       const parts = [...parents, node.name ?? ""];
-      if (node.is_leaf && node.cid != null) {
+      if (node.is_leaf && !node.is_inferred && node.cid != null) {
         out.push({ cid: node.cid, path: parts.filter(Boolean).join(" / "), code_prefix: node.code_prefix ?? "" });
       }
       walk(node.children ?? [], parts);

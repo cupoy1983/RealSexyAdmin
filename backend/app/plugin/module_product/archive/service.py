@@ -222,6 +222,8 @@ class ProductArchiveService:
         )
         if child_count:
             raise CustomException(msg="只能给末级类目配置编码前缀，请先选择末级节点")
+        if cat.is_inferred:
+            raise CustomException(msg="该类目是 fullName 补链的推断节点，cid 非快麦真实值，不能配置编码前缀")
         prefix = code_prefix.strip()
         if any(ch.isspace() for ch in prefix):
             raise CustomException(msg="编码前缀不能包含空白字符")
