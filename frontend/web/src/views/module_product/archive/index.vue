@@ -92,6 +92,9 @@
         </ElTag>
 
         <div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
+          <ElButton v-hasPerm="['module_product:capture:session']" @click="captureVisible = true">
+            1688 采集
+          </ElButton>
           <ElButton
             v-hasPerm="['module_product:archive:create']"
             type="primary"
@@ -292,6 +295,9 @@
       </template>
     </ElDialog>
 
+    <!-- 平台采集会话：登录按钮 / 状态提示 / 检查流程（ADR-0046 决策 14） -->
+    <CaptureSessionDialog v-model="captureVisible" />
+
     <!-- 规格图预览：ElDialog 默认 teleport 到 body，带关闭按钮、点遮罩可关，不受表格层叠影响 -->
     <ElDialog
       v-model="picVisible"
@@ -319,6 +325,7 @@ import ArchiveAPI, {
   type SkuCreateItem,
 } from "@/api/module_product/archive";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
+import CaptureSessionDialog from "./CaptureSessionDialog.vue";
 
 defineOptions({
   name: "ProductArchive",
@@ -364,6 +371,7 @@ const prefixCatName = ref("");
 
 const createVisible = ref(false);
 const createLoading = ref(false);
+const captureVisible = ref(false);
 function emptySku(): SkuCreateItem {
   return { properties_name: "", purchase_price: undefined, weight: undefined };
 }

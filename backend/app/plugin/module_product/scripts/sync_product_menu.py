@@ -3,10 +3,12 @@
 结构：
     商品中心（目录，/product）
     └── 商品档案（页面，左商品分类树 + 右商品表）
-        └── 按钮：查询 / 同步 / 编辑 / 删除 / 新增
+        └── 按钮：查询 / 同步 / 编辑 / 删除 / 新增 / 详情 / 1688 采集
 
     按钮权限点一次建齐；2026-11-24 编码规则给齐后新增按钮已放开，
-    末级类目编码前缀配置复用「编辑」权限，不另建按钮权限。
+    末级类目编码前缀配置复用「编辑」权限，不另建按钮权限；
+    2026-11-25 采集弹框（登录／状态／检查）新增「1688 采集」按钮权限点，
+    权限串 module_product:capture:session（ADR-0046 决策 14f）。
 
 行为：按 (name, parent_id) 判重，已存在则更新字段；权限授给 ADMIN/SUPER_ADMIN，
 可用 --role 追加。不删除任何既有菜单。
@@ -55,6 +57,7 @@ PAGES = [
             ("删除", "module_product:archive:delete"),
             ("新增", "module_product:archive:create"),
             ("详情", "module_product:archive:detail"),
+            ("1688 采集", "module_product:capture:session"),
         ],
     ),
 ]
