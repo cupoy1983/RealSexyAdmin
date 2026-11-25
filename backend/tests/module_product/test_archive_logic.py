@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from app.plugin.module_product.archive.kuaimai_sync import _build_cat_nodes, _fullname_paths, _to_ts
 from app.plugin.module_product.archive.kuaimai_writeback import (
     _build_payload,
+    apply_readback_images,
     build_create_payload,
     infer_code_prefix,
     next_outer_id,
@@ -139,3 +140,58 @@ def test_build_create_payload_fixed_fields() -> None:
     assert "sellingPrice" not in priced
     assert priced["purchasePrice"] == 3.0
     assert priced["weight"] == 0.12 and priced["periodCast"] == 730
+
+
+def test_build_create_payload_with_images() -> None:
+    """商品A27：主图/辅图/规格图 URL 原样传给快麦，辅图最多 10 张。"""
+    payload = build_create_payload(
+        outer_id="SM-ZCS001",
+        title="测试商品",
+        seller_cat_cid=123456,
+        pic_path="https://img.example/main.png",
+        extend_pics=[f"https://img.example/{i}.png" for i in range(12)],
+        skus=[
+            {"sku_outer_id": "SM-ZCS001-01", "properties_name": "红色",
+             "sku_pic_path": "https://img.example/red.png"},
+            {"sku_outer_id": "SM-ZCS001-02", "properties_name": "蓝色"},
+        ],
+    )
+    assert payload["picPath"] == "https://img.example/main.png"
+    assert len(payload["extendPics"]) == 10
+    assert payload["skus"][0]["picPath"] == "https://img.example/red.png"
+    assert "picPath" not in payload["skus"][1]
+    # 不传图片时报文里一个图片字段都不出现，不影响老调用方
+    plain = build_create_payload(
+        outer_id="A001", title="x", seller_cat_cid=1,
+        skus=[{"sku_outer_id": "A001-01", "properties_name": "默认"}],
+    )
+    assert "picPath" not in plain and "extendPics" not in plain
+    assert "picPath" not in plain["skus"][0]
+
+
+def test_apply_readback_images_keeps_aux_and_ignores_placeholder() -> None:
+    """商品A29：用快麦返回值校正主图/规格图；占位图不覆盖、辅图不回显也不清空。"""
+    item = SimpleNamespace(pic_path="https://1688.example/main.jpg",
+                           extend_pics=["https://1688.example/1.jpg"])
+    sku1 = SimpleNamespace(sku_outer_id="SM-ZCS001-01", sku_pic_path="https://1688.example/red.jpg")
+    sku2 = SimpleNamespace(sku_outer_id="SM-ZCS001-02", sku_pic_path=None)
+    remote = {
+        "picPath": "https://erp-storage-img-new.superboss.cc/1/image.png",
+        "skus": [
+            {"skuOuterId": "SM-ZCS001-01", "skuPicPath": "https://erp-storage-img-new.superboss.cc/1/red.png"},
+            {"skuOuterId": "SM-ZCS001-02", "skuPicPath": "/resources/css/build/images/no_pic.png"},
+            {"skuOuterId": "SM-ZCS001-99", "skuPicPath": "https://x/other.png"},
+        ],
+    }
+    changed = apply_readback_images(item, [sku1, sku2], remote)
+    assert item.pic_path == "https://erp-storage-img-new.superboss.cc/1/image.png"
+    assert sku1.sku_pic_path == "https://erp-storage-img-new.superboss.cc/1/red.png"
+    assert sku2.sku_pic_path is None  # 占位图不能覆盖
+    assert item.extend_pics == ["https://1688.example/1.jpg"]  # 辅图不因缺字段清空
+    assert changed == ["pic_path", "sku:SM-ZCS001-01"]
+
+    # 空/异常回读一律不动本地副本
+    before = (item.pic_path, sku1.sku_pic_path)
+    assert apply_readback_images(item, [sku1, sku2], None) == []
+    assert apply_readback_images(item, [sku1, sku2], {"picPath": "/resources/css/build/images/no_pic.png"}) == []
+    assert (item.pic_path, sku1.sku_pic_path) == before

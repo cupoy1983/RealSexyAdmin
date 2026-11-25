@@ -101,6 +101,7 @@ export interface SkuCreateItem {
   properties_name: string;
   purchase_price?: number;
   weight?: number;
+  sku_pic_path?: string;
 }
 
 export interface ItemCreateForm {
@@ -109,6 +110,8 @@ export interface ItemCreateForm {
   purchase_price?: number;
   weight?: number;
   period_cast?: number;
+  pic_path?: string;
+  extend_pics?: string[];
   skus: SkuCreateItem[];
 }
 

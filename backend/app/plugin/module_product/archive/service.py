@@ -371,6 +371,7 @@ class ProductArchiveService:
                 "properties_name": properties_name,
                 "purchase_price": row.purchase_price,
                 "weight": row.weight,
+                "sku_pic_path": row.sku_pic_path,
             })
         cat_path, root_cid = await self._cat_path(cat)
         item = await publish_new_item(
@@ -379,6 +380,7 @@ class ProductArchiveService:
             outer_id=outer_id, title=title,
             purchase_price=data.purchase_price,
             weight=data.weight, period_cast=data.period_cast,
+            pic_path=data.pic_path, extend_pics=data.extend_pics,
             skus=skus,
         )
         # 不套 ItemOutSchema：新建 ORM 对象的 created_by / updated_by 是懒加载关系，
