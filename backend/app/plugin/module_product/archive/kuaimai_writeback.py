@@ -270,11 +270,11 @@ def build_create_payload(
     weight: float | None = None,
     period_cast: int | None = None,
     pic_path: str | None = None,
-    extend_pics: list[str] | None = None,
 ) -> dict[str, Any]:
     """新增报文：itemRequestType 固定 0，sellerCids 只放一个末级 cid；销售价不填（商品A23）。
 
-    图片按商品A27 原样传 URL：商品级 picPath／extendPics（≤10），规格级 skus[].picPath。
+    图片按商品A27 只传主图与规格图：商品级 picPath、规格级 skus[].picPath；
+    不传 `extendPics`（商品A30 不要辅图）。
     """
     payload: dict[str, Any] = {
         "itemRequestType": 0,
@@ -292,8 +292,6 @@ def build_create_payload(
         payload["periodCast"] = int(period_cast)
     if pic_path:
         payload["picPath"] = pic_path
-    if extend_pics:
-        payload["extendPics"] = list(extend_pics[:10])
     for row in skus:
         sku: dict[str, Any] = {
             "outerId": row["sku_outer_id"],
@@ -339,7 +337,8 @@ async def find_remote_item(client: KuaimaiClient, outer_id: str) -> dict[str, An
 
 # ---------------------------------------------------------------------------
 # 发布后回读（ADR-0046 决策 13c／商品A29 选项一）
-# 只读实测：三个读接口都回显 picPath 与 skus[].skuPicPath，但都不回显 extendPics；
+# 只读实测：三个读接口都回显 picPath 与 skus[].skuPicPath，都不回显 extendPics；
+# 商品A30 已定不要辅图，因此回读只覆盖主图与规格图，不碰 extend_pics。
 # 无图时快麦返回占位图路径，不能用它覆盖发布时提交的真实 URL。
 # ---------------------------------------------------------------------------
 
@@ -364,8 +363,8 @@ def apply_readback_images(
     """用快麦返回的图片字段校正本地从属副本，返回被校正的字段名（纯函数，便于单测）。
 
     只覆盖读得到的字段：主图 `picPath`、按 `skuOuterId` 精确匹配的 `skuPicPath`。
-    `extendPics` 快麦读接口不回显，辅图一律**保留发布时提交的 URL，不因缺字段清空**
-    （口径待商品A30，不自行改判）。无匹配编码的规格不猜位置、不覆盖。
+    商品A30 已定不要辅图，`extend_pics` 不在回读范围、也不会被清空。
+    无匹配编码的规格不猜位置、不覆盖。
     """
     if not isinstance(remote, dict):
         return []
@@ -433,18 +432,17 @@ async def publish_new_item(
     weight: float | None = None,
     period_cast: int | None = None,
     pic_path: str | None = None,
-    extend_pics: list[str] | None = None,
 ) -> ItemModel:
     """新增发布：判存 → 调快麦 → 拿 sysItemId → 落库（主档、规格、类目关联）→ 回读图片。
 
     写回前撞号直接报错提示重试（商品A20）；请求失败／超时先按 outerId 判存，
     不盲目重试；快麦已受理却拿不到 ID 时不落库，提示重新同步核对。
-    图片 URL 原样提交（商品A27），落库后按商品A29 选项一回读快麦图片校正本地副本。
+    图片只传主图与规格图（商品A27／A30，不传辅图），落库后按商品A29 回读快麦图片校正本地副本。
     """
     payload = build_create_payload(
         outer_id=outer_id, title=title, seller_cat_cid=cat.cid, skus=skus,
         purchase_price=purchase_price, weight=weight, period_cast=period_cast,
-        pic_path=pic_path, extend_pics=extend_pics,
+        pic_path=pic_path,
     )
     client = KuaimaiClient(redis)
     if await find_remote_item(client, outer_id) is not None:
@@ -479,7 +477,6 @@ async def publish_new_item(
         outer_id=outer_id,
         title=title,
         pic_path=pic_path,
-        extend_pics=list(extend_pics[:10]) if extend_pics else None,
         purchase_price=purchase_price,
         weight=weight,
         period_cast=period_cast,
@@ -521,7 +518,7 @@ async def publish_new_item(
     ))
     await db.flush()
     # 商品A29 选项一：发布成功后立即按 outerId 回读一次快麦图片，写回本地从属副本。
-    # 回读失败不影响发布结果；extendPics 快麦读接口不回显，辅图保留提交值（待商品A30）。
+    # 回读失败不影响发布结果；商品A30 不要辅图，回读只覆盖主图与规格图。
     await _readback_images(client, outer_id, item, sku_models)
     await db.flush()
     return item

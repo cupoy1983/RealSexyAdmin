@@ -143,13 +143,12 @@ def test_build_create_payload_fixed_fields() -> None:
 
 
 def test_build_create_payload_with_images() -> None:
-    """商品A27：主图/辅图/规格图 URL 原样传给快麦，辅图最多 10 张。"""
+    """商品A27／A30：只传主图与规格图 URL，不传辅图。"""
     payload = build_create_payload(
         outer_id="SM-ZCS001",
         title="测试商品",
         seller_cat_cid=123456,
         pic_path="https://img.example/main.png",
-        extend_pics=[f"https://img.example/{i}.png" for i in range(12)],
         skus=[
             {"sku_outer_id": "SM-ZCS001-01", "properties_name": "红色",
              "sku_pic_path": "https://img.example/red.png"},
@@ -157,7 +156,7 @@ def test_build_create_payload_with_images() -> None:
         ],
     )
     assert payload["picPath"] == "https://img.example/main.png"
-    assert len(payload["extendPics"]) == 10
+    assert "extendPics" not in payload  # 商品A30 不要辅图
     assert payload["skus"][0]["picPath"] == "https://img.example/red.png"
     assert "picPath" not in payload["skus"][1]
     # 不传图片时报文里一个图片字段都不出现，不影响老调用方
@@ -169,8 +168,8 @@ def test_build_create_payload_with_images() -> None:
     assert "picPath" not in plain["skus"][0]
 
 
-def test_apply_readback_images_keeps_aux_and_ignores_placeholder() -> None:
-    """商品A29：用快麦返回值校正主图/规格图；占位图不覆盖、辅图不回显也不清空。"""
+def test_apply_readback_images_ignores_placeholder_and_aux() -> None:
+    """商品A29／A30：回读校正主图与规格图；占位图不覆盖，辅图不在回读范围。"""
     item = SimpleNamespace(pic_path="https://1688.example/main.jpg",
                            extend_pics=["https://1688.example/1.jpg"])
     sku1 = SimpleNamespace(sku_outer_id="SM-ZCS001-01", sku_pic_path="https://1688.example/red.jpg")
@@ -187,7 +186,7 @@ def test_apply_readback_images_keeps_aux_and_ignores_placeholder() -> None:
     assert item.pic_path == "https://erp-storage-img-new.superboss.cc/1/image.png"
     assert sku1.sku_pic_path == "https://erp-storage-img-new.superboss.cc/1/red.png"
     assert sku2.sku_pic_path is None  # 占位图不能覆盖
-    assert item.extend_pics == ["https://1688.example/1.jpg"]  # 辅图不因缺字段清空
+    assert item.extend_pics == ["https://1688.example/1.jpg"]  # 辅图不再采集，回读也不碰它
     assert changed == ["pic_path", "sku:SM-ZCS001-01"]
 
     # 空/异常回读一律不动本地副本

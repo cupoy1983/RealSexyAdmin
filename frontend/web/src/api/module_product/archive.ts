@@ -111,7 +111,6 @@ export interface ItemCreateForm {
   weight?: number;
   period_cast?: number;
   pic_path?: string;
-  extend_pics?: string[];
   skus: SkuCreateItem[];
 }
 

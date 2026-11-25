@@ -11,22 +11,21 @@
     <div v-loading="loading">
       <ElAlert :type="alertType" :closable="false" show-icon style="margin-bottom: 12px">
         <template #title>{{ status?.label ?? "暂时无法判断" }}</template>
-        {{ status?.hint ?? "正在读取采集执行端与会话状态…" }}
+        {{ status?.hint ?? "正在读取 1688 登录状态…" }}
       </ElAlert>
 
       <ElDescriptions :column="2" size="small" border>
-        <ElDescriptionsItem label="执行端">{{ scope?.collector_id ?? "—" }}</ElDescriptionsItem>
         <ElDescriptionsItem label="平台 / 账号">
-          {{ scope?.platform ?? "1688" }} / {{ scope?.account ?? "—" }}
+          {{ scope?.platform ?? "1688" }} / {{ scope?.session_name ?? "—" }}
         </ElDescriptionsItem>
         <ElDescriptionsItem label="最近检查">{{ checkedAtText }}</ElDescriptionsItem>
-        <ElDescriptionsItem label="执行端在线">
-          {{ status?.online ? "是" : "否" }}
-        </ElDescriptionsItem>
+        <ElDescriptionsItem label="已保存登录态">{{ savedText }}</ElDescriptionsItem>
         <ElDescriptionsItem label="检查结果">
           {{ status?.fresh ? "缓存新鲜（60 秒内可复用）" : "需重新检查" }}
         </ElDescriptionsItem>
-        <ElDescriptionsItem label="原因码">{{ status?.reason ?? "—" }}</ElDescriptionsItem>
+        <ElDescriptionsItem label="原因码" :span="2">{{
+          status?.reason ?? "—"
+        }}</ElDescriptionsItem>
       </ElDescriptions>
 
       <div v-if="errorText" class="hint" style="margin-top: 10px; color: var(--el-color-danger)">
@@ -42,8 +41,8 @@
       </div>
 
       <div class="hint" style="margin-top: 12px; line-height: 1.7">
-        1688 登录状态只保存在 Collector，本系统不保存账号密码或 Cookie。 点「登录
-        1688」后由本人通过一次性的 HTTPS 远程窗口完成登录或验证；
+        1688 登录状态只保存在 Collector 的专用 noVNC 浏览器里，本系统不保存账号密码或 Cookie。
+        状态不正常时点「登录 1688」或「处理验证」，由本人通过一次性的 HTTPS 远程窗口完成；
         状态不正常时不允许采集，正常后才放行。
       </div>
     </div>
@@ -62,7 +61,7 @@
         {{ actionLabel }}
       </ElButton>
       <ElButton v-if="readyOperation" type="primary" :loading="busy" @click="handleOpenEntry">
-        打开登录窗口
+        打开 noVNC 登录窗口
       </ElButton>
     </template>
   </ElDialog>
@@ -110,6 +109,12 @@ const checkedAtText = computed(() =>
   status.value?.checked_at ? new Date(status.value.checked_at * 1000).toLocaleString() : "尚未检查"
 );
 
+const savedText = computed(() => {
+  if (status.value?.saved === true) return "是";
+  if (status.value?.saved === false) return "否";
+  return "未知";
+});
+
 const actionLabel = computed(() => {
   const labels: Record<string, string> = {
     login: "登录 1688",
@@ -120,11 +125,10 @@ const actionLabel = computed(() => {
   return status.value?.action ? (labels[status.value.action] ?? "") : "";
 });
 
-function unknownStatus(hint: string): CaptureSessionStatus {
+function unknownStatus(hint: string, message = ""): CaptureSessionStatus {
   return {
-    collector_id: scope.value?.collector_id ?? "—",
-    platform: "1688",
-    account: scope.value?.account ?? "default",
+    platform: scope.value?.platform ?? "1688",
+    session_name: scope.value?.session_name ?? "default",
     state: "unknown",
     display: "unknown",
     label: "暂时无法判断",
@@ -132,7 +136,8 @@ function unknownStatus(hint: string): CaptureSessionStatus {
     hint,
     can_capture: false,
     degraded: true,
-    online: false,
+    saved: null,
+    message,
   };
 }
 
@@ -151,31 +156,30 @@ async function init() {
   try {
     const res = await CaptureSessionAPI.capabilities();
     const caps: CaptureCapabilities = res.data.data ?? {};
-    const first = caps.collectors?.[0];
-    if (!first?.collector_id) {
-      status.value = unknownStatus("采集执行端不在线，请稍后重试或联系运维检查 collector 服务");
-      errorText.value = caps.degraded ? "会话服务连接异常，稍后重试，不直接判为掉线" : "";
+    const platform = caps.platforms?.[0];
+    if (!platform) {
+      status.value = unknownStatus("采集服务不可用，稍后重试，不直接判为掉线", caps.message ?? "");
+      errorText.value = caps.message ?? "";
       return;
     }
-    scope.value = {
-      collector_id: first.collector_id,
-      platform: "1688",
-      account: "default",
-    };
+    scope.value = { platform, session_name: caps.session_name || "default" };
     await loadStatus();
   } catch {
-    status.value = unknownStatus("会话服务连接异常，稍后重试，不直接判为掉线");
+    status.value = unknownStatus("采集服务连接异常，稍后重试，不直接判为掉线");
   } finally {
     loading.value = false;
   }
 }
 
-/** 轮询操作进度；检查与登录共用，最长 3 分钟。关闭弹框即中断。 */
-async function pollOperation(id: string, kind: "check" | "access") {
+/** 轮询操作进度；检查与登录共用，最长约 90 秒（后端检查上限 75 秒）。关闭弹框即中断。 */
+async function pollOperation(
+  id: string,
+  kind: "check" | "access"
+): Promise<CaptureSessionOperation | null> {
   const token = ++pollToken;
-  for (let i = 0; i < 180; i += 1) {
+  for (let i = 0; i < 90; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    if (token !== pollToken) return;
+    if (token !== pollToken) return null;
     let op: CaptureSessionOperation | undefined;
     try {
       op = (await CaptureSessionAPI.operation(id)).data.data;
@@ -185,14 +189,22 @@ async function pollOperation(id: string, kind: "check" | "access") {
     if (!op) continue;
     if (op.state === "completed") {
       if (kind === "access") readyOperation.value = id;
-      return;
+      return op;
     }
-    if (op.state === "expired") {
-      ElMessage.warning("操作已过期，请重新发起");
-      return;
+    if (op.state === "failed") {
+      const reasons: Record<string, string> = {
+        timeout: "检查超时，请稍后重试",
+        operation_failed: "采集服务执行失败，请稍后重试",
+        process_interrupted: "采集服务中断，请稍后重试",
+        window_busy: "Collector 正在处理其他会话，请稍后再试",
+        queue_full: "采集服务排队已满，请稍后再试",
+      };
+      ElMessage.warning(reasons[op.reason ?? ""] ?? "操作失败，请稍后重试");
+      return null;
     }
   }
-  ElMessage.warning("操作超时（3 分钟），请稍后重试");
+  ElMessage.warning("操作超时，请稍后重试");
+  return null;
 }
 
 async function handleCheck() {
@@ -221,7 +233,7 @@ async function handleAccess() {
     const res = await CaptureSessionAPI.access(scope.value);
     const operationId = res.data.data?.operation_id;
     if (!operationId) {
-      ElMessage.warning("未创建接管操作：请检查 collector 是否已配置可达的 HTTPS 浏览器入口");
+      ElMessage.warning("未创建接管操作：请检查 collector 是否已配置可达的 HTTPS noVNC 入口");
       return;
     }
     await pollOperation(operationId, "access");
@@ -240,8 +252,9 @@ async function handleOpenEntry() {
   busy.value = true;
   try {
     const res = await CaptureSessionAPI.claimEntry(readyOperation.value);
-    const url = res.data.data?.secret?.url;
-    if (!url || !url.startsWith("https://")) {
+    const url = res.data.data?.url;
+    const localHttp = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(url ?? "");
+    if (!url || (!url.startsWith("https://") && !localHttp)) {
       throw new Error("接管入口不是 HTTPS 链接");
     }
     if (win) {

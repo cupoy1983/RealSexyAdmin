@@ -1,4 +1,4 @@
-"""商品中心 · 平台采集会话代理 A 类测试（不连 collector、不连库）。"""
+"""商品中心 · 平台采集会话 A 类测试（不连 Collector、不连库）。"""
 
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,7 +12,7 @@ from app.plugin.module_product.capture.schema import SessionScopeSchema
 from tests.conftest import assert_route
 
 PREFIX = "/product/capture/session"
-SCOPE = SessionScopeSchema(collector_id="collector-1", platform="1688", account="default")
+SCOPE = SessionScopeSchema(platform="1688", session_name="default")
 
 
 def test_six_states_map_to_five_ui_states() -> None:
@@ -26,16 +26,16 @@ def test_six_states_map_to_five_ui_states() -> None:
         "network_error": ("unknown", "retry", False),
     }
     for state, (display, action, can_capture) in cases.items():
-        out = service.normalize_status({"state": state, "online": True, "fresh": True}, SCOPE)
+        out = service.normalize_status({"state": state, "fresh": True, "saved": True}, SCOPE)
         assert out["display"] == display, state
         assert out["action"] == action, state
         assert out["can_capture"] is can_capture, state
         assert out["state"] == state  # 原始原因码留痕，不被 UI 态覆盖
-    # 未知状态一律按「暂时无法判断」兜底，不猜成登录失效
+    # 未识别的状态一律按「暂时无法判断」兜底，不猜成登录失效
     assert service.normalize_status({"state": "something_new"}, SCOPE)["display"] == "unknown"
     assert service.normalize_status(None, SCOPE)["display"] == "unknown"
-    # 执行端离线时，即便 state=valid 也不放行采集
-    assert service.normalize_status({"state": "valid", "online": False}, SCOPE)["can_capture"] is False
+    # 只有 valid 放行采集，且不依赖已保存文件是否存在
+    assert service.normalize_status({"state": "valid", "saved": False}, SCOPE)["can_capture"] is True
 
 
 @pytest.mark.asyncio
@@ -44,7 +44,7 @@ async def test_status_degrades_on_network_error() -> None:
     async def boom(*_args, **_kwargs):
         raise service.CaptureServiceUnavailable("connect timeout")
 
-    with patch.object(service, "_request", boom):
+    with patch.object(service, "_run", boom):
         out = await service.status(SCOPE)
     assert out["state"] == "unknown" and out["display"] == "unknown"
     assert out["reason"] == "network_failed" and out["degraded"] is True
@@ -52,64 +52,84 @@ async def test_status_degrades_on_network_error() -> None:
 
 
 def test_takeover_entry_must_be_https() -> None:
-    """商品A41：接管入口只认生产可达 HTTPS，回环 HTTP 与内嵌账密一律拒绝。"""
-    assert service._https_entry("https://collector.example.com/entry#access=abc").startswith("https://")
-    for bad in (
-        "http://127.0.0.1:18120/entry#access=abc",
-        "http://collector.example.com/entry",
-        "https://user:pass@collector.example.com/entry",
-        "",
-    ):
+    """商品A41：接管入口只认 HTTPS，开发允许回环 HTTP；内嵌账密一律拒绝。"""
+    assert service._entry_url("https://collector.example.com/entry#access=abc").startswith("https://")
+    assert service._entry_url("http://127.0.0.1:18120/entry#access=abc").startswith("http://127.0.0.1")
+    for bad in ("http://collector.example.com/entry", "https://user:pass@collector.example.com/entry", ""):
         with pytest.raises(CustomException):
-            service._https_entry(bad)
+            service._entry_url(bad)
 
 
-def test_base_config_validation_never_echoes_secret() -> None:
-    """配置只报缺哪个键，绝不回显令牌；基址必须 HTTPS（dev 回环 HTTP 例外）。"""
+def test_client_requires_base_and_service_key(monkeypatch) -> None:
+    """缺配置只报键名、不回显密钥；CollectorClient 由 infra 提供，这里注入替身。"""
+    import sys
+    import types
+
+    module = types.ModuleType("app.plugin.infra.crawler.collector_client")
+
+    class FakeClient:
+        def __init__(self, base_url, service_key):
+            self.base_url, self.service_key = base_url, service_key
+
+    module.CollectorClient = FakeClient
+    monkeypatch.setitem(sys.modules, "app.plugin.infra.crawler.collector_client", module)
+
     with patch.object(service, "capture_settings", lambda: SimpleNamespace(
-        CAPTURE_SESSION_API_BASE="", CAPTURE_SESSION_TOKEN="",
+        CAPTURE_SESSION_API_BASE="", CAPTURE_SESSION_SERVICE_KEY="", CAPTURE_SESSION_NAME="default",
     )):
         with pytest.raises(CustomException) as exc:
-            service._base()
-    assert "CAPTURE_SESSION_API_BASE" in str(exc.value) and "CAPTURE_SESSION_TOKEN" in str(exc.value)
-    assert "SECRET" not in str(exc.value).upper()
+            service._client()
+    assert "CAPTURE_SESSION_API_BASE" in str(exc.value)
+    assert "CAPTURE_SESSION_SERVICE_KEY" in str(exc.value)
 
     with patch.object(service, "capture_settings", lambda: SimpleNamespace(
-        CAPTURE_SESSION_API_BASE="http://evil.example.com/api", CAPTURE_SESSION_TOKEN="Bearer abc123",
+        CAPTURE_SESSION_API_BASE="https://collector.example.com/collector/v1",
+        CAPTURE_SESSION_SERVICE_KEY="svc-secret-value",
+        CAPTURE_SESSION_NAME="default",
     )):
-        with pytest.raises(CustomException) as exc:
-            service._base()
-    assert "HTTPS" in str(exc.value)
-    assert "abc123" not in str(exc.value)  # 令牌值不进报错
-
-    with patch.object(service, "capture_settings", lambda: SimpleNamespace(
-        CAPTURE_SESSION_API_BASE="https://collector.example.com/api/v1/selection/platform-session/",
-        CAPTURE_SESSION_TOKEN="Bearer abc123",
-    )):
-        base, token = service._base()
-    assert base.endswith("platform-session") and token == "Bearer abc123"
+        client = service._client()
+    assert client.base_url.endswith("/collector/v1") and client.service_key == "svc-secret-value"
 
 
 @pytest.mark.asyncio
 async def test_entry_rejects_non_https_url_from_collector() -> None:
-    """即使 collector 回了非 HTTPS 入口，本仓也不放行给前端。"""
+    """即使 Collector 回了非 HTTPS 入口，本仓也不放行给前端。"""
     async def fake(*_args, **_kwargs):
-        return {"secret": {"url": "http://127.0.0.1:18120/entry#access=x"}}
+        return {"url": "http://evil.example.com/entry#access=x"}
 
-    with patch.object(service, "_request", fake):
+    with patch.object(service, "_run", fake):
         with pytest.raises(CustomException):
-            await service.entry("op-1")
+            await service.entry("a" * 32)
+
+
+@pytest.mark.asyncio
+async def test_check_passes_force_to_client() -> None:
+    """「检查会话」必须 force=True，否则 Collector 会命中 60 秒缓存。"""
+    captured: dict[str, object] = {}
+
+    class FakeClient:
+        async def check_session(self, platform, session_name, *, force=False):
+            captured.update(platform=platform, session_name=session_name, force=force)
+            return {"operation_id": "a" * 32, "cached": False}
+
+    async def fake_run(_action, call):
+        return await call(FakeClient())
+
+    with patch.object(service, "_run", fake_run):
+        out = await service.check(SCOPE, force=True)
+    assert out["operation_id"] == "a" * 32
+    assert captured == {"platform": "1688", "session_name": "default", "force": True}
 
 
 def test_capture_session_routes_registered(test_client: TestClient, auth_headers: dict[str, str]) -> None:
-    """六个同源代理接口都被动态路由发现并挂载。"""
+    """六个同源接口都被动态路由发现并挂载。"""
     cases = [
         ("get", f"{PREFIX}/capabilities"),
         ("get", PREFIX),
         ("post", f"{PREFIX}/check"),
         ("post", f"{PREFIX}/access"),
-        ("get", f"{PREFIX}/operation/op-1"),
-        ("post", f"{PREFIX}/operation/op-1/entry"),
+        ("get", f"{PREFIX}/operation/{'a' * 32}"),
+        ("post", f"{PREFIX}/operation/{'a' * 32}/entry"),
     ]
     for method, path in cases:
         assert_route(test_client, method, path, auth=auth_headers)

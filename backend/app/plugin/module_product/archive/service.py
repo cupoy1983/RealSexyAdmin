@@ -380,7 +380,7 @@ class ProductArchiveService:
             outer_id=outer_id, title=title,
             purchase_price=data.purchase_price,
             weight=data.weight, period_cast=data.period_cast,
-            pic_path=data.pic_path, extend_pics=data.extend_pics,
+            pic_path=data.pic_path,
             skus=skus,
         )
         # 不套 ItemOutSchema：新建 ORM 对象的 created_by / updated_by 是懒加载关系，

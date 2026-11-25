@@ -3,19 +3,19 @@ import { request } from "@utils";
 const SESSION_API_PATH = "/product/capture/session";
 
 export interface CaptureSessionScope {
-  collector_id: string;
   platform: string;
-  account: string;
+  session_name: string;
 }
 
 export interface CaptureCapabilities {
-  collectors?: { collector_id: string; platforms: string[] }[];
-  cache_seconds?: number;
+  platforms?: string[];
+  session_name?: string;
   protocol_version?: number;
   degraded?: boolean;
+  message?: string;
 }
 
-/** 后端已把 collector 的六态收敛成 UI 五态，前端只渲染，不自行判定登录。 */
+/** 后端已把 Collector 的六态收敛成 UI 五态，前端只渲染，不自行判定登录。 */
 export interface CaptureSessionStatus extends CaptureSessionScope {
   state: string;
   display: "not_logged_in" | "valid" | "verification_required" | "login_required" | "unknown";
@@ -27,25 +27,28 @@ export interface CaptureSessionStatus extends CaptureSessionScope {
   checked_at?: number | null;
   last_known_state?: string;
   fresh?: boolean;
-  online?: boolean;
-  generation?: number;
-  pending_operation?: string | null;
+  saved?: boolean | null;
   degraded?: boolean;
+  message?: string;
 }
 
 export interface CaptureSessionOperation {
   operation_id: string;
   kind?: "check" | "access";
-  state: "queued" | "leased" | "completed" | "expired";
-  result_state?: string;
+  state: "running" | "completed" | "failed";
+  result?: CaptureSessionStatus;
   reason?: string;
-  secret?: { url: string };
 }
 
 export interface CheckResult {
   cached?: boolean;
   operation_id?: string | null;
-  shared?: boolean;
+  result?: CaptureSessionStatus;
+}
+
+export interface CaptureEntry {
+  url: string;
+  expires_at?: number;
 }
 
 const CaptureSessionAPI = {
@@ -73,7 +76,7 @@ const CaptureSessionAPI = {
   },
 
   access(scope: CaptureSessionScope) {
-    return request<ApiResponse<{ operation_id: string }>>({
+    return request<ApiResponse<{ operation_id: string; cached?: boolean }>>({
       url: `${SESSION_API_PATH}/access`,
       method: "post",
       data: scope,
@@ -88,7 +91,7 @@ const CaptureSessionAPI = {
   },
 
   claimEntry(id: string) {
-    return request<ApiResponse<CaptureSessionOperation>>({
+    return request<ApiResponse<CaptureEntry>>({
       url: `${SESSION_API_PATH}/operation/${encodeURIComponent(id)}/entry`,
       method: "post",
     });

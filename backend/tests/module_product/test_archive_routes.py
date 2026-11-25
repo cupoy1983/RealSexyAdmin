@@ -107,7 +107,6 @@ def test_auto_prefix_and_create_under_parent_cat(
                 "weight": 0.05,
                 "period_cast": 730,
                 "pic_path": "https://img.example/main.png",
-                "extend_pics": ["https://img.example/1.png"],
                 "skus": [{"properties_name": "默认", "weight": 0.04,
                           "sku_pic_path": "https://img.example/red.png"}],
             },
@@ -123,9 +122,9 @@ def test_auto_prefix_and_create_under_parent_cat(
     assert sent["weight"] == 0.05 and sent["periodCast"] == 730
     assert "sellingPrice" not in sent
     assert sent["skus"][0]["weight"] == 0.04 and "sellingPrice" not in sent["skus"][0]
-    # 商品A27：图片 URL 原样进快麦报文
+    # 商品A27／A30：只传主图与规格图，不传辅图
     assert sent["picPath"] == "https://img.example/main.png"
-    assert sent["extendPics"] == ["https://img.example/1.png"]
+    assert "extendPics" not in sent
     assert sent["skus"][0]["picPath"] == "https://img.example/red.png"
     # 商品A29：发布成功后确实回读了一次，且本地副本以快麦返回值为准
     assert FakeKuaimaiClient.get_item_calls == 2
@@ -146,7 +145,7 @@ def test_auto_prefix_and_create_under_parent_cat(
 
     pic, extend, sku_pics = asyncio.run(load_images())
     assert pic == "https://erp-storage-img-new.superboss.cc/9/main.png"
-    assert extend == ["https://img.example/1.png"]  # 辅图不回显，保留提交值
+    assert extend is None  # 商品A30 不要辅图，新增不写该字段
     assert sku_pics == ["https://erp-storage-img-new.superboss.cc/9/red.png"]
 
     # 写回只放一个末级 sellerCids，但点父类目仍要能带出这个新商品
