@@ -172,9 +172,20 @@ patch("app.core.ap_scheduler.SchedulerUtil.shutdown", new=AsyncMock()).start()
 
 @asynccontextmanager
 async def _test_lifespan(app) -> AsyncGenerator[Any, None]:
+    from app.common.enums import EnvironmentEnum
+    from app.config.setting import settings as _settings
     from app.scripts.initialize import InitializeData
 
-    await InitializeData().init_db()
+    # 测试期禁止 dev 自动迁移：布局库是 conftest 自己那份 sqlite 连接，而 alembic 的 env.py
+    # 另建引擎，两者并不总指向同一份库；此时 autogenerate 会把「空库 vs 全部模型」当成漂移，
+    # 每次跑测试都往仓库 versions/ 写一份全量 create_table 迁移（2026-11-27 事故：
+    # heads 被顶成垃圾版本 → dev 启动 upgrade 撞 1050 Table already exists）。
+    _prev_environment = _settings.ENVIRONMENT
+    _settings.ENVIRONMENT = EnvironmentEnum.PROD
+    try:
+        await InitializeData().init_db()
+    finally:
+        _settings.ENVIRONMENT = _prev_environment
     app.state.redis = _mock_redis
 
     # 将 admin 密码重置为已知密码 "admin123"

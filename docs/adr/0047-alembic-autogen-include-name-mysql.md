@@ -76,3 +76,24 @@ return True
   `GET /product/capture/session/capabilities`（无 token）401，8 毫秒返回，服务不再卡死。
 - 15:02／15:44／15:46 三份新生成的全量迁移已移出 `versions/`（同样留在
   `.workbuddy/backup/alembic-full-20261126/`），不删已跟踪的历史迁移。
+
+## 追加：A 类测试布局期也在产迁移（2026-11-27 修正）
+
+`include_name` 修好之后仍会出全量迁移，第二个源头是**测试**，不是 dev 启动：
+
+- 现象：跑一次 `pytest`（任何带 `TestClient` 的用例），`versions/` 就多一份 207 KB、
+  `create_table` 54 张的迁移；连续两次跑出两份互为上下游，`alembic heads` 被顶成垃圾版本，
+  随后 dev 后端一重启就在 `upgrade head` 撞 `1050 Table 'sys_dict_type' already exists`。
+- 根因：`tests/conftest.py` 的 `_test_lifespan` 直接调 `InitializeData().init_db()`，而
+  `ENVIRONMENT` 仍是 `dev`，于是走到 `__autogen_migration`。测试的布局库是 conftest 自己那份
+  SQLite 连接，alembic 的 `env.py` 另建引擎，两者不总指向同一份库；autogenerate 把
+  「空库 vs 全部模型」当漂移，写出全量 `create_table`。
+- 修法（框架文件未动）：`_test_lifespan` 里把 `settings.ENVIRONMENT` 临时置成 `prod` 再调
+  `init_db()`，`finally` 还原；`prod` 分支不做自动迁移，只 `upgrade head`。
+- 验证（2026-11-27 00:23）：同一份用例连跑，`versions/` 稳定在 40 份、`alembic heads` 单一
+  `e13097878b41`、`alembic_version` 未被污染；`tests/module_product/test_capture_session.py`
+  10 项通过。
+- 已移出的三份垃圾（`e93531a46549`、`abafffafde0a`、`c5425f3d3cae`）留在
+  `/tmp/alembic_junk_1127/`，不进库。
+- `tests/test_migrations.py` 的「守卫一：布局期不得产出迁移文件」就是抓这个的；它此前一直
+  是绿的，是因为守卫自身会删掉它那一次产出的文件，只有**跨用例**的泄漏才留得下来。
