@@ -147,12 +147,7 @@
             </ElFormItem>
           </ElForm>
 
-          <ElTable :data="publishSkus" size="small" border max-height="260">
-            <ElTableColumn label="保留" width="56" align="center">
-              <template #default="{ row }">
-                <ElCheckbox v-model="row.keep" />
-              </template>
-            </ElTableColumn>
+          <ElTable :data="publishSkus" size="small" border>
             <ElTableColumn label="规格名" min-width="170">
               <template #default="{ row }">
                 <ElInput v-model="row.properties_name" size="small" />
@@ -182,6 +177,11 @@
                 />
               </template>
             </ElTableColumn>
+            <ElTableColumn label="操作" width="76" align="center">
+              <template #default="{ $index }">
+                <ElButton link type="danger" @click="removeSku($index)">删除</ElButton>
+              </template>
+            </ElTableColumn>
           </ElTable>
 
           <div style="margin-top: 10px; display: flex; align-items: center; gap: 8px">
@@ -189,8 +189,9 @@
               发布到快麦
             </ElButton>
             <span class="hint"
-              >保留 {{ keptCount }} /
-              {{ publishSkus.length }} 个规格；编码按类目前缀自动生成。</span
+              >共
+              {{ publishSkus.length }}
+              个规格；不要的点右列「删除」直接从列表去掉，编码按类目前缀自动生成。</span
             >
           </div>
         </template>
@@ -260,6 +261,33 @@ const job = ref<CaptureJob | null>(null);
 const jobResult = ref<CaptureJobResult | null>(null);
 // 当前屏幕上这份结果对应的链接：只有换了链接才清空结果，同链接（含重新采集）一律保留旧结果到新结果回来
 const resultUrl = ref("");
+// 每个链接最近一次的采集任务（含重新采集产生的新任务）：再点「开始采集」直接显示这一份，
+// 不走固定幂等键，避免又把第一次的旧结果拉回来。落 localStorage，刷新页面也还记得。
+const LATEST_JOB_KEY = "product_capture_latest_jobs";
+const latestJobByUrl = new Map<string, string>(Object.entries(readLatestJobs()));
+
+function readLatestJobs(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(LATEST_JOB_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberLatestJob(url: string, jobId: string) {
+  latestJobByUrl.set(url, jobId);
+  try {
+    const all = readLatestJobs();
+    all[url] = jobId;
+    const keys = Object.keys(all);
+    // 只留最近 100 个链接，别让 localStorage 无限长
+    for (const key of keys.slice(0, Math.max(0, keys.length - 100))) delete all[key];
+    localStorage.setItem(LATEST_JOB_KEY, JSON.stringify(all));
+  } catch {
+    /* 存不下就只记在内存里，不影响本次会话 */
+  }
+}
 const jobError = ref("");
 const publishBusy = ref(false);
 const publishForm = reactive<{
@@ -268,9 +296,9 @@ const publishForm = reactive<{
   purchase_price?: number;
   weight?: number;
 }>({ seller_cat_cid: undefined, title: "", purchase_price: undefined, weight: undefined });
-const publishSkus = ref<
-  { keep: boolean; properties_name: string; purchase_price?: number; weight?: number }[]
->([]);
+const publishSkus = ref<{ properties_name: string; purchase_price?: number; weight?: number }[]>(
+  []
+);
 // 复用上次结果时的 3 秒宽限期：倒计时结束才认定「采集完成」，期间点「重新采集」立刻重采
 const CACHE_HOLD_SECONDS = 3;
 const cacheHold = ref(0);
@@ -322,7 +350,6 @@ const jobStateText = computed(() => {
   }
   return JOB_STATE_TEXT[job.value?.state ?? ""] ?? (job.value?.state || "—");
 });
-const keptCount = computed(() => publishSkus.value.filter((row) => row.keep).length);
 
 /** 重量统一成 Kg：采集侧可能是 g，也可能是 kg。 */
 function toKg(value: unknown, unit: unknown): number | undefined {
@@ -343,14 +370,13 @@ function fillPublish(result: CaptureJobResult) {
   const rows = variants.map((variant) => {
     const price = Number(variant.price);
     return {
-      keep: true,
       properties_name: variant.spec_key || "默认",
       purchase_price: maxTier ?? (Number.isFinite(price) && price > 0 ? price : undefined),
       weight: toKg(variant.weight_raw, variant.weight_unit),
     };
   });
   if (!rows.length) {
-    rows.push({ keep: true, properties_name: "默认", purchase_price: maxTier, weight: undefined });
+    rows.push({ properties_name: "默认", purchase_price: maxTier, weight: undefined });
   }
   const skuPrices = rows
     .map((row) => row.purchase_price)
@@ -636,6 +662,29 @@ async function handleSubmitJob(refresh = false) {
     resultUrl.value = "";
   }
   try {
+    // 同链接再点「开始采集」时不要再提交：固定幂等键永远拿回第一次采集的结果，
+    // 会把重新采集得到的正确数据盖回旧的。这里直接复用这个链接最近一次的任务。
+    const known = refresh ? undefined : latestJobByUrl.get(url);
+    if (known) {
+      const st = (await CaptureSessionAPI.jobStatus(known)).data.data;
+      if (seq !== submitSeq) return;
+      if (st?.state === "succeeded") {
+        job.value = { ...st, replayed: true };
+        await fetchJobResult(known);
+        if (seq === submitSeq) {
+          resultUrl.value = url;
+          jobBusy.value = false;
+          startCacheHold();
+        }
+        return;
+      }
+      if (st) {
+        job.value = { ...st, replayed: true };
+        await pollJob(known);
+        if (seq === submitSeq) resultUrl.value = url;
+        return;
+      }
+    }
     const res = await CaptureSessionAPI.submitJob({
       url,
       session_name: scope.value.session_name,
@@ -643,6 +692,7 @@ async function handleSubmitJob(refresh = false) {
     });
     if (seq !== submitSeq) return;
     job.value = res.data.data ?? null;
+    if (job.value?.job_id) rememberLatestJob(url, job.value.job_id);
     // 命中幂等键＝结果已经在 collector 上：不再走 2 秒轮询，直接取结果并立刻放开按钮，
     // 否则「重新采集」在整段倒计时里都是 disabled（点了没反应）。
     if (!refresh && job.value?.replayed) {
@@ -697,9 +747,14 @@ function handleRefresh() {
   void handleSubmitJob(true);
 }
 
+/** 不要的规格直接从列表删掉：不提交、界面上也不再显示；删多了重新采集一次即可恢复。 */
+function removeSku(index: number) {
+  publishSkus.value.splice(index, 1);
+}
+
 /** 采集结果人工确认后，一次调商品档案的新增接口发布到快麦（不落草稿表）。 */
 async function handlePublish() {
-  const kept = publishSkus.value.filter((row) => row.keep);
+  const kept = publishSkus.value;
   if (!publishForm.seller_cat_cid) {
     ElMessage.warning("请选择末级类目");
     return;
@@ -709,11 +764,11 @@ async function handlePublish() {
     return;
   }
   if (!kept.length) {
-    ElMessage.warning("至少保留一条规格");
+    ElMessage.warning("至少保留一条规格，删多了就把链接重新采集一次");
     return;
   }
   if (kept.some((row) => !row.properties_name.trim())) {
-    ElMessage.warning("每条保留的规格都要填规格名");
+    ElMessage.warning("每条规格都要填规格名");
     return;
   }
   publishBusy.value = true;
