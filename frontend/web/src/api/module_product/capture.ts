@@ -27,6 +27,8 @@ export interface CaptureSessionStatus extends CaptureSessionScope {
   checked_at?: number | null;
   last_known_state?: string;
   fresh?: boolean;
+  /** Collector 新版会话健康记录：已知异常时置 true，普通查询不因 fresh=false 重开浏览器 */
+  requires_attention?: boolean | null;
   saved?: boolean | null;
   degraded?: boolean;
   message?: string;

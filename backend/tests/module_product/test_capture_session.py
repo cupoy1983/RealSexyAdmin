@@ -33,6 +33,11 @@ def test_six_states_map_to_five_ui_states() -> None:
         assert out["action"] == action, state
         assert out["can_capture"] is can_capture, state
         assert out["state"] == state  # 原始原因码留痕，不被 UI 态覆盖
+    # 采集回报「访问被拒」（HTTP 403）：不等于登录失效，按需要验证处理（ADR-0046 决策 14d）
+    denied = service.normalize_status({"state": "access_denied", "fresh": True}, SCOPE)
+    assert denied["display"] == "verification_required"
+    assert denied["action"] == "verify"
+    assert denied["can_capture"] is False
     # 未识别的状态一律按「暂时无法判断」兜底，不猜成登录失效
     assert service.normalize_status({"state": "something_new"}, SCOPE)["display"] == "unknown"
     assert service.normalize_status(None, SCOPE)["display"] == "unknown"

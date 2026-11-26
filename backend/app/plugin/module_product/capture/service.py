@@ -40,6 +40,9 @@ _STATE_UI: dict[str, tuple[str, str, str | None, str]] = {
     "login_required": ("login_required", "登录失效", "relogin", "登录已失效，请重新登录"),
     "unknown": ("unknown", "暂时无法判断", "retry", "网络或平台异常，稍后重试，不直接判为掉线"),
     "network_error": ("unknown", "暂时无法判断", "retry", "网络或平台异常，稍后重试，不直接判为掉线"),
+    # 采集任务回报「访问被拒」（HTTP 403）：平台侧拒绝不等于登录失效（ADR-0046 决策 14d），
+    # 按「需要验证」处理，让用户去 noVNC 里处理，别误判成掉线。
+    "access_denied": ("verification_required", "需要验证", "verify", "平台拒绝了当前访问，请处理验证后再采集"),
 }
 _UNKNOWN_REASON = "network_failed"
 
@@ -163,6 +166,9 @@ def normalize_status(raw: Any, scope: SessionScopeSchema) -> dict[str, Any]:
         "reason": data.get("reason"),
         "fresh": data.get("fresh"),
         "saved": data.get("saved"),
+        # Collector 新版会话健康记录会带这个标志：已知异常时不因 fresh=false 重开浏览器，
+        # 本域只透传给前端展示，不据此改写状态。
+        "requires_attention": data.get("requires_attention"),
         "degraded": False,
         "display": display,
         "label": label,
