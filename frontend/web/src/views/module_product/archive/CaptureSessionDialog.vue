@@ -290,8 +290,7 @@ async function init() {
     loading.value = false;
   }
   void refreshCapabilities(preferred);
-  // 打开弹框就自动检查：缓存新鲜时毫秒级返回，过期时静静跑一次实际检查（约 20 秒）。
-  void handleCheck(false, true);
+  // 打开弹框只读状态、不触发检查；要实际访问 1688 由用户点「强制实际检查」。
 }
 
 /** capabilities 只用来补平台与默认会话名，失败不影响已经显示出来的状态。 */
