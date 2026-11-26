@@ -210,12 +210,13 @@ async function init() {
       return;
     }
     const remembered = localStorage.getItem(SESSION_NAME_KEY) ?? "";
+    // 旧的 default 名不再作为候选，也不自动沿用
     const preferred =
-      remembered && SESSION_NAME_RE.test(remembered)
+      remembered && remembered !== "default" && SESSION_NAME_RE.test(remembered)
         ? remembered
         : caps.session_name || FALLBACK_SESSION_NAME;
     sessionNameOptions.value = Array.from(
-      new Set([caps.session_name || FALLBACK_SESSION_NAME, "default", preferred].filter(Boolean))
+      new Set([caps.session_name || FALLBACK_SESSION_NAME, preferred].filter(Boolean))
     );
     sessionName.value = preferred;
     scope.value = { platform, session_name: preferred };
