@@ -70,14 +70,15 @@
 
     <template #footer>
       <ElButton @click="close(false)">关闭</ElButton>
-      <ElButton :loading="busy" :disabled="!scope" @click="handleCheck">检查会话</ElButton>
+      <ElButton :loading="busy" :disabled="!scope" @click="handleCheck(false)">检查会话</ElButton>
+      <ElButton link :disabled="!scope || busy" @click="handleCheck(true)">强制实际检查</ElButton>
       <ElButton
         v-if="actionLabel"
         type="warning"
         plain
         :loading="busy"
         :disabled="!scope"
-        @click="status?.action === 'retry' ? handleCheck() : handleLogin()"
+        @click="status?.action === 'retry' ? handleCheck(false) : handleLogin()"
       >
         {{ actionLabel }}
       </ElButton>
@@ -258,14 +259,25 @@ async function pollOperation(id: string): Promise<CaptureSessionOperation | null
   return null;
 }
 
-async function handleCheck() {
+/**
+ * 检查会话：默认先走 60 秒缓存（fresh 时毫秒级返回）；
+ * 缓存过期或用户点「强制实际检查」时，collector 才真的启动浏览器访问 1688（约 20 秒）。
+ */
+async function handleCheck(force: boolean) {
   if (!scope.value) return;
   busy.value = true;
   errorText.value = "";
+  if (force) ElMessage.info("正在实际访问 1688 检查登录态，约 20 秒…");
   try {
-    const res = await CaptureSessionAPI.check(scope.value, true);
-    const operationId = res.data.data?.operation_id;
-    if (operationId) await pollOperation(operationId);
+    const res = await CaptureSessionAPI.check(scope.value, force);
+    const data = res.data.data;
+    const operationId = data?.operation_id;
+    if (operationId) {
+      await pollOperation(operationId);
+    } else if (data?.result) {
+      status.value = data.result; // cached=true：直接用缓存结果，不再多打一次状态
+      return;
+    }
     await loadStatus();
   } catch {
     errorText.value = "会话检查失败，请稍后重试；网络异常不判为掉线";
