@@ -180,16 +180,12 @@
             </ElTableColumn>
           </ElTable>
 
-          <div style="margin-top: 10px; display: flex; align-items: center; gap: 8px">
+          <div style="margin-top: 10px">
             <ElButton type="primary" :loading="publishBusy" @click="handlePublish">
               发布到快麦
             </ElButton>
-            <span class="hint"
-              >共
-              {{ publishSkus.length }}
-              个规格；不要的点右列「删除」直接从列表去掉，编码按类目前缀自动生成。</span
-            >
           </div>
+          <div class="hint" style="margin-top: 6px; line-height: 1.6">{{ skuHint }}</div>
         </template>
       </template>
     </div>
@@ -782,6 +778,11 @@ function handleRefresh() {
   stopCacheHold();
   void handleSubmitJob(true);
 }
+
+const skuHint = computed(
+  () =>
+    `共 ${publishSkus.value.length} 个规格；不要的点右列「删除」直接从列表去掉，编码按类目前缀自动生成。`
+);
 
 /** 不要的规格直接从列表删掉：不提交、界面上也不再显示；删多了重新采集一次即可恢复。 */
 function removeSku(index: number) {
