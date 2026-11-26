@@ -1,4 +1,4 @@
-import { request } from "@utils";
+import { request, type ExtendedRequestConfig } from "@utils";
 
 const ARCHIVE_API_PATH = "/product/archive";
 
@@ -152,11 +152,14 @@ const ArchiveAPI = {
   },
 
   manualSync(root_cid: number) {
-    return request<ApiResponse<SyncResult>>({
+    // 页面自己会提示「同步完成：N 个商品」，关掉请求层的自动成功提示，否则一次两条
+    const config: ExtendedRequestConfig = {
       url: `${ARCHIVE_API_PATH}/manual-sync`,
       method: "post",
       data: { root_cid },
-    });
+      showSuccessMessage: false,
+    };
+    return request<ApiResponse<SyncResult>>(config);
   },
 
   updateItem(id: number, body: ArchiveUpdateForm) {
@@ -183,11 +186,14 @@ const ArchiveAPI = {
   },
 
   createItem(body: ItemCreateForm) {
-    return request<ApiResponse<ItemCreateResult>>({
+    // 调用方自己提示（带商家编码），关掉请求层的自动成功提示，否则一次两条
+    const config: ExtendedRequestConfig = {
       url: `${ARCHIVE_API_PATH}/create`,
       method: "post",
       data: body,
-    });
+      showSuccessMessage: false,
+    };
+    return request<ApiResponse<ItemCreateResult>>(config);
   },
 };
 

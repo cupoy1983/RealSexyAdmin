@@ -824,7 +824,7 @@ async function handlePublish() {
     emit("published");
     close(false);
   } catch {
-    ElMessage.error("发布失败：请确认类目前缀已配置、编码未冲突");
+    // 失败提示由请求层统一弹出（后端 msg 更具体），这里不再重复弹一条
   } finally {
     publishBusy.value = false;
   }
