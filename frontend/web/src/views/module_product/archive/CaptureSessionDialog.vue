@@ -41,10 +41,7 @@
         </ElDescriptionsItem>
         <ElDescriptionsItem label="最近检查">{{ checkedAtText }}</ElDescriptionsItem>
         <ElDescriptionsItem label="已保存登录态">{{ savedText }}</ElDescriptionsItem>
-        <ElDescriptionsItem label="检查结果">{{ freshText }}</ElDescriptionsItem>
-        <ElDescriptionsItem label="原因码" :span="2">{{
-          status?.reason ?? "—"
-        }}</ElDescriptionsItem>
+        <ElDescriptionsItem label="原因码">{{ status?.reason ?? "—" }}</ElDescriptionsItem>
       </ElDescriptions>
 
       <div v-if="errorText" class="hint" style="margin-top: 10px; color: var(--el-color-danger)">
@@ -56,30 +53,75 @@
         class="hint"
         style="margin-top: 10px; color: var(--el-color-success)"
       >
-        会话有效，可以进行采集。采集任务下发将在下一轮接入，本轮先完成登录、状态与检查流程。
+        会话有效，可以采集：
       </div>
 
-      <div class="hint" style="margin-top: 12px; line-height: 1.7">
-        1688 登录状态只保存在 Collector 的专用 noVNC 浏览器里，本系统不保存账号密码或 Cookie。
-        状态不正常时点「登录 1688」或「处理验证」，由本人通过一次性的 HTTPS 远程窗口完成；
-        状态不正常时不允许采集，正常后才放行。
-      </div>
+      <template v-if="status?.can_capture">
+        <ElForm label-width="76px" size="small" style="margin-top: 4px">
+          <ElFormItem label="1688 链接">
+            <ElInput
+              v-model="jobUrl"
+              :disabled="jobBusy"
+              placeholder="https://detail.1688.com/offer/123456.html"
+              clearable
+            />
+          </ElFormItem>
+          <ElFormItem>
+            <ElButton
+              type="primary"
+              :loading="jobBusy"
+              :disabled="!jobUrl.trim()"
+              @click="handleSubmitJob"
+            >
+              开始采集
+            </ElButton>
+            <span class="hint" style="margin-left: 8px"
+              >单条采集；结果先展示在这里，发布到快麦下一步接入。</span
+            >
+          </ElFormItem>
+        </ElForm>
+
+        <div v-if="jobError" class="hint" style="color: var(--el-color-danger)">{{ jobError }}</div>
+
+        <ElDescriptions v-if="job" :column="2" size="small" border style="margin-top: 4px">
+          <ElDescriptionsItem label="任务状态">{{ jobStateText }}</ElDescriptionsItem>
+          <ElDescriptionsItem label="任务 ID">{{ job.job_id.slice(0, 8) }}…</ElDescriptionsItem>
+          <template v-if="jobResult">
+            <ElDescriptionsItem label="标题" :span="2">{{
+              jobResult.title || "—"
+            }}</ElDescriptionsItem>
+            <ElDescriptionsItem label="图片"
+              >{{ jobResult.images?.length ?? 0 }} 张</ElDescriptionsItem
+            >
+            <ElDescriptionsItem label="价格档"
+              >{{ jobResult.price_tiers?.length ?? 0 }} 档</ElDescriptionsItem
+            >
+            <ElDescriptionsItem label="规格"
+              >{{ jobResult.sku?.length ?? 0 }} 条</ElDescriptionsItem
+            >
+            <ElDescriptionsItem label="缺失字段">
+              {{ jobResult.missing_fields?.join("、") || "无" }}
+            </ElDescriptionsItem>
+          </template>
+        </ElDescriptions>
+      </template>
     </div>
 
     <template #footer>
-      <ElButton @click="close(false)">关闭</ElButton>
-      <ElButton :loading="busy" :disabled="!scope" @click="handleCheck(false)">检查会话</ElButton>
-      <ElButton link :disabled="!scope || busy" @click="handleCheck(true)">强制实际检查</ElButton>
-      <ElButton
-        v-if="actionLabel"
-        type="warning"
-        plain
-        :loading="busy"
-        :disabled="!scope"
-        @click="status?.action === 'retry' ? handleCheck(false) : handleLogin()"
-      >
-        {{ actionLabel }}
-      </ElButton>
+      <div style="display: flex; align-items: center; gap: 8px">
+        <ElButton link :disabled="!scope || busy" @click="handleCheck(true)">强制实际检查</ElButton>
+        <ElButton
+          v-if="actionLabel"
+          type="warning"
+          plain
+          :loading="busy"
+          :disabled="!scope"
+          @click="status?.action === 'retry' ? handleCheck(false) : handleLogin()"
+        >
+          {{ actionLabel }}
+        </ElButton>
+        <ElButton style="margin-left: auto" @click="close(false)">关闭</ElButton>
+      </div>
     </template>
   </ElDialog>
 </template>
@@ -87,6 +129,8 @@
 <script setup lang="ts">
 import CaptureSessionAPI, {
   type CaptureCapabilities,
+  type CaptureJob,
+  type CaptureJobResult,
   type CaptureSessionOperation,
   type CaptureSessionScope,
   type CaptureSessionStatus,
@@ -110,6 +154,11 @@ const scope = ref<CaptureSessionScope | null>(null);
 const sessionName = ref("");
 const sessionNameOptions = ref<string[]>([]);
 const errorText = ref("");
+const jobUrl = ref("");
+const jobBusy = ref(false);
+const job = ref<CaptureJob | null>(null);
+const jobResult = ref<CaptureJobResult | null>(null);
+const jobError = ref("");
 let pollToken = 0;
 
 const alertType = computed<"success" | "warning" | "info" | "error">(() => {
@@ -127,9 +176,11 @@ const alertType = computed<"success" | "warning" | "info" | "error">(() => {
   }
 });
 
-const checkedAtText = computed(() =>
-  status.value?.checked_at ? new Date(status.value.checked_at * 1000).toLocaleString() : "尚未检查"
-);
+const checkedAtText = computed(() => {
+  if (!status.value?.checked_at) return "尚未检查";
+  const time = new Date(status.value.checked_at * 1000).toLocaleString();
+  return status.value.fresh ? `${time}（60 秒内可复用）` : `${time}（缓存已过期）`;
+});
 
 const savedText = computed(() => {
   if (status.value?.saved === true) return "是";
@@ -137,10 +188,17 @@ const savedText = computed(() => {
   return "未知";
 });
 
-const freshText = computed(() => {
-  if (status.value?.fresh) return "缓存新鲜（60 秒内复用，点检查秒回）";
-  return status.value?.checked_at ? "缓存已过期（再检查会实际访问 1688，约 20 秒）" : "尚未检查";
-});
+const JOB_STATE_TEXT: Record<string, string> = {
+  queued: "排队中",
+  running: "采集中",
+  succeeded: "采集完成",
+  failed: "采集失败",
+  needs_login: "需要登录",
+  needs_verification: "需要验证",
+};
+const jobStateText = computed(
+  () => JOB_STATE_TEXT[job.value?.state ?? ""] ?? (job.value?.state || "—")
+);
 
 const actionLabel = computed(() => {
   const labels: Record<string, string> = {
@@ -224,7 +282,12 @@ async function init() {
     );
     sessionName.value = preferred;
     scope.value = { platform, session_name: preferred };
+    job.value = null;
+    jobResult.value = null;
+    jobError.value = "";
     await loadStatus();
+    // 打开弹框就自动检查：缓存新鲜时毫秒级返回，过期时静静跑一次实际检查（约 20 秒）。
+    void handleCheck(false, true);
   } catch {
     status.value = unknownStatus("采集服务连接异常，稍后重试，不直接判为掉线");
   } finally {
@@ -265,15 +328,18 @@ async function pollOperation(id: string): Promise<CaptureSessionOperation | null
 /**
  * 检查会话：默认先走 60 秒缓存（fresh 时毫秒级返回）；
  * 缓存过期或用户点「强制实际检查」时，collector 才真的启动浏览器访问 1688（约 20 秒）。
+ * silent=true 用于打开弹框时的自动检查，不弹提示。
  */
-async function handleCheck(force: boolean) {
+async function handleCheck(force: boolean, silent = false) {
   if (!scope.value) return;
   busy.value = true;
   errorText.value = "";
-  if (force) ElMessage.info("正在实际访问 1688 检查登录态，约 20 秒…");
-  else if (status.value?.fresh === false && status.value?.checked_at) {
-    // 缓存超过 60 秒，collector 会重新实际访问；先说清楚要等多久，别让人以为卡住
-    ElMessage.info("缓存已过期，正在实际检查 1688，约 20 秒…");
+  if (!silent) {
+    if (force) ElMessage.info("正在实际访问 1688 检查登录态，约 20 秒…");
+    else if (status.value?.fresh === false && status.value?.checked_at) {
+      // 缓存超过 60 秒，collector 会重新实际访问；先说清楚要等多久，别让人以为卡住
+      ElMessage.info("缓存已过期，正在实际检查 1688，约 20 秒…");
+    }
   }
   try {
     const res = await CaptureSessionAPI.check(scope.value, force);
@@ -342,6 +408,51 @@ async function handleLogin() {
     ElMessage.error("登录入口打开失败，请重试");
   } finally {
     busy.value = false;
+  }
+}
+
+/** 轮询采集任务；采集比检查慢，2 秒一次、最长约 5 分钟。关闭弹框即中断。 */
+async function pollJob(id: string) {
+  const token = ++pollToken;
+  for (let i = 0; i < 150; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (token !== pollToken) return;
+    try {
+      job.value = (await CaptureSessionAPI.jobStatus(id)).data.data ?? job.value;
+    } catch {
+      continue;
+    }
+    if (!job.value) continue;
+    if (job.value.state === "succeeded") {
+      try {
+        jobResult.value = (await CaptureSessionAPI.jobResult(id)).data.data ?? null;
+      } catch {
+        jobError.value = "采集已完成，但结果读取失败，请稍后重试";
+      }
+      return;
+    }
+    if (["failed", "needs_login", "needs_verification"].includes(job.value.state)) return;
+  }
+  jobError.value = "采集超时（超过 5 分钟），请稍后重试";
+}
+
+async function handleSubmitJob() {
+  if (!scope.value || !jobUrl.value.trim()) return;
+  jobBusy.value = true;
+  jobError.value = "";
+  job.value = null;
+  jobResult.value = null;
+  try {
+    const res = await CaptureSessionAPI.submitJob({
+      url: jobUrl.value.trim(),
+      session_name: scope.value.session_name,
+    });
+    job.value = res.data.data ?? null;
+    if (job.value?.job_id) await pollJob(job.value.job_id);
+  } catch {
+    jobError.value = "提交采集失败：请确认登录有效，链接是 1688 商品详情页";
+  } finally {
+    jobBusy.value = false;
   }
 }
 

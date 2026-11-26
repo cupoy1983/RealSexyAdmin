@@ -15,7 +15,7 @@ from app.core.dependencies import AuthPermission
 from app.core.router_class import OperationLogRoute
 
 from . import service
-from .schema import SessionCheckSchema, SessionScopeSchema
+from .schema import JobSubmitSchema, SessionCheckSchema, SessionScopeSchema
 
 SessionRouter = APIRouter(route_class=OperationLogRoute, prefix="/capture/session", tags=["平台采集会话"])
 Auth = Annotated[AuthSchema, Security(AuthPermission(["module_product:capture:session"]))]
@@ -70,3 +70,25 @@ async def entry_controller(
     operation_id: Annotated[str, Path(min_length=1, description="操作标识")],
 ) -> JSONResponse:
     return SuccessResponse(data=await service.entry(operation_id), msg="领取接管入口成功")
+
+
+@SessionRouter.post("/job", summary="提交 1688 采集任务（单条）", response_model=ResponseSchema[dict])
+async def submit_job_controller(auth: Auth, data: Annotated[JobSubmitSchema, Body()]) -> JSONResponse:
+    result = await service.submit_job(url=data.url, session_name=data.session_name)
+    return SuccessResponse(data=result, msg="采集任务已提交")
+
+
+@SessionRouter.get("/job/{job_id}", summary="采集任务状态", response_model=ResponseSchema[dict])
+async def job_status_controller(
+    auth: Auth,
+    job_id: Annotated[str, Path(min_length=1, description="任务标识")],
+) -> JSONResponse:
+    return SuccessResponse(data=await service.job_status(job_id), msg="查询采集任务成功")
+
+
+@SessionRouter.get("/job/{job_id}/result", summary="采集结果", response_model=ResponseSchema[dict])
+async def job_result_controller(
+    auth: Auth,
+    job_id: Annotated[str, Path(min_length=1, description="任务标识")],
+) -> JSONResponse:
+    return SuccessResponse(data=await service.job_result(job_id), msg="获取采集结果成功")

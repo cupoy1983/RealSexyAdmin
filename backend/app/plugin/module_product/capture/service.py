@@ -5,6 +5,7 @@
 网络异常一律降级为「暂时无法判断」，绝不判成登录失效（商品A36）。
 """
 
+import hashlib
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -82,7 +83,7 @@ def _http_message(exc: httpx.HTTPStatusError, action: str) -> str:
     if code in (401, 403):
         return "采集服务鉴权失败：请检查服务密钥"
     if code == 409:
-        return f"{action}未执行：Collector 正在处理其他会话，请稍后再试"
+        return f"{action}未执行：collector 正忙，或该请求已提交过且内容不同，请稍后再试"
     if code == 429:
         return f"{action}排队已满，请稍后再试"
     if code == 422:
@@ -112,6 +113,17 @@ def _entry_url(url: str) -> str:
     if not parsed.hostname or parsed.username or parsed.password or not (parsed.scheme == "https" or local_ok):
         raise CustomException(msg="接管入口不是合法的 HTTPS 链接，已阻止打开；请联系运维检查 collector 网关配置")
     return url
+
+
+_OFFER_RE = re.compile(r"^https?://(?:detail|m)\.1688\.com/offer/([1-9][0-9]{0,19})\.html(?:[?#].*)?$", re.I)
+
+
+def canonical_offer_url(raw: str) -> str:
+    """只接受 1688 商品详情链接，统一成 collector 认的 https://detail.1688.com/offer/<id>.html。"""
+    match = _OFFER_RE.match((raw or "").strip())
+    if not match:
+        raise CustomException(msg="只接受 1688 商品详情链接（形如 https://detail.1688.com/offer/123456.html）")
+    return f"https://detail.1688.com/offer/{match.group(1)}.html"
 
 
 def _degraded(scope: SessionScopeSchema, reason: str, message: str = "") -> dict[str, Any]:
@@ -210,3 +222,28 @@ async def entry(operation_id: str) -> Any:
     if isinstance(data, dict) and data.get("url"):
         data["url"] = _entry_url(str(data["url"]))
     return data
+
+
+# ---------------------------------------------------------------------------
+# 采集任务（C1：单条下发 + 轮询 + 取结果；结果入库发布快麦留下一轮）
+# ---------------------------------------------------------------------------
+
+
+async def submit_job(url: str, session_name: str) -> Any:
+    """提交一条 1688 采集任务；同一会话名 + 同一链接复用同一个幂等键，重复提交不重复采集。"""
+    canonical = canonical_offer_url(url)
+    key = hashlib.sha256(f"{session_name}:{canonical}".encode()).hexdigest()[:32]
+    return await _run(
+        "提交采集任务",
+        lambda client: client.submit(
+            platform="1688", url=canonical, session_name=session_name, idempotency_key=key
+        ),
+    )
+
+
+async def job_status(job_id: str) -> Any:
+    return await _run("查询采集任务", lambda client: client.status(job_id))
+
+
+async def job_result(job_id: str) -> Any:
+    return await _run("获取采集结果", lambda client: client.result(job_id))

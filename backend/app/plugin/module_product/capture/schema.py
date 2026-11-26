@@ -14,3 +14,10 @@ class SessionCheckSchema(SessionScopeSchema):
     """用户点「检查会话」时 force=true，跳过 60 秒缓存做一次实际平台访问。"""
 
     force: bool = Field(default=False, description="是否强制实际检查")
+
+
+class JobSubmitSchema(BaseModel):
+    """提交一条 1688 采集任务：只收链接与会话名，平台固定 1688、单条、不批量。"""
+
+    url: str = Field(min_length=10, max_length=2048, description="1688 商品详情链接")
+    session_name: str = Field(min_length=1, max_length=48, description="账号别名，须先登录有效")

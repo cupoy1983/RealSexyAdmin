@@ -51,6 +51,38 @@ export interface CaptureEntry {
   expires_at?: number;
 }
 
+/** 采集任务：collector 侧状态机，终态是 succeeded／failed／needs_login／needs_verification。 */
+export interface CaptureJob {
+  job_id: string;
+  platform: string;
+  url: string;
+  session_name: string;
+  state: "queued" | "running" | "succeeded" | "failed" | "needs_login" | "needs_verification";
+  created_at?: number;
+  updated_at?: number;
+  error_code?: string | null;
+  diagnostic_id?: string | null;
+  result_ready?: boolean;
+  replayed?: boolean;
+}
+
+export interface CaptureJobResult {
+  result_version?: number;
+  platform?: string;
+  source_id?: string;
+  url?: string;
+  collected_at?: number;
+  title?: string;
+  images?: string[];
+  currency?: string;
+  price_tiers?: unknown[];
+  sku?: unknown[];
+  weight_raw?: string;
+  missing_fields?: string[];
+  warnings?: string[];
+  field_sources?: Record<string, unknown>;
+}
+
 const CaptureSessionAPI = {
   capabilities() {
     return request<ApiResponse<CaptureCapabilities>>({
@@ -94,6 +126,28 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CaptureEntry>>({
       url: `${SESSION_API_PATH}/operation/${encodeURIComponent(id)}/entry`,
       method: "post",
+    });
+  },
+
+  submitJob(data: { url: string; session_name: string }) {
+    return request<ApiResponse<CaptureJob>>({
+      url: `${SESSION_API_PATH}/job`,
+      method: "post",
+      data,
+    });
+  },
+
+  jobStatus(id: string) {
+    return request<ApiResponse<CaptureJob>>({
+      url: `${SESSION_API_PATH}/job/${encodeURIComponent(id)}`,
+      method: "get",
+    });
+  },
+
+  jobResult(id: string) {
+    return request<ApiResponse<CaptureJobResult>>({
+      url: `${SESSION_API_PATH}/job/${encodeURIComponent(id)}/result`,
+      method: "get",
     });
   },
 };

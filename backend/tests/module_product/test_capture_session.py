@@ -1,5 +1,6 @@
 """商品中心 · 平台采集会话 A 类测试（不连 Collector、不连库）。"""
 
+import hashlib
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -146,6 +147,48 @@ async def test_check_passes_force_to_client() -> None:
     assert captured == {"platform": "1688", "session_name": "default", "force": True}
 
 
+def test_canonical_offer_url() -> None:
+    """只收 1688 商品详情链接，统一成 detail 域名；分享链接的 query 去掉。"""
+    assert (
+        service.canonical_offer_url("https://detail.1688.com/offer/1089109644235.html")
+        == "https://detail.1688.com/offer/1089109644235.html"
+    )
+    assert (
+        service.canonical_offer_url("https://m.1688.com/offer/1089109644235.html?spm=abc")
+        == "https://detail.1688.com/offer/1089109644235.html"
+    )
+    for bad in (
+        "https://detail.1688.com/offer/abc.html",
+        "http://evil.example.com/offer/123.html",
+        "https://detail.1688.com/page/123.html",
+        "",
+    ):
+        with pytest.raises(CustomException):
+            service.canonical_offer_url(bad)
+
+
+@pytest.mark.asyncio
+async def test_submit_job_uses_stable_idempotency_key() -> None:
+    """同会话名 + 同链接复用同一幂等键，重复提交不会重复采集。"""
+    captured: dict[str, object] = {}
+
+    async def fake_run(_action, call):
+        class FakeClient:
+            async def submit(self, *, platform, url, session_name, idempotency_key):
+                captured.update(platform=platform, url=url, session_name=session_name, key=idempotency_key)
+                return {"job_id": "b" * 32, "state": "queued"}
+
+        return await call(FakeClient())
+
+    with patch.object(service, "_run", fake_run):
+        out = await service.submit_job("https://m.1688.com/offer/1089109644235.html?spm=1", "default-1688")
+    assert out["job_id"] == "b" * 32
+    assert captured["url"] == "https://detail.1688.com/offer/1089109644235.html"
+    assert captured["platform"] == "1688" and captured["session_name"] == "default-1688"
+    expected = hashlib.sha256(b"default-1688:https://detail.1688.com/offer/1089109644235.html").hexdigest()[:32]
+    assert captured["key"] == expected
+
+
 def test_capture_session_routes_registered(test_client: TestClient, auth_headers: dict[str, str]) -> None:
     """六个同源接口都被动态路由发现并挂载（打桩，不连外部 Collector）。"""
     async def unavailable(*_args, **_kwargs):
@@ -156,6 +199,9 @@ def test_capture_session_routes_registered(test_client: TestClient, auth_headers
         ("get", PREFIX),
         ("post", f"{PREFIX}/check"),
         ("post", f"{PREFIX}/access"),
+        ("post", f"{PREFIX}/job"),
+        ("get", f"{PREFIX}/job/{'b' * 32}"),
+        ("get", f"{PREFIX}/job/{'b' * 32}/result"),
         ("get", f"{PREFIX}/operation/{'a' * 32}"),
         ("post", f"{PREFIX}/operation/{'a' * 32}/entry"),
     ]
