@@ -262,37 +262,41 @@ async function init() {
   loading.value = true;
   errorText.value = "";
   status.value = null;
-  scope.value = null;
+  job.value = null;
+  jobResult.value = null;
+  jobError.value = "";
+  const remembered = localStorage.getItem(SESSION_NAME_KEY) ?? "";
+  // 旧的 default 名不再作为候选，也不自动沿用
+  const preferred =
+    remembered && remembered !== "default" && SESSION_NAME_RE.test(remembered)
+      ? remembered
+      : FALLBACK_SESSION_NAME;
+  // 先用本地记住的名字查状态，不等 capabilities——避免接口慢时弹框一直停在「正在读取」
+  sessionName.value = preferred;
+  sessionNameOptions.value = [preferred];
+  scope.value = { platform: "1688", session_name: preferred };
   try {
-    const res = await CaptureSessionAPI.capabilities();
-    const caps: CaptureCapabilities = res.data.data ?? {};
-    const platform = caps.platforms?.[0];
-    if (!platform) {
-      status.value = unknownStatus("采集服务不可用，稍后重试，不直接判为掉线", caps.message ?? "");
-      errorText.value = caps.message ?? "";
-      return;
-    }
-    const remembered = localStorage.getItem(SESSION_NAME_KEY) ?? "";
-    // 旧的 default 名不再作为候选，也不自动沿用
-    const preferred =
-      remembered && remembered !== "default" && SESSION_NAME_RE.test(remembered)
-        ? remembered
-        : caps.session_name || FALLBACK_SESSION_NAME;
-    sessionNameOptions.value = Array.from(
-      new Set([caps.session_name || FALLBACK_SESSION_NAME, preferred].filter(Boolean))
-    );
-    sessionName.value = preferred;
-    scope.value = { platform, session_name: preferred };
-    job.value = null;
-    jobResult.value = null;
-    jobError.value = "";
     await loadStatus();
-    // 打开弹框就自动检查：缓存新鲜时毫秒级返回，过期时静静跑一次实际检查（约 20 秒）。
-    void handleCheck(false, true);
   } catch {
     status.value = unknownStatus("采集服务连接异常，稍后重试，不直接判为掉线");
   } finally {
     loading.value = false;
+  }
+  void refreshCapabilities(preferred);
+  // 打开弹框就自动检查：缓存新鲜时毫秒级返回，过期时静静跑一次实际检查（约 20 秒）。
+  void handleCheck(false, true);
+}
+
+/** capabilities 只用来补平台与默认会话名，失败不影响已经显示出来的状态。 */
+async function refreshCapabilities(current: string) {
+  try {
+    const res = await CaptureSessionAPI.capabilities();
+    const caps: CaptureCapabilities = res.data.data ?? {};
+    const name = caps.session_name || FALLBACK_SESSION_NAME;
+    sessionNameOptions.value = Array.from(new Set([name, current].filter(Boolean)));
+    if (caps.degraded) errorText.value = caps.message || "采集服务不可用，稍后重试，不直接判为掉线";
+  } catch {
+    errorText.value = "采集能力读取失败，会话状态仍可单独查询";
   }
 }
 

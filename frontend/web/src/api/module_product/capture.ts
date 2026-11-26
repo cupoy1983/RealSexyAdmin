@@ -88,6 +88,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CaptureCapabilities>>({
       url: `${SESSION_API_PATH}/capabilities`,
       method: "get",
+      timeout: 8000,
     });
   },
 
@@ -95,6 +96,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CaptureSessionStatus>>({
       url: SESSION_API_PATH,
       method: "get",
+      timeout: 8000,
       params: scope,
     });
   },
@@ -103,6 +105,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CheckResult>>({
       url: `${SESSION_API_PATH}/check`,
       method: "post",
+      timeout: 8000,
       data: { ...scope, force },
     });
   },
@@ -111,6 +114,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<{ operation_id: string; cached?: boolean }>>({
       url: `${SESSION_API_PATH}/access`,
       method: "post",
+      timeout: 8000,
       data: scope,
     });
   },
@@ -119,6 +123,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CaptureSessionOperation>>({
       url: `${SESSION_API_PATH}/operation/${encodeURIComponent(id)}`,
       method: "get",
+      timeout: 8000,
     });
   },
 
@@ -126,6 +131,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CaptureEntry>>({
       url: `${SESSION_API_PATH}/operation/${encodeURIComponent(id)}/entry`,
       method: "post",
+      timeout: 8000,
     });
   },
 
@@ -133,6 +139,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CaptureJob>>({
       url: `${SESSION_API_PATH}/job`,
       method: "post",
+      timeout: 20000,
       data,
     });
   },
@@ -141,6 +148,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CaptureJob>>({
       url: `${SESSION_API_PATH}/job/${encodeURIComponent(id)}`,
       method: "get",
+      timeout: 8000,
     });
   },
 
@@ -148,6 +156,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CaptureJobResult>>({
       url: `${SESSION_API_PATH}/job/${encodeURIComponent(id)}/result`,
       method: "get",
+      timeout: 8000,
     });
   },
 };
