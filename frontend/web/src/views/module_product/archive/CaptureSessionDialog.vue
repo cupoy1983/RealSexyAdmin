@@ -56,12 +56,9 @@
         plain
         :loading="busy"
         :disabled="!scope"
-        @click="status?.action === 'retry' ? handleCheck() : handleAccess()"
+        @click="status?.action === 'retry' ? handleCheck() : handleLogin()"
       >
         {{ actionLabel }}
-      </ElButton>
-      <ElButton v-if="readyOperation" type="primary" :loading="busy" @click="handleOpenEntry">
-        打开 noVNC 登录窗口
       </ElButton>
     </template>
   </ElDialog>
@@ -86,7 +83,6 @@ const loading = ref(false);
 const busy = ref(false);
 const status = ref<CaptureSessionStatus | null>(null);
 const scope = ref<CaptureSessionScope | null>(null);
-const readyOperation = ref<string | null>(null);
 const errorText = ref("");
 let pollToken = 0;
 
@@ -117,9 +113,9 @@ const savedText = computed(() => {
 
 const actionLabel = computed(() => {
   const labels: Record<string, string> = {
-    login: "登录 1688",
-    verify: "处理验证",
-    relogin: "重新登录",
+    login: "点击登录 1688",
+    verify: "点击处理验证",
+    relogin: "点击重新登录 1688",
     retry: "重新检查",
   };
   return status.value?.action ? (labels[status.value.action] ?? "") : "";
@@ -128,7 +124,7 @@ const actionLabel = computed(() => {
 function unknownStatus(hint: string, message = ""): CaptureSessionStatus {
   return {
     platform: scope.value?.platform ?? "1688",
-    session_name: scope.value?.session_name ?? "default",
+    session_name: scope.value?.session_name ?? "default-1688",
     state: "unknown",
     display: "unknown",
     label: "暂时无法判断",
@@ -150,7 +146,6 @@ async function loadStatus() {
 async function init() {
   loading.value = true;
   errorText.value = "";
-  readyOperation.value = null;
   status.value = null;
   scope.value = null;
   try {
@@ -162,7 +157,7 @@ async function init() {
       errorText.value = caps.message ?? "";
       return;
     }
-    scope.value = { platform, session_name: caps.session_name || "default" };
+    scope.value = { platform, session_name: caps.session_name || "default-1688" };
     await loadStatus();
   } catch {
     status.value = unknownStatus("采集服务连接异常，稍后重试，不直接判为掉线");
@@ -172,10 +167,7 @@ async function init() {
 }
 
 /** 轮询操作进度；检查与登录共用，最长约 90 秒（后端检查上限 75 秒）。关闭弹框即中断。 */
-async function pollOperation(
-  id: string,
-  kind: "check" | "access"
-): Promise<CaptureSessionOperation | null> {
+async function pollOperation(id: string): Promise<CaptureSessionOperation | null> {
   const token = ++pollToken;
   for (let i = 0; i < 90; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -187,13 +179,10 @@ async function pollOperation(
       continue;
     }
     if (!op) continue;
-    if (op.state === "completed") {
-      if (kind === "access") readyOperation.value = id;
-      return op;
-    }
+    if (op.state === "completed") return op;
     if (op.state === "failed") {
       const reasons: Record<string, string> = {
-        timeout: "检查超时，请稍后重试",
+        timeout: "操作超时，请稍后重试",
         operation_failed: "采集服务执行失败，请稍后重试",
         process_interrupted: "采集服务中断，请稍后重试",
         window_busy: "Collector 正在处理其他会话，请稍后再试",
@@ -210,12 +199,11 @@ async function pollOperation(
 async function handleCheck() {
   if (!scope.value) return;
   busy.value = true;
-  readyOperation.value = null;
   errorText.value = "";
   try {
     const res = await CaptureSessionAPI.check(scope.value, true);
     const operationId = res.data.data?.operation_id;
-    if (operationId) await pollOperation(operationId, "check");
+    if (operationId) await pollOperation(operationId);
     await loadStatus();
   } catch {
     errorText.value = "会话检查失败，请稍后重试；网络异常不判为掉线";
@@ -224,50 +212,41 @@ async function handleCheck() {
   }
 }
 
-async function handleAccess() {
+/** 一次点击完成：先开空白页占住用户手势 → 申请 access → 轮询 → 领一次性入口 → 跳 noVNC。 */
+async function handleLogin() {
   if (!scope.value) return;
+  const win = window.open("", "_blank");
   busy.value = true;
-  readyOperation.value = null;
   errorText.value = "";
   try {
     const res = await CaptureSessionAPI.access(scope.value);
     const operationId = res.data.data?.operation_id;
     if (!operationId) {
-      ElMessage.warning("未创建接管操作：请检查 collector 是否已配置可达的 HTTPS noVNC 入口");
+      win?.close();
+      ElMessage.warning("未创建接管操作：请检查 collector 是否已配置可达的 noVNC 入口");
       return;
     }
-    await pollOperation(operationId, "access");
-    await loadStatus();
-  } catch {
-    errorText.value = "登录入口申请失败，请稍后重试";
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function handleOpenEntry() {
-  if (!readyOperation.value) return;
-  // 浏览器弹窗拦截：在用户点击手势内先开空白页，拿到一次性入口后再跳转。
-  const win = window.open("", "_blank");
-  busy.value = true;
-  try {
-    const res = await CaptureSessionAPI.claimEntry(readyOperation.value);
-    const url = res.data.data?.url;
+    const op = await pollOperation(operationId);
+    if (!op) {
+      win?.close();
+      return;
+    }
+    const entry = await CaptureSessionAPI.claimEntry(operationId);
+    const url = entry.data.data?.url;
     const localHttp = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(url ?? "");
     if (!url || (!url.startsWith("https://") && !localHttp)) {
-      throw new Error("接管入口不是 HTTPS 链接");
+      win?.close();
+      throw new Error("接管入口不是 HTTPS 或回环链接");
     }
     if (win) {
       win.location.href = url;
     } else {
       ElMessage.warning("浏览器拦截了新窗口，请允许弹窗后重试");
     }
-    readyOperation.value = null; // 一次性入口，领完即失效
     await loadStatus();
   } catch {
-    win?.close();
-    readyOperation.value = null; // 结果不确定就重新申请 access，不重复消费旧入口
-    ElMessage.error("接管入口领取失败或无有效 HTTPS 地址，请重新申请登录");
+    win?.close(); // 结果不确定就重新申请 access，不重复消费旧入口
+    ElMessage.error("登录入口打开失败，请重试");
   } finally {
     busy.value = false;
   }

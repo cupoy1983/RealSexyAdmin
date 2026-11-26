@@ -1,5 +1,6 @@
 """商品中心 · 平台采集会话 A 类测试（不连 Collector、不连库）。"""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -60,35 +61,52 @@ def test_takeover_entry_must_be_https() -> None:
             service._entry_url(bad)
 
 
-def test_client_requires_base_and_service_key(monkeypatch) -> None:
-    """缺配置只报键名、不回显密钥；CollectorClient 由 infra 提供，这里注入替身。"""
-    import sys
-    import types
-
-    module = types.ModuleType("app.plugin.infra.crawler.collector_client")
-
-    class FakeClient:
-        def __init__(self, base_url, service_key):
-            self.base_url, self.service_key = base_url, service_key
-
-    module.CollectorClient = FakeClient
-    monkeypatch.setitem(sys.modules, "app.plugin.infra.crawler.collector_client", module)
-
+@pytest.mark.asyncio
+async def test_client_reads_private_credentials_file(tmp_path) -> None:
+    """凭据从私有 JSON 读（CollectorClient.from_file），缺配置只报键名、报错不回显密钥。"""
     with patch.object(service, "capture_settings", lambda: SimpleNamespace(
-        CAPTURE_SESSION_API_BASE="", CAPTURE_SESSION_SERVICE_KEY="", CAPTURE_SESSION_NAME="default",
+        CAPTURE_SESSION_CREDENTIALS_FILE="", CAPTURE_SESSION_NAME="default-1688",
     )):
         with pytest.raises(CustomException) as exc:
             service._client()
-    assert "CAPTURE_SESSION_API_BASE" in str(exc.value)
-    assert "CAPTURE_SESSION_SERVICE_KEY" in str(exc.value)
+    assert "CAPTURE_SESSION_CREDENTIALS_FILE" in str(exc.value)
+    assert "api_key" not in str(exc.value)
 
     with patch.object(service, "capture_settings", lambda: SimpleNamespace(
-        CAPTURE_SESSION_API_BASE="https://collector.example.com/collector/v1",
-        CAPTURE_SESSION_SERVICE_KEY="svc-secret-value",
-        CAPTURE_SESSION_NAME="default",
+        CAPTURE_SESSION_CREDENTIALS_FILE=str(tmp_path / "missing.json"),
+        CAPTURE_SESSION_NAME="default-1688",
+    )):
+        with pytest.raises(CustomException) as exc:
+            service._client()
+    assert "不存在" in str(exc.value)
+
+    cred = tmp_path / "product-service-credentials.json"
+    cred.write_text(
+        json.dumps({"api_url": "http://127.0.0.1:18126/collector/v1", "api_key": "test-key-not-real"}),
+        encoding="utf-8",
+    )
+    with patch.object(service, "capture_settings", lambda: SimpleNamespace(
+        CAPTURE_SESSION_CREDENTIALS_FILE=str(cred), CAPTURE_SESSION_NAME="default-1688",
     )):
         client = service._client()
-    assert client.base_url.endswith("/collector/v1") and client.service_key == "svc-secret-value"
+    try:
+        assert str(client.client.base_url) == "http://127.0.0.1:18126/collector/v1/"
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_capabilities_falls_back_on_invalid_session_name() -> None:
+    """会话名非法字符回退默认值，不让前端拿到一个必然 422 的作用域。"""
+    async def fake_run(_action, _call):
+        return {"platforms": ["1688"]}
+
+    with patch.object(service, "_run", fake_run), patch.object(service, "capture_settings", lambda: SimpleNamespace(
+        CAPTURE_SESSION_CREDENTIALS_FILE="x.json", CAPTURE_SESSION_NAME="bad name/with space",
+    )):
+        out = await service.capabilities()
+    assert out["session_name"] == "default-1688"
+    assert out["platforms"] == ["1688"]
 
 
 @pytest.mark.asyncio
@@ -122,7 +140,10 @@ async def test_check_passes_force_to_client() -> None:
 
 
 def test_capture_session_routes_registered(test_client: TestClient, auth_headers: dict[str, str]) -> None:
-    """六个同源接口都被动态路由发现并挂载。"""
+    """六个同源接口都被动态路由发现并挂载（打桩，不连外部 Collector）。"""
+    async def unavailable(*_args, **_kwargs):
+        raise service.CaptureServiceUnavailable("not connected in unit test")
+
     cases = [
         ("get", f"{PREFIX}/capabilities"),
         ("get", PREFIX),
@@ -131,5 +152,6 @@ def test_capture_session_routes_registered(test_client: TestClient, auth_headers
         ("get", f"{PREFIX}/operation/{'a' * 32}"),
         ("post", f"{PREFIX}/operation/{'a' * 32}/entry"),
     ]
-    for method, path in cases:
-        assert_route(test_client, method, path, auth=auth_headers)
+    with patch.object(service, "_run", unavailable):
+        for method, path in cases:
+            assert_route(test_client, method, path, auth=auth_headers)

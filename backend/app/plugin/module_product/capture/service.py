@@ -5,6 +5,7 @@
 网络异常一律降级为「暂时无法判断」，绝不判成登录失效（商品A36）。
 """
 
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -16,6 +17,9 @@ from app.core.logger import logger
 from .config import capture_settings
 from .schema import SessionScopeSchema
 
+# 会话名规则与 collector 侧一致：中文、ASCII 字母数字、下划线、连字符，1–48 位。
+_SESSION_NAME_RE = re.compile(r"[a-zA-Z0-9_\u3400-\u4dbf\u4e00-\u9fff-]{1,48}")
+_DEFAULT_SESSION_NAME = "default-1688"
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _UNAVAILABLE = (
     httpx.ConnectError,
@@ -43,31 +47,26 @@ class CaptureServiceUnavailable(Exception):
 
 
 def _client() -> Any:
-    """延迟导入 infra 的共享客户端：本仓还没同步它时给出可执行的提示，而不是让插件起不来。"""
+    """按凭据文件建客户端；`CollectorClient.from_file` 读私有 JSON，密钥不进前端与日志。"""
     try:
         from app.plugin.infra.crawler.collector_client import CollectorClient
-    except ImportError as exc:
+    except ImportError as exc:  # infra 未同步时的兜底提示，不让插件起不来
         raise CustomException(
-            msg="采集客户端未同步到本仓：请让 codex 提交并推送 infra/crawler/collector_client.py 与 product_jobs/ 后再 pull"
+            msg="采集客户端未同步到本仓：请先合并 infra/crawler 的采集接口提交"
         ) from exc
 
     cfg = capture_settings()
-    base = (cfg.CAPTURE_SESSION_API_BASE or "").strip().rstrip("/")
-    key = (cfg.CAPTURE_SESSION_SERVICE_KEY or "").strip()
-    missing = [
-        name
-        for name, value in (
-            ("CAPTURE_SESSION_API_BASE", base),
-            ("CAPTURE_SESSION_SERVICE_KEY", key),
-        )
-        if not value
-    ]
-    if missing:
-        raise CustomException(msg=f"平台采集会话服务未配置，缺少：{', '.join(missing)}")
+    path = (cfg.CAPTURE_SESSION_CREDENTIALS_FILE or "").strip()
+    if not path:
+        raise CustomException(msg="平台采集会话服务未配置，缺少：CAPTURE_SESSION_CREDENTIALS_FILE")
     try:
-        return CollectorClient(base, key)
-    except ValueError as exc:
-        raise CustomException(msg=f"采集服务地址不合法：{exc}") from exc
+        return CollectorClient.from_file(path)
+    except FileNotFoundError as exc:
+        raise CustomException(msg=f"采集服务凭据文件不存在：{path}") from exc
+    except KeyError as exc:
+        raise CustomException(msg="采集服务凭据文件缺少 api_url 或 api_key") from exc
+    except ValueError as exc:  # 符号链接、地址非 HTTPS／回环、JSON 解析失败
+        raise CustomException(msg=f"采集服务凭据不可用：{exc}") from exc
 
 
 def _http_message(exc: httpx.HTTPStatusError, action: str) -> str:
@@ -152,7 +151,10 @@ def normalize_status(raw: Any, scope: SessionScopeSchema) -> dict[str, Any]:
 
 async def capabilities() -> dict[str, Any]:
     cfg = capture_settings()
-    session_name = (cfg.CAPTURE_SESSION_NAME or "default").strip() or "default"
+    session_name = (cfg.CAPTURE_SESSION_NAME or "").strip() or _DEFAULT_SESSION_NAME
+    if not _SESSION_NAME_RE.fullmatch(session_name):
+        logger.warning("CAPTURE_SESSION_NAME 含非法字符，回退默认值：{}", _DEFAULT_SESSION_NAME)
+        session_name = _DEFAULT_SESSION_NAME
     try:
         raw = await _run("读取采集能力", lambda client: client.capabilities())
     except (CaptureServiceUnavailable, CustomException) as exc:

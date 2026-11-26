@@ -133,9 +133,9 @@
 
 14. **平台采集会话接入：共享采集客户端、五态提示、实际检查、HTTPS 接管**（商品A30–A41，2026-11-25 晚间就地追加，2026-11-26 改定接入方式）：
 
-    **（a）采集会话统一走 `infra` 的 `CollectorClient`（商品A34／A40）。** 会话服务由 codex 部署在 collector 服务器，本仓不搬它的代码；`app/plugin/infra/` 提供共享的 `CollectorClient`，**各中心的 service 直接导入**它跨服务器调用：`sessions/status`／`sessions/check`／`sessions/access`／`sessions/operations/{id}`／`sessions/operations/{id}/entry`（对外路径 `/collector/v1/sessions/*`，经 nginx 转发到 `/v1/*`）。商品中心只在 `module_product/capture/` 留薄 controller 与业务翻译（六态归一、按钮分流、准入判断），**不放传输层、不存 Cookie、不启动浏览器**。鉴权用服务密钥（Bearer），只进后台配置、绝不进前端；`infra` 不注册 controller（ADR-0035 与本仓分工）。`CollectorClient` 与 `product_jobs/` 由 codex 维护，需随其提交推送后本仓 `git pull` 取得，**本仓不复制一份**。
+    **（a）采集会话统一走 `infra` 的 `CollectorClient`（商品A34／A40）。** 会话服务由 codex 部署在 collector 服务器，本仓不搬它的代码；`app/plugin/infra/` 提供共享的 `CollectorClient`，**各中心的 service 直接导入**它跨服务器调用：`sessions/status`／`sessions/check`／`sessions/access`／`sessions/operations/{id}`／`sessions/operations/{id}/entry`（对外路径 `/collector/v1/sessions/*`，经 nginx 转发到 `/v1/*`）。商品中心只在 `module_product/capture/` 留薄 controller 与业务翻译（六态归一、按钮分流、准入判断），**不放传输层、不存 Cookie、不启动浏览器**。鉴权用服务密钥（Bearer），由 `CollectorClient.from_file()` 从部署方给的私有 JSON（`{api_url, api_key}`）读取，密钥只进后台、绝不进前端／Git／日志；`infra` 不注册 controller（ADR-0035 与本仓分工）。`CollectorClient` 与 `product_jobs/` 已于 2026-11-26 随 `66c2a60d` 进库，**本仓不复制第二份**。
 
-    **（b）本期范围（商品A37／A32／A38）。** 采集弹框负责检测 1688 登录状态；**只有状态不正常时才提示用 collector 的专用 noVNC 浏览器登录**，登录态保存在 collector 本地。先做「登录按钮、状态提示、检查流程」三件事；**不建采集任务表、不做任务列表、不落草稿表、不做预览**。采集任务现场（任务自己那个浏览器的验证码接管）本期与商品中心无关，继续留 Collector 侧；采集任务下发与结果回传（设计文档 7.3 的 C1／C2）留下一轮，届时在同一弹框加「开始采集」。不单独做真实快麦新增商品来验证图片链路，等采集链路一起验。
+    **（b）本期范围（商品A37／A32／A38）。** 采集弹框负责检测 1688 登录状态；**只有状态不正常时才提示用 collector 的专用 noVNC 浏览器登录**，登录态保存在 collector 本地。**按钮一次点击完成**：用户点「点击登录 1688」时先在点击手势内开空白页 → 申请 `access` → 轮询操作 → 领一次性入口 → 跳转 noVNC，不需要点第二次。先做「登录按钮、状态提示、检查流程」三件事；**不建采集任务表、不做任务列表、不落草稿表、不做预览**。采集任务现场（任务自己那个浏览器的验证码接管）本期与商品中心无关，继续留 Collector 侧；采集任务下发与结果回传（设计文档 7.3 的 C1／C2）留下一轮，届时在同一弹框加「开始采集」。不单独做真实快麦新增商品来验证图片链路，等采集链路一起验。
 
     **（c）会话状态与采集准入（商品A35／A36）。** 部分 1688 信息必须登录后才能取得，因此**会话状态不正常就不允许采集**，需本人手工登录；只有「登录有效」才提示可以采集。UI 保持五态，代码侧六个枚举这样映射：
 
@@ -155,7 +155,7 @@
 
     **（f）权限与账号（商品A39）。** 本期不做「用户 ↔ 采集账号」映射，1688 登录账号全公司一个、用别名标识；本仓新增单一权限点 `module_product:capture:session`，走既有菜单脚本幂等同步，超管直通。不复用别域权限点。
 
-    **（g）接管入口必须是 HTTPS（商品A41）。** `CollectorClient.login_entry` 先校验浏览器 origin 必须是可信 HTTPS（开发允许回环 HTTP），再消费一次性票据，返回 `{url, expires_at}`；前端再校验一次 scheme 必须 `https`，否则不打开并报错。网关由 collector 侧配置，本仓不代配、不把地址写死在页面。为绕开浏览器弹窗拦截，用户点击时先开空白页、拿到入口后再跳转。
+    **（g）接管入口必须是 HTTPS（商品A41）。** `CollectorClient.login_entry` 先校验浏览器 origin 必须是可信 HTTPS（开发允许回环 HTTP），再消费一次性票据，返回 `{url, expires_at}`；前端再校验一次 scheme 必须 `https` 或回环 `http`，否则不打开并报错。生产网关由 collector 侧配置，本仓不代配、不把地址写死在页面。**本机联调例外**（2026-11-26）：经 SSH 本地转发，API 基址 `http://127.0.0.1:18126/collector/v1`、浏览器入口同源 `http://127.0.0.1:18126`，只适用运行转发的那台笔记本；后台在 Docker／Armbian／其他电脑时不能照抄。为绕开浏览器弹窗拦截，用户点击时先开空白页、拿到入口后再跳转。
 
     **（h）末级类目来源（商品A31）。** `seller_cat_cid` 就是快麦类目 cid，本仓 `epc_seller_cat` 已有；采集结果到达时**和新增商品一样处理**——由本仓从自己的类目表取末级 cid 并据此推断编码前缀（决策 7），collector 不传 cid、不做类目映射。设计文档 7.3 的 C5 就此收口。
 
@@ -187,8 +187,13 @@
   ② 辅图已定（商品A30）：**不要辅图**，只取主图与 SKU 图，新增不传 `extendPics`；
   ③ C1／C2 采集任务下发与结果回传的字段命名、鉴权与回调方式待下一轮，
   其余 C3–C7 已有 collector 侧接口文档可对齐；
-  ④ 上线前置：collector 的 HTTPS 服务基址与服务密钥（`CollectorClient` 的
-  `api_url`／`api_key`），以及生产 HTTPS 接管网关。这些是对接前提，不是本域自行扩展的功能。
+  ④ 上线前置：部署方提供私有凭据文件（`{api_url, api_key}`）与生产 HTTPS 接管网关；
+  本机联调用 SSH 转发加本机凭据文件，地址只适用那台笔记本。这些是对接前提，不是本域自行扩展的功能。
+- **本机联调事实（2026-11-26）**：`CollectorClient.from_file()` 读本机私有凭据，经 SSH 转发
+  打通 `capabilities`／`sessions/status`／`sessions/check`（`force` 触发真实检查）。
+  当时会话 `1688/default-1688` 为 `saved=false`、`not_logged_in/no_saved_state`，
+  检查后 `fresh=true`；`sessions/access` 与一次性入口需要真人在 noVNC 里登录，
+  未代做、也未打印任何票据。生产 HTTPS 网关尚未部署。
 - 三档价格借用 `otherPrice1~3` 是本域自定义约定（官方无阶梯价字段），
   须在设计文档与本 ADR 同时留痕，否则后人无从解释。
 - 1688 页面解析可行性已只读核实并改判（2026-11-24／11-25，见决策 13）；采集器外置
