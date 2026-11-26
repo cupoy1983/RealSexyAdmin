@@ -77,12 +77,12 @@
             </ElButton>
             <ElButton
               v-if="job?.replayed"
-              link
               type="warning"
-              :disabled="jobBusy"
-              @click="handleSubmitJob(true)"
+              plain
+              :disabled="jobBusy || refreshCountdown > 0"
+              @click="startRefreshCountdown"
             >
-              重新采集
+              {{ refreshCountdown > 0 ? `重新采集（${refreshCountdown}）` : "重新采集" }}
             </ElButton>
             <span class="hint" style="margin-left: 8px"
               >单条采集；采完在下面确认信息后发布到快麦。</span
@@ -267,6 +267,9 @@ const publishForm = reactive<{
 const publishSkus = ref<
   { keep: boolean; properties_name: string; purchase_price?: number; weight?: number }[]
 >([]);
+// 点「重新采集」先倒计时 3 秒，让旧结果留在屏幕上给人看清，再提交
+const refreshCountdown = ref(0);
+let countdownTimer: ReturnType<typeof setInterval> | null = null;
 let pollToken = 0;
 
 const alertType = computed<"success" | "warning" | "info" | "error">(() => {
@@ -413,6 +416,7 @@ async function applySessionName() {
 
 async function init() {
   loading.value = true;
+  stopRefreshCountdown();
   errorText.value = "";
   status.value = null;
   job.value = null;
@@ -598,6 +602,7 @@ async function pollJob(id: string) {
 
 async function handleSubmitJob(refresh = false) {
   if (!scope.value || !jobUrl.value.trim()) return;
+  stopRefreshCountdown();
   jobBusy.value = true;
   jobError.value = "";
   job.value = null;
@@ -616,6 +621,27 @@ async function handleSubmitJob(refresh = false) {
   } finally {
     jobBusy.value = false;
   }
+}
+
+/** 3-2-1 倒计时，给用户看清上一次结果的时间；结束后才真正发起重新采集。 */
+function stopRefreshCountdown() {
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+  refreshCountdown.value = 0;
+}
+
+function startRefreshCountdown() {
+  if (refreshCountdown.value > 0 || jobBusy.value) return;
+  refreshCountdown.value = 3;
+  countdownTimer = setInterval(() => {
+    refreshCountdown.value -= 1;
+    if (refreshCountdown.value <= 0) {
+      stopRefreshCountdown();
+      void handleSubmitJob(true);
+    }
+  }, 1000);
 }
 
 /** 采集结果人工确认后，一次调商品档案的新增接口发布到快麦（不落草稿表）。 */
@@ -663,6 +689,7 @@ async function handlePublish() {
 }
 
 function close(value: boolean) {
+  stopRefreshCountdown();
   emit("update:modelValue", value);
 }
 
@@ -676,6 +703,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  stopRefreshCountdown();
   pollToken += 1;
 });
 </script>
