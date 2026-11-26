@@ -275,6 +275,17 @@ function readLatestJobs(): Record<string, string> {
   }
 }
 
+function forgetLatestJob(url: string) {
+  latestJobByUrl.delete(url);
+  try {
+    const all = readLatestJobs();
+    delete all[url];
+    localStorage.setItem(LATEST_JOB_KEY, JSON.stringify(all));
+  } catch {
+    /* 存不进就算了，内存里已经删掉 */
+  }
+}
+
 function rememberLatestJob(url: string, jobId: string) {
   latestJobByUrl.set(url, jobId);
   try {
@@ -613,14 +624,22 @@ async function handleLogin() {
 }
 
 /** 取任务结果并填表；任务已被换掉（用户点了重新采集）就丢弃，别让旧结果盖住新任务。 */
-async function fetchJobResult(id: string) {
+/** 取结果并填表，成功返回 true。任务已被换掉（用户点了重新采集）就丢弃并返回 false。 */
+async function tryFetchJobResult(id: string): Promise<boolean> {
   try {
     const data = (await CaptureSessionAPI.jobResult(id)).data.data ?? null;
-    if (job.value?.job_id !== id) return;
+    if (job.value?.job_id !== id) return false;
     jobResult.value = data;
     if (data) fillPublish(data);
+    return Boolean(data);
   } catch {
-    if (job.value?.job_id !== id) return;
+    return false;
+  }
+}
+
+async function fetchJobResult(id: string) {
+  const ok = await tryFetchJobResult(id);
+  if (!ok && job.value?.job_id === id) {
     jobError.value = "采集已完成，但结果读取失败，请稍后重试";
   }
 }
@@ -666,24 +685,25 @@ async function handleSubmitJob(refresh = false) {
     // 会把重新采集得到的正确数据盖回旧的。这里直接复用这个链接最近一次的任务。
     const known = refresh ? undefined : latestJobByUrl.get(url);
     if (known) {
-      const st = (await CaptureSessionAPI.jobStatus(known)).data.data;
+      // 本地记住的任务必然是采成功过的：直接取结果，一次请求搞定，
+      // 不再先查任务状态（多一跳，用户感知就是「变慢了」）；也不压 3 秒宽限期。
+      job.value = {
+        job_id: known,
+        platform: scope.value.platform,
+        url,
+        session_name: scope.value.session_name,
+        state: "succeeded",
+        replayed: true,
+      };
+      const got = await tryFetchJobResult(known);
       if (seq !== submitSeq) return;
-      if (st?.state === "succeeded") {
-        job.value = { ...st, replayed: true };
-        await fetchJobResult(known);
-        if (seq === submitSeq) {
-          resultUrl.value = url;
-          jobBusy.value = false;
-          startCacheHold();
-        }
+      if (got) {
+        resultUrl.value = url;
+        jobBusy.value = false;
         return;
       }
-      if (st) {
-        job.value = { ...st, replayed: true };
-        await pollJob(known);
-        if (seq === submitSeq) resultUrl.value = url;
-        return;
-      }
+      job.value = null; // 任务已过期：清掉记录，退回正常提交
+      forgetLatestJob(url);
     }
     const res = await CaptureSessionAPI.submitJob({
       url,
@@ -692,7 +712,6 @@ async function handleSubmitJob(refresh = false) {
     });
     if (seq !== submitSeq) return;
     job.value = res.data.data ?? null;
-    if (job.value?.job_id) rememberLatestJob(url, job.value.job_id);
     // 命中幂等键＝结果已经在 collector 上：不再走 2 秒轮询，直接取结果并立刻放开按钮，
     // 否则「重新采集」在整段倒计时里都是 disabled（点了没反应）。
     if (!refresh && job.value?.replayed) {
@@ -704,13 +723,17 @@ async function handleSubmitJob(refresh = false) {
       // 结果已上屏才开始倒计时：这 3 秒是留给用户看清上次结果、决定要不要重采的
       if (seq === submitSeq && job.value?.replayed && job.value.state === "succeeded") {
         resultUrl.value = url;
+        if (id) rememberLatestJob(url, id);
         jobBusy.value = false;
         startCacheHold();
       }
       return;
     }
     if (job.value?.job_id) await pollJob(job.value.job_id);
-    if (seq === submitSeq && jobResult.value) resultUrl.value = url;
+    if (seq === submitSeq && jobResult.value) {
+      resultUrl.value = url;
+      if (job.value?.job_id) rememberLatestJob(url, job.value.job_id);
+    }
   } catch {
     if (seq !== submitSeq) return;
     jobError.value = "提交采集失败：请确认登录有效，链接是 1688 商品详情页";
