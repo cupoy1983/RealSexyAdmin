@@ -87,9 +87,6 @@
           <ElDescriptionsItem label="任务状态">{{ jobStateText }}</ElDescriptionsItem>
           <ElDescriptionsItem label="任务 ID">{{ job.job_id.slice(0, 8) }}…</ElDescriptionsItem>
           <template v-if="jobResult">
-            <ElDescriptionsItem label="标题" :span="2">{{
-              jobResult.title || "—"
-            }}</ElDescriptionsItem>
             <ElDescriptionsItem label="图片"
               >{{ jobResult.images?.length ?? 0 }} 张</ElDescriptionsItem
             >
@@ -97,13 +94,90 @@
               >{{ jobResult.price_tiers?.length ?? 0 }} 档</ElDescriptionsItem
             >
             <ElDescriptionsItem label="规格"
-              >{{ jobResult.sku?.length ?? 0 }} 条</ElDescriptionsItem
+              >{{ jobResult.sku?.variants?.length ?? 0 }} 条</ElDescriptionsItem
             >
             <ElDescriptionsItem label="缺失字段">
               {{ jobResult.missing_fields?.join("、") || "无" }}
             </ElDescriptionsItem>
           </template>
         </ElDescriptions>
+
+        <template v-if="jobResult">
+          <ElDivider content-position="left">确认后发布到快麦</ElDivider>
+          <ElForm label-width="76px" size="small">
+            <ElFormItem label="末级类目" required>
+              <ElSelect
+                v-model="publishForm.seller_cat_cid"
+                filterable
+                placeholder="请选择末级类目"
+                style="width: 100%"
+              >
+                <ElOption
+                  v-for="cat in leafCats"
+                  :key="cat.cid"
+                  :label="`${cat.path}（前缀：${cat.code_prefix || '未配置'}）`"
+                  :value="cat.cid"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem label="商品名称">
+              <ElInput v-model="publishForm.title" maxlength="128" />
+            </ElFormItem>
+            <ElFormItem label="成本价">
+              <ElInputNumber v-model="publishForm.purchase_price" :min="0" :precision="2" />
+            </ElFormItem>
+            <ElFormItem label="重量(Kg)">
+              <ElInputNumber v-model="publishForm.weight" :min="0" :precision="3" />
+            </ElFormItem>
+          </ElForm>
+
+          <ElTable :data="publishSkus" size="small" border max-height="260">
+            <ElTableColumn label="保留" width="56" align="center">
+              <template #default="{ row }">
+                <ElCheckbox v-model="row.keep" />
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="规格名" min-width="170">
+              <template #default="{ row }">
+                <ElInput v-model="row.properties_name" size="small" />
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="成本价" width="130">
+              <template #default="{ row }">
+                <ElInputNumber
+                  v-model="row.purchase_price"
+                  :min="0"
+                  :precision="2"
+                  size="small"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="重量Kg" width="120">
+              <template #default="{ row }">
+                <ElInputNumber
+                  v-model="row.weight"
+                  :min="0"
+                  :precision="3"
+                  size="small"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </template>
+            </ElTableColumn>
+          </ElTable>
+
+          <div style="margin-top: 10px; display: flex; align-items: center; gap: 8px">
+            <ElButton type="primary" :loading="publishBusy" @click="handlePublish">
+              发布到快麦
+            </ElButton>
+            <span class="hint"
+              >保留 {{ keptCount }} /
+              {{ publishSkus.length }} 个规格；编码按类目前缀自动生成。</span
+            >
+          </div>
+        </template>
       </template>
     </div>
 
@@ -127,6 +201,7 @@
 </template>
 
 <script setup lang="ts">
+import ArchiveAPI, { type ItemCreateForm } from "@/api/module_product/archive";
 import CaptureSessionAPI, {
   type CaptureCapabilities,
   type CaptureJob,
@@ -136,12 +211,21 @@ import CaptureSessionAPI, {
   type CaptureSessionStatus,
 } from "@/api/module_product/capture";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 
 defineOptions({ name: "CaptureSessionDialog" });
 
-const props = defineProps<{ modelValue: boolean }>();
-const emit = defineEmits<{ (e: "update:modelValue", value: boolean): void }>();
+interface LeafCat {
+  cid: number;
+  path: string;
+  code_prefix: string;
+}
+
+const props = defineProps<{ modelValue: boolean; leafCats?: LeafCat[] }>();
+const emit = defineEmits<{
+  (e: "update:modelValue", value: boolean): void;
+  (e: "published"): void;
+}>();
 
 const SESSION_NAME_KEY = "product_capture_session_name";
 const SESSION_NAME_RE = /^[a-zA-Z0-9_\u3400-\u4dbf\u4e00-\u9fff-]{1,48}$/;
@@ -159,6 +243,16 @@ const jobBusy = ref(false);
 const job = ref<CaptureJob | null>(null);
 const jobResult = ref<CaptureJobResult | null>(null);
 const jobError = ref("");
+const publishBusy = ref(false);
+const publishForm = reactive<{
+  seller_cat_cid?: number;
+  title: string;
+  purchase_price?: number;
+  weight?: number;
+}>({ seller_cat_cid: undefined, title: "", purchase_price: undefined, weight: undefined });
+const publishSkus = ref<
+  { keep: boolean; properties_name: string; purchase_price?: number; weight?: number }[]
+>([]);
 let pollToken = 0;
 
 const alertType = computed<"success" | "warning" | "info" | "error">(() => {
@@ -200,6 +294,44 @@ const JOB_STATE_TEXT: Record<string, string> = {
 const jobStateText = computed(
   () => JOB_STATE_TEXT[job.value?.state ?? ""] ?? (job.value?.state || "—")
 );
+const keptCount = computed(() => publishSkus.value.filter((row) => row.keep).length);
+
+/** 重量统一成 Kg：采集侧可能是 g，也可能是 kg。 */
+function toKg(value: unknown, unit: unknown): number | undefined {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  const normalized = String(unit ?? "kg").toLowerCase();
+  const kg = normalized === "g" ? num / 1000 : num;
+  return Number(kg.toFixed(3));
+}
+
+/** 把采集结果填进发布表单：有阶梯价取最高档，无阶梯价按每个 SKU 自己的价。 */
+function fillPublish(result: CaptureJobResult) {
+  const tierPrices = (result.price_tiers ?? [])
+    .map((tier) => Number(tier.price))
+    .filter((price) => Number.isFinite(price) && price > 0);
+  const maxTier = tierPrices.length ? Math.max(...tierPrices) : undefined;
+  const variants = result.sku?.variants ?? [];
+  const rows = variants.map((variant) => {
+    const price = Number(variant.price);
+    return {
+      keep: true,
+      properties_name: variant.spec_key || "默认",
+      purchase_price: maxTier ?? (Number.isFinite(price) && price > 0 ? price : undefined),
+      weight: toKg(variant.weight_raw, variant.weight_unit),
+    };
+  });
+  if (!rows.length) {
+    rows.push({ keep: true, properties_name: "默认", purchase_price: maxTier, weight: undefined });
+  }
+  const skuPrices = rows
+    .map((row) => row.purchase_price)
+    .filter((price): price is number => typeof price === "number");
+  publishForm.title = result.title ?? "";
+  publishForm.purchase_price = maxTier ?? (skuPrices.length ? Math.max(...skuPrices) : undefined);
+  publishForm.weight = toKg(result.weight_raw, result.weight_unit);
+  publishSkus.value = rows;
+}
 
 const actionLabel = computed(() => {
   const labels: Record<string, string> = {
@@ -272,6 +404,11 @@ async function init() {
   job.value = null;
   jobResult.value = null;
   jobError.value = "";
+  publishSkus.value = [];
+  publishForm.title = "";
+  publishForm.purchase_price = undefined;
+  publishForm.weight = undefined;
+  publishForm.seller_cat_cid = undefined;
   const remembered = localStorage.getItem(SESSION_NAME_KEY) ?? "";
   // 旧的 default 名不再作为候选，也不自动沿用
   const preferred =
@@ -434,6 +571,7 @@ async function pollJob(id: string) {
     if (job.value.state === "succeeded") {
       try {
         jobResult.value = (await CaptureSessionAPI.jobResult(id)).data.data ?? null;
+        if (jobResult.value) fillPublish(jobResult.value);
       } catch {
         jobError.value = "采集已完成，但结果读取失败，请稍后重试";
       }
@@ -450,6 +588,7 @@ async function handleSubmitJob() {
   jobError.value = "";
   job.value = null;
   jobResult.value = null;
+  publishSkus.value = [];
   try {
     const res = await CaptureSessionAPI.submitJob({
       url: jobUrl.value.trim(),
@@ -461,6 +600,50 @@ async function handleSubmitJob() {
     jobError.value = "提交采集失败：请确认登录有效，链接是 1688 商品详情页";
   } finally {
     jobBusy.value = false;
+  }
+}
+
+/** 采集结果人工确认后，一次调商品档案的新增接口发布到快麦（不落草稿表）。 */
+async function handlePublish() {
+  const kept = publishSkus.value.filter((row) => row.keep);
+  if (!publishForm.seller_cat_cid) {
+    ElMessage.warning("请选择末级类目");
+    return;
+  }
+  if (!publishForm.title.trim()) {
+    ElMessage.warning("请填写商品名称");
+    return;
+  }
+  if (!kept.length) {
+    ElMessage.warning("至少保留一条规格");
+    return;
+  }
+  if (kept.some((row) => !row.properties_name.trim())) {
+    ElMessage.warning("每条保留的规格都要填规格名");
+    return;
+  }
+  publishBusy.value = true;
+  try {
+    const form: ItemCreateForm = {
+      seller_cat_cid: publishForm.seller_cat_cid,
+      title: publishForm.title.trim(),
+      purchase_price: publishForm.purchase_price,
+      weight: publishForm.weight,
+      pic_path: jobResult.value?.images?.[0],
+      skus: kept.map((row) => ({
+        properties_name: row.properties_name.trim(),
+        purchase_price: row.purchase_price,
+        weight: row.weight,
+      })),
+    };
+    const res = await ArchiveAPI.createItem(form);
+    ElMessage.success(`已发布到快麦，商家编码 ${res.data.data?.outer_id ?? ""}`);
+    emit("published");
+    close(false);
+  } catch {
+    ElMessage.error("发布失败：请确认类目前缀已配置、编码未冲突");
+  } finally {
+    publishBusy.value = false;
   }
 }
 

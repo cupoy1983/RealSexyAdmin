@@ -48,7 +48,12 @@
             <span class="tree-node">
               <span>{{ data.name }}</span>
               <ElTag v-if="data.is_inferred" size="small" type="info" class="ml-1">补链</ElTag>
-              <ElTag v-if="data.is_leaf && data.code_prefix" size="small" type="success" style="margin-left: 4px">
+              <ElTag
+                v-if="data.is_leaf && data.code_prefix"
+                size="small"
+                type="success"
+                style="margin-left: 4px"
+              >
                 {{ data.code_prefix }}
               </ElTag>
               <ElButton
@@ -119,7 +124,9 @@
           <ElTableColumn type="expand">
             <template #default="{ row }">
               <div style="padding: 4px 24px; background: var(--el-fill-color-lighter)">
-                <div style="font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-secondary)">
+                <div
+                  style="font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-secondary)"
+                >
                   规格明细（共 {{ row.skus?.length ?? 0 }} 项）
                 </div>
                 <ElTable :data="row.skus ?? []" size="small" border>
@@ -139,7 +146,9 @@
                   <ElTableColumn prop="properties_name" label="规格名" min-width="120" />
                   <ElTableColumn prop="purchase_price" label="成本价" width="100" />
                   <ElTableColumn prop="active_status" label="状态" width="80">
-                    <template #default="{ row: sku }">{{ sku.active_status ? '启用' : '停用' }}</template>
+                    <template #default="{ row: sku }">{{
+                      sku.active_status ? "启用" : "停用"
+                    }}</template>
                   </ElTableColumn>
                 </ElTable>
               </div>
@@ -200,26 +209,55 @@
           <ElInputNumber v-model="editForm.purchase_price" :min="0" :precision="2" />
         </ElFormItem>
         <ElFormItem label="重量(Kg)">
-          <ElInputNumber v-model="editForm.weight" :min="0" :precision="3" placeholder="可留空，如 0.05" />
+          <ElInputNumber
+            v-model="editForm.weight"
+            :min="0"
+            :precision="3"
+            placeholder="可留空，如 0.05"
+          />
         </ElFormItem>
         <ElFormItem label="保质期(天)">
-          <ElInputNumber v-model="editForm.period_cast" :min="0" :precision="0" placeholder="可留空" />
+          <ElInputNumber
+            v-model="editForm.period_cast"
+            :min="0"
+            :precision="0"
+            placeholder="可留空"
+          />
         </ElFormItem>
         <ElDivider content-position="left">规格（写回时必须整体提交）</ElDivider>
         <div v-for="sku in editForm.skus" :key="sku.id" class="sku-row">
           <span class="sku-code">{{ skuCode(sku.id) }}</span>
           <ElInput v-model="sku.properties_name" placeholder="规格名" />
-          <ElInputNumber v-model="sku.purchase_price" :min="0" :precision="2" controls-position="right" placeholder="成本价" />
-          <ElInputNumber v-model="sku.weight" :min="0" :precision="3" controls-position="right" placeholder="重量Kg" />
+          <ElInputNumber
+            v-model="sku.purchase_price"
+            :min="0"
+            :precision="2"
+            controls-position="right"
+            placeholder="成本价"
+          />
+          <ElInputNumber
+            v-model="sku.weight"
+            :min="0"
+            :precision="3"
+            controls-position="right"
+            placeholder="重量Kg"
+          />
         </div>
       </ElForm>
       <template #footer>
         <ElButton @click="editVisible = false">取消</ElButton>
-        <ElButton type="primary" :loading="submitLoading" @click="submitEdit">保存并写回快麦</ElButton>
+        <ElButton type="primary" :loading="submitLoading" @click="submitEdit"
+          >保存并写回快麦</ElButton
+        >
       </template>
     </ElDialog>
 
-    <ElDialog v-model="prefixVisible" title="设置商家编码前缀" width="440px" :close-on-click-modal="false">
+    <ElDialog
+      v-model="prefixVisible"
+      title="设置商家编码前缀"
+      width="440px"
+      :close-on-click-modal="false"
+    >
       <ElForm label-width="100px">
         <ElFormItem label="末级类目">
           <span>{{ prefixCatName }}</span>
@@ -229,8 +267,8 @@
         </ElFormItem>
       </ElForm>
       <div class="hint">
-        新建商品时主商家编码 = 前缀 + 3 位序号（001 起，取库里该前缀已用最大 +1），
-        规格编码 = 主编码 + 两位序号（如 SM-ZCS001-01）。前缀默认由系统按该末级类目下存量商品编码自动推断，
+        新建商品时主商家编码 = 前缀 + 3 位序号（001 起，取库里该前缀已用最大 +1）， 规格编码 =
+        主编码 + 两位序号（如 SM-ZCS001-01）。前缀默认由系统按该末级类目下存量商品编码自动推断，
         留空可清空（同步后会自动补回）；无存量商品或多前缀冲突的类目需手工设置。
       </div>
       <template #footer>
@@ -247,7 +285,12 @@
     >
       <ElForm :model="createForm" label-width="110px">
         <ElFormItem label="末级类目" required>
-          <ElSelect v-model="createForm.seller_cat_cid" filterable placeholder="请选择末级类目" style="width: 100%">
+          <ElSelect
+            v-model="createForm.seller_cat_cid"
+            filterable
+            placeholder="请选择末级类目"
+            style="width: 100%"
+          >
             <ElOption
               v-for="cat in leafCats"
               :key="cat.cid"
@@ -257,16 +300,35 @@
           </ElSelect>
         </ElFormItem>
         <ElFormItem label="商品名称" required>
-          <ElInput v-model="createForm.title" maxlength="128" placeholder="手工填写，将作为快麦商品名称" />
+          <ElInput
+            v-model="createForm.title"
+            maxlength="128"
+            placeholder="手工填写，将作为快麦商品名称"
+          />
         </ElFormItem>
         <ElFormItem label="成本价">
-          <ElInputNumber v-model="createForm.purchase_price" :min="0" :precision="2" placeholder="可留空" />
+          <ElInputNumber
+            v-model="createForm.purchase_price"
+            :min="0"
+            :precision="2"
+            placeholder="可留空"
+          />
         </ElFormItem>
         <ElFormItem label="重量(Kg)">
-          <ElInputNumber v-model="createForm.weight" :min="0" :precision="3" placeholder="可留空，如 0.05" />
+          <ElInputNumber
+            v-model="createForm.weight"
+            :min="0"
+            :precision="3"
+            placeholder="可留空，如 0.05"
+          />
         </ElFormItem>
         <ElFormItem label="保质期(天)">
-          <ElInputNumber v-model="createForm.period_cast" :min="0" :precision="0" placeholder="可留空" />
+          <ElInputNumber
+            v-model="createForm.period_cast"
+            :min="0"
+            :precision="0"
+            placeholder="可留空"
+          />
         </ElFormItem>
         <ElDivider content-position="left">规格（至少一条）</ElDivider>
         <div class="hint" style="margin-bottom: 10px">
@@ -276,8 +338,20 @@
         <div v-for="(sku, index) in createForm.skus" :key="index" class="create-sku-row">
           <ElTag size="small" type="info">-{{ skuSuffix(index) }}</ElTag>
           <ElInput v-model="sku.properties_name" maxlength="256" placeholder="规格名（必填）" />
-          <ElInputNumber v-model="sku.purchase_price" :min="0" :precision="2" controls-position="right" placeholder="成本价" />
-          <ElInputNumber v-model="sku.weight" :min="0" :precision="3" controls-position="right" placeholder="重量Kg" />
+          <ElInputNumber
+            v-model="sku.purchase_price"
+            :min="0"
+            :precision="2"
+            controls-position="right"
+            placeholder="成本价"
+          />
+          <ElInputNumber
+            v-model="sku.weight"
+            :min="0"
+            :precision="3"
+            controls-position="right"
+            placeholder="重量Kg"
+          />
           <ElButton
             link
             type="danger"
@@ -291,12 +365,14 @@
       </ElForm>
       <template #footer>
         <ElButton @click="createVisible = false">取消</ElButton>
-        <ElButton type="primary" :loading="createLoading" @click="submitCreate">确定并发布到快麦</ElButton>
+        <ElButton type="primary" :loading="createLoading" @click="submitCreate"
+          >确定并发布到快麦</ElButton
+        >
       </template>
     </ElDialog>
 
     <!-- 平台采集会话：登录按钮 / 状态提示 / 检查流程（ADR-0046 决策 14） -->
-    <CaptureSessionDialog v-model="captureVisible" />
+    <CaptureSessionDialog v-model="captureVisible" :leaf-cats="leafCats" @published="loadData" />
 
     <!-- 规格图预览：ElDialog 默认 teleport 到 body，带关闭按钮、点遮罩可关，不受表格层叠影响 -->
     <ElDialog
@@ -353,7 +429,10 @@ const data = ref<ArchiveItem[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const query = reactive<ArchiveQuery>({ page_no: 1, page_size: 10 });
-const searchForm = reactive({ title: "" as string | undefined, outer_id: "" as string | undefined });
+const searchForm = reactive({
+  title: "" as string | undefined,
+  outer_id: "" as string | undefined,
+});
 
 const editVisible = ref(false);
 const submitLoading = ref(false);
@@ -391,7 +470,11 @@ const leafCats = computed<LeafCat[]>(() => {
     for (const node of nodes ?? []) {
       const parts = [...parents, node.name ?? ""];
       if (node.is_leaf && !node.is_inferred && node.cid != null) {
-        out.push({ cid: node.cid, path: parts.filter(Boolean).join(" / "), code_prefix: node.code_prefix ?? "" });
+        out.push({
+          cid: node.cid,
+          path: parts.filter(Boolean).join(" / "),
+          code_prefix: node.code_prefix ?? "",
+        });
       }
       walk(node.children ?? [], parts);
     }
@@ -501,7 +584,8 @@ async function submitPrefix() {
 }
 
 function openCreateDialog() {
-  createForm.seller_cat_cid = leafCats.value.find((c) => c.cid === selectedCatCid.value)?.cid ?? undefined;
+  createForm.seller_cat_cid =
+    leafCats.value.find((c) => c.cid === selectedCatCid.value)?.cid ?? undefined;
   createForm.title = "";
   createForm.purchase_price = undefined;
   createForm.weight = undefined;
@@ -576,16 +660,19 @@ function openSkuPic(url?: string) {
  * 「被其他路径以它开头且更长」的是祖先，不算末级；剩下的去重即真末级数。
  */
 function countRealLeafCats(paths: string[]): number {
-  const chains = (paths ?? []).map((raw) => {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.map(String) : [String(parsed)];
-    } catch {
-      return [raw];
-    }
-  }).filter((c) => c.length > 0);
+  const chains = (paths ?? [])
+    .map((raw) => {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.map(String) : [String(parsed)];
+      } catch {
+        return [raw];
+      }
+    })
+    .filter((c) => c.length > 0);
   const leaves = chains.filter(
-    (chain) => !chains.some((other) => other.length > chain.length && chain.every((n, i) => n === other[i]))
+    (chain) =>
+      !chains.some((other) => other.length > chain.length && chain.every((n, i) => n === other[i]))
   );
   return new Set(leaves.map((c) => c.join("/"))).size;
 }
@@ -596,15 +683,17 @@ function handleEdit(row: ArchiveItem) {
   editingCatPaths.value = row.cat_paths ?? [];
   realLeafCount.value = countRealLeafCats(row.cat_paths ?? []);
   skuCodeMap.value = {};
-  const skus = (row.skus ?? []).filter((s) => s.id != null).map((s) => {
-    skuCodeMap.value[s.id!] = s.sku_outer_id ?? "";
-    return {
-      id: s.id!,
-      properties_name: s.properties_name,
-      purchase_price: s.purchase_price,
-      weight: s.weight,
-    };
-  });
+  const skus = (row.skus ?? [])
+    .filter((s) => s.id != null)
+    .map((s) => {
+      skuCodeMap.value[s.id!] = s.sku_outer_id ?? "";
+      return {
+        id: s.id!,
+        properties_name: s.properties_name,
+        purchase_price: s.purchase_price,
+        weight: s.weight,
+      };
+    });
   editForm.value = {
     title: row.title,
     purchase_price: row.purchase_price,
@@ -639,7 +728,7 @@ async function handleDelete(row: ArchiveItem) {
   await ElMessageBox.confirm(
     "快麦无删除接口，本操作将停用该商品，且会影响下面所有规格的状态。确认继续？",
     "停用确认",
-    { type: "warning", confirmButtonText: "确认停用", cancelButtonText: "取消" },
+    { type: "warning", confirmButtonText: "确认停用", cancelButtonText: "取消" }
   );
   await ArchiveAPI.deactivateItem(row.id);
   await loadData();

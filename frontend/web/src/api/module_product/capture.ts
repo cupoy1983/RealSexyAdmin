@@ -66,6 +66,36 @@ export interface CaptureJob {
   replayed?: boolean;
 }
 
+export interface CapturePriceTier {
+  min_quantity?: number;
+  price?: string | number;
+  source?: string;
+}
+
+export interface CaptureSkuPropertyValue {
+  name?: string;
+  imageUrl?: string;
+}
+
+export interface CaptureSkuProperty {
+  name?: string;
+  values?: CaptureSkuPropertyValue[];
+}
+
+export interface CaptureSkuVariant {
+  source_sku_id?: string;
+  spec_key?: string;
+  price?: string | number | null;
+  weight_raw?: string | number | null;
+  weight_unit?: string | null;
+  available_quantity_raw?: string;
+}
+
+export interface CaptureSku {
+  properties?: CaptureSkuProperty[];
+  variants?: CaptureSkuVariant[];
+}
+
 export interface CaptureJobResult {
   result_version?: number;
   platform?: string;
@@ -75,9 +105,12 @@ export interface CaptureJobResult {
   title?: string;
   images?: string[];
   currency?: string;
-  price_tiers?: unknown[];
-  sku?: unknown[];
-  weight_raw?: string;
+  price_type?: string;
+  price_range?: { min?: string | number; max?: string | number } | null;
+  price_tiers?: CapturePriceTier[];
+  sku?: CaptureSku;
+  weight_raw?: string | number | null;
+  weight_unit?: string | null;
   missing_fields?: string[];
   warnings?: string[];
   field_sources?: Record<string, unknown>;
