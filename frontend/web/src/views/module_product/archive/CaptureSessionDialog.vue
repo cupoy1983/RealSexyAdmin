@@ -713,8 +713,15 @@ async function handleSubmitJob(refresh = false) {
       const id = job.value.job_id;
       const done = job.value.state === "succeeded";
       if (done) jobBusy.value = false;
-      if (done) await fetchJobResult(id);
-      else if (id) await pollJob(id);
+      if (done) {
+        await fetchJobResult(id);
+        if (!jobResult.value) {
+          // Collector 覆盖模式（save_mode 默认 overwrite）：这条旧任务的结果已被后面的采集替换掉，
+          // 再点「开始采集」也拿不回来，只能重新采一次。
+          jobError.value = "这条链接的旧结果已被后面的采集替换掉了，点「重新采集」重新抓一次。";
+          forgetLatestJob(url);
+        }
+      } else if (id) await pollJob(id);
       // 结果已上屏才开始倒计时：这 3 秒是留给用户看清上次结果、决定要不要重采的
       if (seq === submitSeq && job.value?.replayed && job.value.state === "succeeded") {
         resultUrl.value = url;
