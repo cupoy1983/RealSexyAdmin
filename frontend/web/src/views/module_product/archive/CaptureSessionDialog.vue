@@ -121,7 +121,11 @@
           </template>
         </ElDescriptions>
 
-        <template v-if="jobResult">
+        <div v-if="jobResult && cacheHold > 0" class="hint" style="margin-top: 8px">
+          倒计时结束就显示可编辑表单（末级类目／商品名称／规格）；期间点「重新采集」换成最新数据。
+        </div>
+
+        <template v-if="jobResult && cacheHold === 0">
           <ElDivider content-position="left">确认后发布到快麦</ElDivider>
           <ElForm label-width="76px" size="small">
             <ElFormItem label="末级类目" required>
@@ -261,6 +265,8 @@ const jobUrl = ref("");
 const jobBusy = ref(false);
 const job = ref<CaptureJob | null>(null);
 const jobResult = ref<CaptureJobResult | null>(null);
+// 当前屏幕上这份结果对应的链接：只有换了链接才清空结果，同链接（含重新采集）一律保留旧结果到新结果回来
+const resultUrl = ref("");
 const jobError = ref("");
 const publishBusy = ref(false);
 const publishForm = reactive<{
@@ -433,6 +439,7 @@ async function init() {
   status.value = null;
   job.value = null;
   jobResult.value = null;
+  resultUrl.value = "";
   jobError.value = "";
   publishSkus.value = [];
   publishForm.title = "";
@@ -622,19 +629,22 @@ async function pollJob(id: string) {
 
 async function handleSubmitJob(refresh = false) {
   if (!scope.value || !jobUrl.value.trim()) return;
+  const url = jobUrl.value.trim();
   const seq = ++submitSeq;
   stopCacheHold();
   jobBusy.value = true;
   jobError.value = "";
-  // 重新采集时旧结果留在屏幕上，直到新结果回来才替换——不能一点就把人正在看的东西清空
-  if (!refresh) {
+  // 只有换了链接才清空；同链接（含重新采集）旧结果一律留在屏幕上，等新结果回来替换，
+  // 否则一点按钮上一次的内容就「一瞬间就没了」。
+  if (url !== resultUrl.value) {
     job.value = null;
     jobResult.value = null;
     publishSkus.value = [];
+    resultUrl.value = "";
   }
   try {
     const res = await CaptureSessionAPI.submitJob({
-      url: jobUrl.value.trim(),
+      url,
       session_name: scope.value.session_name,
       refresh,
     });
@@ -650,12 +660,14 @@ async function handleSubmitJob(refresh = false) {
       else if (id) await pollJob(id);
       // 结果已上屏才开始倒计时：这 3 秒是留给用户看清上次结果、决定要不要重采的
       if (seq === submitSeq && job.value?.replayed && job.value.state === "succeeded") {
+        resultUrl.value = url;
         jobBusy.value = false;
         startCacheHold();
       }
       return;
     }
     if (job.value?.job_id) await pollJob(job.value.job_id);
+    if (seq === submitSeq && jobResult.value) resultUrl.value = url;
   } catch {
     if (seq !== submitSeq) return;
     jobError.value = "提交采集失败：请确认登录有效，链接是 1688 商品详情页";
