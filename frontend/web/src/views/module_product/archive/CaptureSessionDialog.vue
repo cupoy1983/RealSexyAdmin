@@ -96,6 +96,9 @@
               : "这是上次的采集结果（相同链接复用了幂等键，没有重新访问 1688）；要最新数据请点「重新采集」。"
           }}
         </div>
+        <div v-else-if="jobBusy && jobResult" class="hint" style="color: var(--el-color-warning)">
+          正在重新采集，下面先保留上次结果，新结果回来后会替换。
+        </div>
 
         <div v-if="jobError" class="hint" style="color: var(--el-color-danger)">{{ jobError }}</div>
 
@@ -623,9 +626,12 @@ async function handleSubmitJob(refresh = false) {
   stopCacheHold();
   jobBusy.value = true;
   jobError.value = "";
-  job.value = null;
-  jobResult.value = null;
-  publishSkus.value = [];
+  // 重新采集时旧结果留在屏幕上，直到新结果回来才替换——不能一点就把人正在看的东西清空
+  if (!refresh) {
+    job.value = null;
+    jobResult.value = null;
+    publishSkus.value = [];
+  }
   try {
     const res = await CaptureSessionAPI.submitJob({
       url: jobUrl.value.trim(),
@@ -636,12 +642,17 @@ async function handleSubmitJob(refresh = false) {
     job.value = res.data.data ?? null;
     // 命中幂等键＝结果已经在 collector 上：不再走 2 秒轮询，直接取结果并立刻放开按钮，
     // 否则「重新采集」在整段倒计时里都是 disabled（点了没反应）。
-    if (!refresh && job.value?.replayed && job.value.state === "succeeded") {
+    if (!refresh && job.value?.replayed) {
       const id = job.value.job_id;
-      jobBusy.value = false;
-      await fetchJobResult(id);
+      const done = job.value.state === "succeeded";
+      if (done) jobBusy.value = false;
+      if (done) await fetchJobResult(id);
+      else if (id) await pollJob(id);
       // 结果已上屏才开始倒计时：这 3 秒是留给用户看清上次结果、决定要不要重采的
-      if (seq === submitSeq && job.value?.replayed) startCacheHold();
+      if (seq === submitSeq && job.value?.replayed && job.value.state === "succeeded") {
+        jobBusy.value = false;
+        startCacheHold();
+      }
       return;
     }
     if (job.value?.job_id) await pollJob(job.value.job_id);
