@@ -41,6 +41,14 @@ _STATE_UI: dict[str, tuple[str, str, str | None, str]] = {
 }
 _UNKNOWN_REASON = "network_failed"
 
+# 诊断类原因码给具体提示，别一律说成「网络或平台异常」（2026-11-26 实测 browser_start_failed）。
+_REASON_HINT: dict[str, str] = {
+    "browser_start_failed": "collector 上的浏览器启动失败（登录态已保存），请让运维检查登录窗口或显示服务后重试",
+    "unrecognized_page": "页面识别不出登录标志，请在 noVNC 里展开账号菜单让「退出登录」可见后再点「校验并保存」",
+    "check_failed": "检查过程失败，请稍后重试",
+    "window_busy": "collector 正在处理其他会话，请稍后再试",
+}
+
 
 class CaptureServiceUnavailable(Exception):
     """Collector 连不上：状态查询降级用，动作接口转成明确报错。"""
@@ -131,6 +139,9 @@ def normalize_status(raw: Any, scope: SessionScopeSchema) -> dict[str, Any]:
     data = raw if isinstance(raw, dict) else {}
     state = str(data.get("state") or "unknown")
     display, label, action, hint = _STATE_UI.get(state, _STATE_UI["unknown"])
+    reason = str(data.get("reason") or "")
+    if reason in _REASON_HINT and display == "unknown":
+        hint = _REASON_HINT[reason]
     return {
         **scope.model_dump(),
         "state": state,

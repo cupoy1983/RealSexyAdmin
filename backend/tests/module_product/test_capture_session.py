@@ -37,6 +37,13 @@ def test_six_states_map_to_five_ui_states() -> None:
     assert service.normalize_status(None, SCOPE)["display"] == "unknown"
     # 只有 valid 放行采集，且不依赖已保存文件是否存在
     assert service.normalize_status({"state": "valid", "saved": False}, SCOPE)["can_capture"] is True
+    # 诊断类原因码给具体提示，别一律说成「网络或平台异常」（2026-11-26 实测 browser_start_failed）
+    started = service.normalize_status({"state": "unknown", "reason": "browser_start_failed"}, SCOPE)
+    assert "浏览器启动失败" in started["hint"]
+    assert started["reason"] == "browser_start_failed"
+    assert "其他会话" in service.normalize_status({"state": "unknown", "reason": "window_busy"}, SCOPE)["hint"]
+    # 没配过的原因码仍走默认提示
+    assert "网络或平台异常" in service.normalize_status({"state": "unknown", "reason": "???"}, SCOPE)["hint"]
 
 
 @pytest.mark.asyncio
