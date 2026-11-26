@@ -196,7 +196,6 @@
 
     <template #footer>
       <div style="display: flex; align-items: center; gap: 8px">
-        <ElButton :disabled="!scope || busy" @click="handleCheck(true)">强制实际检查</ElButton>
         <ElButton
           v-if="actionLabel"
           type="warning"
@@ -490,7 +489,7 @@ async function init() {
     loading.value = false;
   }
   void refreshCapabilities(preferred);
-  // 打开弹框只读状态、不触发检查；要实际访问 1688 由用户点「强制实际检查」。
+  // 打开弹框只读状态、不触发检查；实际访问 1688 只在两处发生：采集回报需要登录/验证、或点动作按钮重试。
 }
 
 /** capabilities 只用来补平台与默认会话名，失败不影响已经显示出来的状态。 */
@@ -538,7 +537,8 @@ async function pollOperation(id: string): Promise<CaptureSessionOperation | null
 
 /**
  * 检查会话：默认先走 60 秒缓存（fresh 时毫秒级返回）；
- * 缓存过期或用户点「强制实际检查」时，collector 才真的启动浏览器访问 1688（约 20 秒）。
+ * 缓存过期、或采集回报需要登录/验证时，collector 才真的启动浏览器访问 1688（约 20 秒）。
+ * 日常界面不再提供「强制实际检查」按钮，sessions/check 接口保留给运维排查直接调用。
  * silent=true 用于打开弹框时的自动检查，不弹提示。
  */
 async function handleCheck(force: boolean, silent = false) {
@@ -727,6 +727,18 @@ async function handleSubmitJob(refresh = false) {
       return;
     }
     if (job.value?.job_id) await pollJob(job.value.job_id);
+    // 采集回报需要登录／验证：自动复查一次会话状态，让界面自己切到「去登录／去处理验证」，
+    // 不需要用户先想到去点检查（日常界面已不提供「强制实际检查」）。
+    if (
+      seq === submitSeq &&
+      ["needs_login", "needs_verification"].includes(job.value?.state ?? "")
+    ) {
+      // 要 force 真查：valid 态缓存 12 小时，只读缓存会继续返回「登录有效」
+      errorText.value = "采集提示需要登录或验证，正在复查会话状态（约 20 秒）…";
+      await handleCheck(true, true);
+      errorText.value = "";
+      return;
+    }
     if (seq === submitSeq && jobResult.value) {
       resultUrl.value = url;
       if (job.value?.job_id) rememberLatestJob(url, job.value.job_id);
