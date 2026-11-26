@@ -41,9 +41,7 @@
         </ElDescriptionsItem>
         <ElDescriptionsItem label="最近检查">{{ checkedAtText }}</ElDescriptionsItem>
         <ElDescriptionsItem label="已保存登录态">{{ savedText }}</ElDescriptionsItem>
-        <ElDescriptionsItem label="检查结果">
-          {{ status?.fresh ? "缓存新鲜（60 秒内可复用）" : "需重新检查" }}
-        </ElDescriptionsItem>
+        <ElDescriptionsItem label="检查结果">{{ freshText }}</ElDescriptionsItem>
         <ElDescriptionsItem label="原因码" :span="2">{{
           status?.reason ?? "—"
         }}</ElDescriptionsItem>
@@ -137,6 +135,11 @@ const savedText = computed(() => {
   if (status.value?.saved === true) return "是";
   if (status.value?.saved === false) return "否";
   return "未知";
+});
+
+const freshText = computed(() => {
+  if (status.value?.fresh) return "缓存新鲜（60 秒内复用，点检查秒回）";
+  return status.value?.checked_at ? "缓存已过期（再检查会实际访问 1688，约 20 秒）" : "尚未检查";
 });
 
 const actionLabel = computed(() => {
@@ -268,6 +271,10 @@ async function handleCheck(force: boolean) {
   busy.value = true;
   errorText.value = "";
   if (force) ElMessage.info("正在实际访问 1688 检查登录态，约 20 秒…");
+  else if (status.value?.fresh === false && status.value?.checked_at) {
+    // 缓存超过 60 秒，collector 会重新实际访问；先说清楚要等多久，别让人以为卡住
+    ElMessage.info("缓存已过期，正在实际检查 1688，约 20 秒…");
+  }
   try {
     const res = await CaptureSessionAPI.check(scope.value, force);
     const data = res.data.data;
