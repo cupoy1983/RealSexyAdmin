@@ -74,7 +74,7 @@ async def entry_controller(
 
 @SessionRouter.post("/job", summary="提交 1688 采集任务（单条）", response_model=ResponseSchema[dict])
 async def submit_job_controller(auth: Auth, data: Annotated[JobSubmitSchema, Body()]) -> JSONResponse:
-    result = await service.submit_job(url=data.url, session_name=data.session_name)
+    result = await service.submit_job(url=data.url, session_name=data.session_name, refresh=data.refresh)
     return SuccessResponse(data=result, msg="采集任务已提交")
 
 

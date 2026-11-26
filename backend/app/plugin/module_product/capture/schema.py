@@ -17,7 +17,11 @@ class SessionCheckSchema(SessionScopeSchema):
 
 
 class JobSubmitSchema(BaseModel):
-    """提交一条 1688 采集任务：只收链接与会话名，平台固定 1688、单条、不批量。"""
+    """提交一条 1688 采集任务：只收链接与账号别名，平台固定 1688、单条、不批量。"""
 
     url: str = Field(min_length=10, max_length=2048, description="1688 商品详情链接")
     session_name: str = Field(min_length=1, max_length=48, description="账号别名，须先登录有效")
+    refresh: bool = Field(
+        default=False,
+        description="重新采集：不复用上次结果（换一个幂等键，让 collector 重新访问 1688）",
+    )

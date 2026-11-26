@@ -168,7 +168,7 @@ const CaptureSessionAPI = {
     });
   },
 
-  submitJob(data: { url: string; session_name: string }) {
+  submitJob(data: { url: string; session_name: string; refresh?: boolean }) {
     return request<ApiResponse<CaptureJob>>({
       url: `${SESSION_API_PATH}/job`,
       method: "post",

@@ -7,6 +7,7 @@
 
 import hashlib
 import re
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -229,10 +230,17 @@ async def entry(operation_id: str) -> Any:
 # ---------------------------------------------------------------------------
 
 
-async def submit_job(url: str, session_name: str) -> Any:
-    """提交一条 1688 采集任务；同一会话名 + 同一链接复用同一个幂等键，重复提交不重复采集。"""
+async def submit_job(url: str, session_name: str, *, refresh: bool = False) -> Any:
+    """提交一条 1688 采集任务。
+
+    同一会话名 + 同一链接默认复用同一个幂等键，重复点不会重复采集（返回上次结果）；
+    `refresh=True` 时换上带时间戳的幂等键，让 collector 重新访问 1688。
+    """
     canonical = canonical_offer_url(url)
-    key = hashlib.sha256(f"{session_name}:{canonical}".encode()).hexdigest()[:32]
+    seed = f"{session_name}:{canonical}"
+    if refresh:
+        seed = f"{seed}:{time.time_ns()}"
+    key = hashlib.sha256(seed.encode()).hexdigest()[:32]
     return await _run(
         "提交采集任务",
         lambda client: client.submit(

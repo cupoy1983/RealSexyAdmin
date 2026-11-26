@@ -188,6 +188,11 @@ async def test_submit_job_uses_stable_idempotency_key() -> None:
     expected = hashlib.sha256(b"default-1688:https://detail.1688.com/offer/1089109644235.html").hexdigest()[:32]
     assert captured["key"] == expected
 
+    # refresh=True 换成新幂等键，让 collector 重新访问 1688
+    with patch.object(service, "_run", fake_run):
+        await service.submit_job("https://detail.1688.com/offer/1089109644235.html", "default-1688", refresh=True)
+    assert captured["key"] != expected
+
 
 def test_capture_session_routes_registered(test_client: TestClient, auth_headers: dict[str, str]) -> None:
     """六个同源接口都被动态路由发现并挂载（打桩，不连外部 Collector）。"""

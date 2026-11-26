@@ -71,15 +71,29 @@
               type="primary"
               :loading="jobBusy"
               :disabled="!jobUrl.trim()"
-              @click="handleSubmitJob"
+              @click="handleSubmitJob(false)"
             >
               开始采集
             </ElButton>
+            <ElButton
+              v-if="job?.replayed"
+              link
+              type="warning"
+              :disabled="jobBusy"
+              @click="handleSubmitJob(true)"
+            >
+              重新采集
+            </ElButton>
             <span class="hint" style="margin-left: 8px"
-              >单条采集；结果先展示在这里，发布到快麦下一步接入。</span
+              >单条采集；采完在下面确认信息后发布到快麦。</span
             >
           </ElFormItem>
         </ElForm>
+
+        <div v-if="job?.replayed" class="hint" style="color: var(--el-color-warning)">
+          这是上次的采集结果（相同链接复用了幂等键，没有重新访问
+          1688）；要最新数据请点「重新采集」。
+        </div>
 
         <div v-if="jobError" class="hint" style="color: var(--el-color-danger)">{{ jobError }}</div>
 
@@ -582,7 +596,7 @@ async function pollJob(id: string) {
   jobError.value = "采集超时（超过 5 分钟），请稍后重试";
 }
 
-async function handleSubmitJob() {
+async function handleSubmitJob(refresh = false) {
   if (!scope.value || !jobUrl.value.trim()) return;
   jobBusy.value = true;
   jobError.value = "";
@@ -593,6 +607,7 @@ async function handleSubmitJob() {
     const res = await CaptureSessionAPI.submitJob({
       url: jobUrl.value.trim(),
       session_name: scope.value.session_name,
+      refresh,
     });
     job.value = res.data.data ?? null;
     if (job.value?.job_id) await pollJob(job.value.job_id);
