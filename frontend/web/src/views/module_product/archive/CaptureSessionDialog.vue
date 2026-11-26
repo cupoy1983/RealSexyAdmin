@@ -230,7 +230,14 @@ function unknownStatus(hint: string, message = ""): CaptureSessionStatus {
 async function loadStatus() {
   if (!scope.value) return;
   const res = await CaptureSessionAPI.status(scope.value);
-  status.value = res.data.data ?? null;
+  const data = res.data.data;
+  // 后端归一化后一定带 label；缺它就说明拿到的是原始结构或空数据，不要覆盖当前状态，
+  // 否则弹框会掉回「暂时无法判断／正在读取」的默认文案。
+  if (data?.label) {
+    status.value = data;
+  } else if (!status.value) {
+    status.value = unknownStatus("状态数据为空，请重新打开弹框或稍后重试");
+  }
 }
 
 /** 会话名是用户显式选的：换名字就换一个会话，重新查它的状态，不沿用上一个的结果。 */
@@ -348,14 +355,11 @@ async function handleCheck(force: boolean, silent = false) {
   }
   try {
     const res = await CaptureSessionAPI.check(scope.value, force);
-    const data = res.data.data;
-    const operationId = data?.operation_id;
-    if (operationId) {
-      await pollOperation(operationId);
-    } else if (data?.result) {
-      status.value = data.result; // cached=true：直接用缓存结果，不再多打一次状态
-      return;
-    }
+    const operationId = res.data.data?.operation_id;
+    if (operationId) await pollOperation(operationId);
+    // 不管缓存命中还是实际操作，都重新拉一次归一化后的状态：
+    // check 返回的 result 是 collector 原始结构（只有 state/reason），缺 label/display/hint，
+    // 直接赋给 status 会让弹框掉回「正在读取」的默认文案。
     await loadStatus();
   } catch {
     errorText.value = "会话检查失败，请稍后重试；网络异常不判为掉线";
