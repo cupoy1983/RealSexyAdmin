@@ -14,6 +14,27 @@
         {{ status?.hint ?? "正在读取 1688 登录状态…" }}
       </ElAlert>
 
+      <ElForm label-width="76px" size="small" style="margin-bottom: 8px">
+        <ElFormItem label="会话名">
+          <ElSelect
+            v-model="sessionName"
+            filterable
+            allow-create
+            default-first-option
+            :disabled="busy"
+            placeholder="选择或输入会话名"
+            style="width: 100%"
+            @change="applySessionName"
+          >
+            <ElOption v-for="name in sessionNameOptions" :key="name" :label="name" :value="name" />
+          </ElSelect>
+          <div class="hint" style="margin-top: 4px; line-height: 1.6">
+            会话名决定登录态存在 collector 的哪个文件，换名字就是另一个会话、不会串用；
+            登录前请确认，已保存过的会话名会提示是否覆盖。
+          </div>
+        </ElFormItem>
+      </ElForm>
+
       <ElDescriptions :column="2" size="small" border>
         <ElDescriptionsItem label="平台 / 账号">
           {{ scope?.platform ?? "1688" }} / {{ scope?.session_name ?? "—" }}
@@ -71,7 +92,7 @@ import CaptureSessionAPI, {
   type CaptureSessionScope,
   type CaptureSessionStatus,
 } from "@/api/module_product/capture";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 defineOptions({ name: "CaptureSessionDialog" });
@@ -79,10 +100,16 @@ defineOptions({ name: "CaptureSessionDialog" });
 const props = defineProps<{ modelValue: boolean }>();
 const emit = defineEmits<{ (e: "update:modelValue", value: boolean): void }>();
 
+const SESSION_NAME_KEY = "product_capture_session_name";
+const SESSION_NAME_RE = /^[a-zA-Z0-9_\u3400-\u4dbf\u4e00-\u9fff-]{1,48}$/;
+const FALLBACK_SESSION_NAME = "default-1688";
+
 const loading = ref(false);
 const busy = ref(false);
 const status = ref<CaptureSessionStatus | null>(null);
 const scope = ref<CaptureSessionScope | null>(null);
+const sessionName = ref("");
+const sessionNameOptions = ref<string[]>([]);
 const errorText = ref("");
 let pollToken = 0;
 
@@ -124,7 +151,7 @@ const actionLabel = computed(() => {
 function unknownStatus(hint: string, message = ""): CaptureSessionStatus {
   return {
     platform: scope.value?.platform ?? "1688",
-    session_name: scope.value?.session_name ?? "default-1688",
+    session_name: scope.value?.session_name ?? sessionName.value ?? FALLBACK_SESSION_NAME,
     state: "unknown",
     display: "unknown",
     label: "暂时无法判断",
@@ -143,6 +170,31 @@ async function loadStatus() {
   status.value = res.data.data ?? null;
 }
 
+/** 会话名是用户显式选的：换名字就换一个会话，重新查它的状态，不沿用上一个的结果。 */
+async function applySessionName() {
+  const name = sessionName.value.trim();
+  if (!SESSION_NAME_RE.test(name)) {
+    ElMessage.warning("会话名只能用中文、字母、数字、下划线或连字符，1–48 位");
+    sessionName.value = scope.value?.session_name ?? "";
+    return;
+  }
+  if (!scope.value) return;
+  scope.value = { ...scope.value, session_name: name };
+  localStorage.setItem(SESSION_NAME_KEY, name);
+  if (!sessionNameOptions.value.includes(name)) sessionNameOptions.value.push(name);
+  sessionName.value = name;
+  loading.value = true;
+  errorText.value = "";
+  status.value = null;
+  try {
+    await loadStatus();
+  } catch {
+    status.value = unknownStatus("查询该会话状态失败，稍后重试");
+  } finally {
+    loading.value = false;
+  }
+}
+
 async function init() {
   loading.value = true;
   errorText.value = "";
@@ -157,7 +209,16 @@ async function init() {
       errorText.value = caps.message ?? "";
       return;
     }
-    scope.value = { platform, session_name: caps.session_name || "default-1688" };
+    const remembered = localStorage.getItem(SESSION_NAME_KEY) ?? "";
+    const preferred =
+      remembered && SESSION_NAME_RE.test(remembered)
+        ? remembered
+        : caps.session_name || FALLBACK_SESSION_NAME;
+    sessionNameOptions.value = Array.from(
+      new Set([caps.session_name || FALLBACK_SESSION_NAME, "default", preferred].filter(Boolean))
+    );
+    sessionName.value = preferred;
+    scope.value = { platform, session_name: preferred };
     await loadStatus();
   } catch {
     status.value = unknownStatus("采集服务连接异常，稍后重试，不直接判为掉线");
@@ -215,6 +276,18 @@ async function handleCheck() {
 /** 一次点击完成：先开空白页占住用户手势 → 申请 access → 轮询 → 领一次性入口 → 跳 noVNC。 */
 async function handleLogin() {
   if (!scope.value) return;
+  // 已保存过登录态的会话名，再登录会覆盖它；先让用户确认，再开窗口。
+  if (status.value?.saved === true) {
+    try {
+      await ElMessageBox.confirm(
+        `会话「${scope.value.session_name}」已保存过 1688 登录态，继续登录会覆盖它。确定要用这个会话名登录？`,
+        "确认覆盖会话",
+        { type: "warning", confirmButtonText: "继续登录", cancelButtonText: "换个会话名" }
+      );
+    } catch {
+      return;
+    }
+  }
   const win = window.open("", "_blank");
   busy.value = true;
   errorText.value = "";
