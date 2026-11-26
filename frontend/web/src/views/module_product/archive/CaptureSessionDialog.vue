@@ -78,7 +78,6 @@
             <ElButton
               v-if="job?.replayed"
               type="warning"
-              plain
               :disabled="jobBusy"
               @click="handleRefresh"
             >
@@ -275,6 +274,8 @@ const CACHE_HOLD_SECONDS = 3;
 const cacheHold = ref(0);
 let holdTimer: ReturnType<typeof setInterval> | null = null;
 let pollToken = 0;
+// 提交序号：新一轮提交开始时自增，旧一轮的收尾不再清 busy 标记、也不再用旧结果覆盖新任务
+let submitSeq = 0;
 
 const alertType = computed<"success" | "warning" | "info" | "error">(() => {
   switch (status.value?.display) {
@@ -313,9 +314,9 @@ const JOB_STATE_TEXT: Record<string, string> = {
   needs_verification: "需要验证",
 };
 const jobStateText = computed(() => {
-  // 复用上次结果：倒计时期间先不宣布「采集完成」，让人有机会点「重新采集」
+  // 复用上次结果：宽限期内先不宣布「采集完成」（倒计时只在按钮上，不在这一格重复）
   if (cacheHold.value > 0 && job.value?.state === "succeeded") {
-    return `上次结果（${cacheHold.value}）`;
+    return "复用上次结果";
   }
   return JOB_STATE_TEXT[job.value?.state ?? ""] ?? (job.value?.state || "—");
 });
@@ -582,6 +583,19 @@ async function handleLogin() {
   }
 }
 
+/** 取任务结果并填表；任务已被换掉（用户点了重新采集）就丢弃，别让旧结果盖住新任务。 */
+async function fetchJobResult(id: string) {
+  try {
+    const data = (await CaptureSessionAPI.jobResult(id)).data.data ?? null;
+    if (job.value?.job_id !== id) return;
+    jobResult.value = data;
+    if (data) fillPublish(data);
+  } catch {
+    if (job.value?.job_id !== id) return;
+    jobError.value = "采集已完成，但结果读取失败，请稍后重试";
+  }
+}
+
 /** 轮询采集任务；采集比检查慢，2 秒一次、最长约 5 分钟。关闭弹框即中断。 */
 async function pollJob(id: string) {
   const token = ++pollToken;
@@ -595,12 +609,7 @@ async function pollJob(id: string) {
     }
     if (!job.value) continue;
     if (job.value.state === "succeeded") {
-      try {
-        jobResult.value = (await CaptureSessionAPI.jobResult(id)).data.data ?? null;
-        if (jobResult.value) fillPublish(jobResult.value);
-      } catch {
-        jobError.value = "采集已完成，但结果读取失败，请稍后重试";
-      }
+      await fetchJobResult(id);
       return;
     }
     if (["failed", "needs_login", "needs_verification"].includes(job.value.state)) return;
@@ -610,6 +619,7 @@ async function pollJob(id: string) {
 
 async function handleSubmitJob(refresh = false) {
   if (!scope.value || !jobUrl.value.trim()) return;
+  const seq = ++submitSeq;
   stopCacheHold();
   jobBusy.value = true;
   jobError.value = "";
@@ -622,14 +632,24 @@ async function handleSubmitJob(refresh = false) {
       session_name: scope.value.session_name,
       refresh,
     });
+    if (seq !== submitSeq) return;
     job.value = res.data.data ?? null;
-    // 命中幂等键＝上次结果直接回来：给 3 秒宽限期，倒计时结束才显示「采集完成」
-    if (!refresh && job.value?.replayed) startCacheHold();
+    // 命中幂等键＝结果已经在 collector 上：不再走 2 秒轮询，直接取结果并立刻放开按钮，
+    // 否则「重新采集」在整段倒计时里都是 disabled（点了没反应）。
+    if (!refresh && job.value?.replayed && job.value.state === "succeeded") {
+      const id = job.value.job_id;
+      jobBusy.value = false;
+      await fetchJobResult(id);
+      // 结果已上屏才开始倒计时：这 3 秒是留给用户看清上次结果、决定要不要重采的
+      if (seq === submitSeq && job.value?.replayed) startCacheHold();
+      return;
+    }
     if (job.value?.job_id) await pollJob(job.value.job_id);
   } catch {
+    if (seq !== submitSeq) return;
     jobError.value = "提交采集失败：请确认登录有效，链接是 1688 商品详情页";
   } finally {
-    jobBusy.value = false;
+    if (seq === submitSeq) jobBusy.value = false;
   }
 }
 
