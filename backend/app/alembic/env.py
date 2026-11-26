@@ -85,13 +85,14 @@ def run_migrations_online() -> None:
             # 只对 MappedBase 中存在的表做 autogenerate 对比，自动忽略数据库中的
             # 非模型表（apscheduler_jobs、alembic_version 及未来新增的任何非模型表），
             # 避免被误判为多余表而生成 DROP。
-            # 注意：MySQL 下 parent_names["schema_qualified_table_name"] 是「库名.表名」
+            # MySQL 下 name／schema_qualified_table_name 都可能带「库名.」前缀
             # （如 realsexy_oa.sys_dict_type），而 target_metadata.tables 的键是纯表名；
-            # 只比前者会让反射侧所有表都被排除，autogenerate 误判库为空并生成全量建表
-            # （ADR-0047）。因此纯表名或 schema 限定名任一命中都保留。
+            # 只比带前缀的名字会让反射侧所有表都被排除，autogenerate 误判库为空并生成
+            # 全量建表（ADR-0047）。这里统一取最后一段（纯表名）再比。
             if type_ == "table":
-                qualified = parent_names.get("schema_qualified_table_name")
-                return name in target_metadata.tables or qualified in target_metadata.tables
+                bare = name.rsplit(".", 1)[-1]
+                qualified = parent_names.get("schema_qualified_table_name") or ""
+                return bare in target_metadata.tables or qualified in target_metadata.tables
             return True
 
         context.configure(

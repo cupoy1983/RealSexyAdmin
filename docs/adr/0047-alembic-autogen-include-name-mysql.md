@@ -35,14 +35,22 @@ MySQL 下 `schema_qualified_table_name` 是「库名.表名」（如 `realsexy_o
 
 ## 决策
 
-纯表名或 schema 限定名任一命中即保留：
+纯表名或 schema 限定名任一命中即保留；表名先取最后一段，避免前缀：
 
 ```python
 if type_ == "table":
-    qualified = parent_names.get("schema_qualified_table_name")
-    return name in target_metadata.tables or qualified in target_metadata.tables
+    bare = name.rsplit(".", 1)[-1]
+    qualified = parent_names.get("schema_qualified_table_name") or ""
+    return bare in target_metadata.tables or qualified in target_metadata.tables
 return True
 ```
+
+**第一次修复没生效（同日 16:13 复测修正）**：先只把判断改成「`name` 或 `qualified` 任一命中」，
+结果 15:02／15:44／15:46 又各生成一份全量迁移——说明 MySQL 下 `name` 本身也带「库名.」
+前缀，`name in target_metadata.tables` 同样永远为假。加 `rsplit(".", 1)[-1]` 取纯表名后才真正生效。
+代价是那次没生效时，dev 启动的 autogenerate 与 uvicorn 的文件监控形成了循环
+（生成 208 KB 迁移 → 文件变化 → reload → 再次 autogenerate），把一个后端进程的 CPU 吃到
+7100 秒并卡死不响应，前端请求一直挂着——这才是「一直显示正在读取」的直接原因。
 
 保留原意：库里的非模型表（`apscheduler_jobs`、`alembic_version` 等）仍然被排除，不会生成 DROP；
 模型带 schema 的写法也照样匹配。
@@ -62,5 +70,9 @@ return True
 
 - `node scripts/alembic-heads.mjs`：39 份迁移、两个根收成单一 head `e13097878b41`，与库内
   `alembic_version` 一致。
-- `uv run main.py run --env=dev`：启动完成、8003 监听；`GET /openapi.json` 返回 200，
-  `/product/capture/session` 六个接口全部注册；启动过程没有再生成任何迁移文件。
+- `uv run main.py run --env=dev`：16:13 用最终版判断重启，启动完成、8003 监听；
+  日志 `alembic upgrade head` 通过 + `未检测到模型变更，不生成迁移文件`，**没有再产出迁移**；
+  `GET /openapi.json` 200，`/product/capture/session` 六个会话接口与三个采集任务接口全部注册；
+  `GET /product/capture/session/capabilities`（无 token）401，8 毫秒返回，服务不再卡死。
+- 15:02／15:44／15:46 三份新生成的全量迁移已移出 `versions/`（同样留在
+  `.workbuddy/backup/alembic-full-20261126/`），不删已跟踪的历史迁移。
