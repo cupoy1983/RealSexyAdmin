@@ -179,7 +179,8 @@ const alertType = computed<"success" | "warning" | "info" | "error">(() => {
 const checkedAtText = computed(() => {
   if (!status.value?.checked_at) return "尚未检查";
   const time = new Date(status.value.checked_at * 1000).toLocaleString();
-  return status.value.fresh ? `${time}（60 秒内可复用）` : `${time}（缓存已过期）`;
+  // 缓存时长由 collector 决定（valid 12 小时、其它 60 秒），前端不写死秒数
+  return status.value.fresh ? `${time}（缓存有效，点检查秒回）` : `${time}（缓存已过期）`;
 });
 
 const savedText = computed(() => {
