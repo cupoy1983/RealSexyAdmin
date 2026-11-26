@@ -14,6 +14,21 @@
         {{ status?.hint ?? "正在读取 1688 登录状态…" }}
       </ElAlert>
 
+      <ElAlert
+        v-if="jobBlocked"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+      >
+        <template #title>
+          {{ jobBlocked === "login" ? "采集返回：需要登录 1688" : "采集返回：平台要求验证" }}
+        </template>
+        采集任务明确返回{{ jobBlocked === "login" ? "需要登录" : "需要验证" }}，请点下方「{{
+          jobBlocked === "login" ? "点击登录 1688" : "点击处理验证"
+        }}」处理后再采集。
+      </ElAlert>
+
       <ElForm label-width="76px" size="small" style="margin-bottom: 8px">
         <ElFormItem label="会话名">
           <ElSelect
@@ -48,15 +63,11 @@
         {{ errorText }}
       </div>
 
-      <div
-        v-if="status?.can_capture"
-        class="hint"
-        style="margin-top: 10px; color: var(--el-color-success)"
-      >
+      <div v-if="canCapture" class="hint" style="margin-top: 10px; color: var(--el-color-success)">
         会话有效，可以采集：
       </div>
 
-      <template v-if="status?.can_capture">
+      <template v-if="canCapture">
         <ElForm label-width="76px" size="small" style="margin-top: 4px">
           <ElFormItem label="1688 链接">
             <ElInput
@@ -202,7 +213,7 @@
           plain
           :loading="busy"
           :disabled="!scope"
-          @click="status?.action === 'retry' ? handleCheck(false) : handleLogin()"
+          @click="!jobBlocked && status?.action === 'retry' ? handleCheck(false) : handleLogin()"
         >
           {{ actionLabel }}
         </ElButton>
@@ -295,6 +306,9 @@ function rememberLatestJob(url: string, jobId: string) {
   }
 }
 const jobError = ref("");
+// 采集任务明确回报「需要登录 / 需要验证」：这是平台给的确定信号，直接驱动界面，
+// 不等会话检查、不打开浏览器；网络错误、unknown 一律不设这个态（不判为登录失效）。
+const jobBlocked = ref<"login" | "verify" | null>(null);
 const publishBusy = ref(false);
 const publishForm = reactive<{
   seller_cat_cid?: number;
@@ -393,7 +407,12 @@ function fillPublish(result: CaptureJobResult) {
   publishSkus.value = rows;
 }
 
+const canCapture = computed(() => Boolean(status.value?.can_capture) && !jobBlocked.value);
+
 const actionLabel = computed(() => {
+  // 采集已明确回报需要登录/验证时，动作按钮直接给对应操作，不等会话检查结果
+  if (jobBlocked.value === "login") return "点击登录 1688";
+  if (jobBlocked.value === "verify") return "点击处理验证";
   const labels: Record<string, string> = {
     login: "点击登录 1688",
     verify: "点击处理验证",
@@ -462,6 +481,7 @@ async function init() {
   stopCacheHold();
   errorText.value = "";
   status.value = null;
+  jobBlocked.value = null;
   job.value = null;
   jobResult.value = null;
   resultUrl.value = "";
@@ -560,6 +580,7 @@ async function handleCheck(force: boolean, silent = false) {
     // check 返回的 result 是 collector 原始结构（只有 state/reason），缺 label/display/hint，
     // 直接赋给 status 会让弹框掉回「正在读取」的默认文案。
     await loadStatus();
+    if (status.value?.can_capture) jobBlocked.value = null;
   } catch {
     errorText.value = "会话检查失败，请稍后重试；网络异常不判为掉线";
   } finally {
@@ -611,6 +632,7 @@ async function handleLogin() {
       ElMessage.warning("浏览器拦截了新窗口，请允许弹窗后重试");
     }
     await loadStatus();
+    if (status.value?.can_capture) jobBlocked.value = null;
   } catch {
     win?.close(); // 结果不确定就重新申请 access，不重复消费旧入口
     ElMessage.error("登录入口打开失败，请重试");
@@ -620,6 +642,12 @@ async function handleLogin() {
 }
 
 /** 取任务结果并填表；任务已被换掉（用户点了重新采集）就丢弃，别让旧结果盖住新任务。 */
+/** 任务终态 → 阻断态；只有平台的明确信号才切，failed／网络错误不算。 */
+function markJobBlocked(state: string | undefined) {
+  if (state === "needs_login") jobBlocked.value = "login";
+  else if (state === "needs_verification") jobBlocked.value = "verify";
+}
+
 /** 取结果并填表，成功返回 true。任务已被换掉（用户点了重新采集）就丢弃并返回 false。 */
 async function tryFetchJobResult(id: string): Promise<boolean> {
   try {
@@ -727,16 +755,12 @@ async function handleSubmitJob(refresh = false) {
       return;
     }
     if (job.value?.job_id) await pollJob(job.value.job_id);
-    // 采集回报需要登录／验证：自动复查一次会话状态，让界面自己切到「去登录／去处理验证」，
-    // 不需要用户先想到去点检查（日常界面已不提供「强制实际检查」）。
-    if (
-      seq === submitSeq &&
-      ["needs_login", "needs_verification"].includes(job.value?.state ?? "")
-    ) {
-      // 要 force 真查：valid 态缓存 12 小时，只读缓存会继续返回「登录有效」
-      errorText.value = "采集提示需要登录或验证，正在复查会话状态（约 20 秒）…";
-      await handleCheck(true, true);
-      errorText.value = "";
+    // 采集明确回报需要登录／验证：这是平台给的确定信号，直接按它渲染（见 jobBlocked 与
+    // 弹框顶部提示），顺手读一次状态让两者对齐；**不做实际检查、不打开浏览器、不花 20 秒**。
+    // 只有结果不明确（unknown／网络错误）才算「需要复查」，网络错误不判为登录失效。
+    if (seq === submitSeq) markJobBlocked(job.value?.state);
+    if (seq === submitSeq && jobBlocked.value) {
+      await loadStatus(); // 只读状态，等 Collector 侧把会话缓存写成需要登录/验证后自动对齐
       return;
     }
     if (seq === submitSeq && jobResult.value) {
