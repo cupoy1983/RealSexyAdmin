@@ -76,12 +76,12 @@
               开始采集
             </ElButton>
             <ElButton
-              v-if="job?.replayed"
+              v-if="job?.replayed && cacheHold > 0"
               type="warning"
               :disabled="jobBusy"
               @click="handleRefresh"
             >
-              {{ cacheHold > 0 ? `重新采集（${cacheHold}）` : "重新采集" }}
+              重新采集（{{ cacheHold }}）
             </ElButton>
             <span class="hint" style="margin-left: 8px"
               >单条采集；采完在下面确认信息后发布到快麦。</span
@@ -114,11 +114,7 @@
           </template>
         </ElDescriptions>
 
-        <div v-if="jobResult && cacheHold > 0" class="hint" style="margin-top: 8px">
-          倒计时结束就显示可编辑表单（末级类目／商品名称／规格）；期间点「重新采集」换成最新数据。
-        </div>
-
-        <template v-if="jobResult && cacheHold === 0">
+        <template v-if="jobResult">
           <ElDivider content-position="left">确认后发布到快麦</ElDivider>
           <ElForm label-width="76px" size="small">
             <ElFormItem label="末级类目" required>
@@ -700,6 +696,7 @@ async function handleSubmitJob(refresh = false) {
       if (got) {
         resultUrl.value = url;
         jobBusy.value = false;
+        startCacheHold();
         return;
       }
       job.value = null; // 任务已过期：清掉记录，退回正常提交
