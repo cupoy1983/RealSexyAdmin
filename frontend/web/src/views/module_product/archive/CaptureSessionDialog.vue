@@ -79,10 +79,10 @@
               v-if="job?.replayed"
               type="warning"
               plain
-              :disabled="jobBusy || refreshCountdown > 0"
-              @click="startRefreshCountdown"
+              :disabled="jobBusy"
+              @click="handleRefresh"
             >
-              {{ refreshCountdown > 0 ? `重新采集（${refreshCountdown}）` : "重新采集" }}
+              {{ cacheHold > 0 ? `重新采集（${cacheHold}）` : "重新采集" }}
             </ElButton>
             <span class="hint" style="margin-left: 8px"
               >单条采集；采完在下面确认信息后发布到快麦。</span
@@ -91,8 +91,11 @@
         </ElForm>
 
         <div v-if="job?.replayed" class="hint" style="color: var(--el-color-warning)">
-          这是上次的采集结果（相同链接复用了幂等键，没有重新访问
-          1688）；要最新数据请点「重新采集」。
+          {{
+            cacheHold > 0
+              ? `这条链接采集过，下面显示的是上次结果；${cacheHold} 秒内点「重新采集」立即重新采一次，否则就按上次结果继续。`
+              : "这是上次的采集结果（相同链接复用了幂等键，没有重新访问 1688）；要最新数据请点「重新采集」。"
+          }}
         </div>
 
         <div v-if="jobError" class="hint" style="color: var(--el-color-danger)">{{ jobError }}</div>
@@ -267,9 +270,10 @@ const publishForm = reactive<{
 const publishSkus = ref<
   { keep: boolean; properties_name: string; purchase_price?: number; weight?: number }[]
 >([]);
-// 点「重新采集」先倒计时 3 秒，让旧结果留在屏幕上给人看清，再提交
-const refreshCountdown = ref(0);
-let countdownTimer: ReturnType<typeof setInterval> | null = null;
+// 复用上次结果时的 3 秒宽限期：倒计时结束才认定「采集完成」，期间点「重新采集」立刻重采
+const CACHE_HOLD_SECONDS = 3;
+const cacheHold = ref(0);
+let holdTimer: ReturnType<typeof setInterval> | null = null;
 let pollToken = 0;
 
 const alertType = computed<"success" | "warning" | "info" | "error">(() => {
@@ -308,9 +312,13 @@ const JOB_STATE_TEXT: Record<string, string> = {
   needs_login: "需要登录",
   needs_verification: "需要验证",
 };
-const jobStateText = computed(
-  () => JOB_STATE_TEXT[job.value?.state ?? ""] ?? (job.value?.state || "—")
-);
+const jobStateText = computed(() => {
+  // 复用上次结果：倒计时期间先不宣布「采集完成」，让人有机会点「重新采集」
+  if (cacheHold.value > 0 && job.value?.state === "succeeded") {
+    return `上次结果（${cacheHold.value}）`;
+  }
+  return JOB_STATE_TEXT[job.value?.state ?? ""] ?? (job.value?.state || "—");
+});
 const keptCount = computed(() => publishSkus.value.filter((row) => row.keep).length);
 
 /** 重量统一成 Kg：采集侧可能是 g，也可能是 kg。 */
@@ -416,7 +424,7 @@ async function applySessionName() {
 
 async function init() {
   loading.value = true;
-  stopRefreshCountdown();
+  stopCacheHold();
   errorText.value = "";
   status.value = null;
   job.value = null;
@@ -602,7 +610,7 @@ async function pollJob(id: string) {
 
 async function handleSubmitJob(refresh = false) {
   if (!scope.value || !jobUrl.value.trim()) return;
-  stopRefreshCountdown();
+  stopCacheHold();
   jobBusy.value = true;
   jobError.value = "";
   job.value = null;
@@ -615,6 +623,8 @@ async function handleSubmitJob(refresh = false) {
       refresh,
     });
     job.value = res.data.data ?? null;
+    // 命中幂等键＝上次结果直接回来：给 3 秒宽限期，倒计时结束才显示「采集完成」
+    if (!refresh && job.value?.replayed) startCacheHold();
     if (job.value?.job_id) await pollJob(job.value.job_id);
   } catch {
     jobError.value = "提交采集失败：请确认登录有效，链接是 1688 商品详情页";
@@ -623,25 +633,32 @@ async function handleSubmitJob(refresh = false) {
   }
 }
 
-/** 3-2-1 倒计时，给用户看清上一次结果的时间；结束后才真正发起重新采集。 */
-function stopRefreshCountdown() {
-  if (countdownTimer) {
-    clearInterval(countdownTimer);
-    countdownTimer = null;
+/** 3-2-1 宽限期：只倒计时、不提交任何任务；到 0 才把状态落成「采集完成」。 */
+function stopCacheHold() {
+  if (holdTimer) {
+    clearInterval(holdTimer);
+    holdTimer = null;
   }
-  refreshCountdown.value = 0;
+  cacheHold.value = 0;
 }
 
-function startRefreshCountdown() {
-  if (refreshCountdown.value > 0 || jobBusy.value) return;
-  refreshCountdown.value = 3;
-  countdownTimer = setInterval(() => {
-    refreshCountdown.value -= 1;
-    if (refreshCountdown.value <= 0) {
-      stopRefreshCountdown();
-      void handleSubmitJob(true);
+function startCacheHold() {
+  stopCacheHold();
+  cacheHold.value = CACHE_HOLD_SECONDS;
+  holdTimer = setInterval(() => {
+    if (cacheHold.value <= 1) {
+      stopCacheHold();
+      return;
     }
+    cacheHold.value -= 1;
   }, 1000);
+}
+
+/** 点「重新采集」：宽限期内、宽限期后都一样立即重采，不等倒计时走完。 */
+function handleRefresh() {
+  if (jobBusy.value) return;
+  stopCacheHold();
+  void handleSubmitJob(true);
 }
 
 /** 采集结果人工确认后，一次调商品档案的新增接口发布到快麦（不落草稿表）。 */
@@ -689,7 +706,7 @@ async function handlePublish() {
 }
 
 function close(value: boolean) {
-  stopRefreshCountdown();
+  stopCacheHold();
   emit("update:modelValue", value);
 }
 
@@ -703,7 +720,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  stopRefreshCountdown();
+  stopCacheHold();
   pollToken += 1;
 });
 </script>
