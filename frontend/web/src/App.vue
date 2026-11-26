@@ -137,15 +137,27 @@ onUnmounted(() => {
 });
 
 // ─── 全局错误边界 ───
-onErrorCaptured((err, _instance, info) => {
-  console.error(`[ErrorBoundary] ${info}:`, err);
+onErrorCaptured((err, instance, info) => {
+  // 把出错的组件名与首个源码栈行带上，否则「mounted hook: xxx」根本定位不到是哪个组件
+  const options = instance?.$options as { name?: string } | undefined;
+  const parentOptions = instance?.$parent?.$options as { name?: string } | undefined;
+  const name = options?.name || parentOptions?.name || "未知组件";
+  const stackLine =
+    err instanceof Error
+      ? (
+          (err.stack ?? "")
+            .split("\n")
+            .find((line) => line.includes("/src/") || line.includes("\\src\\")) ?? ""
+        ).trim()
+      : "";
+  console.error(`[ErrorBoundary] ${name} ${info}:`, err, stackLine);
   // 开发环境弹窗提示，生产环境静默上报
   if (import.meta.env.DEV) {
     ElNotification({
       title: "组件渲染异常",
-      message: `${info}: ${err instanceof Error ? err.message : String(err)}`,
+      message: `[${name}] ${info}: ${err instanceof Error ? err.message : String(err)}${stackLine ? `｜${stackLine}` : ""}`,
       type: "error",
-      duration: 5000,
+      duration: 12000,
     });
   }
   return false; // 阻止异常向上冒泡
