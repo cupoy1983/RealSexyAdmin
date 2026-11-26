@@ -234,7 +234,7 @@ interface LeafCat {
 const props = defineProps<{ modelValue: boolean; leafCats?: LeafCat[] }>();
 const emit = defineEmits<{
   (e: "update:modelValue", value: boolean): void;
-  (e: "published"): void;
+  (e: "published", payload: { outer_id: string; seller_cat_cid?: number }): void;
 }>();
 
 const SESSION_NAME_KEY = "product_capture_session_name";
@@ -820,8 +820,10 @@ async function handlePublish() {
       })),
     };
     const res = await ArchiveAPI.createItem(form);
-    ElMessage.success(`已发布到快麦，商家编码 ${res.data.data?.outer_id ?? ""}`);
-    emit("published");
+    const outerId = res.data.data?.outer_id ?? "";
+    ElMessage.success(`已发布到快麦，商家编码 ${outerId}`);
+    // 把刚发布的编码与类目抛给档案页：页面据此定位到这一条并展开它的规格
+    emit("published", { outer_id: outerId, seller_cat_cid: publishForm.seller_cat_cid });
     close(false);
   } catch {
     // 失败提示由请求层统一弹出（后端 msg 更具体），这里不再重复弹一条

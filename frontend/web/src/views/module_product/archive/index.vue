@@ -372,7 +372,11 @@
     </ElDialog>
 
     <!-- 平台采集会话：登录按钮 / 状态提示 / 检查流程（ADR-0046 决策 14） -->
-    <CaptureSessionDialog v-model="captureVisible" :leaf-cats="leafCats" @published="loadData" />
+    <CaptureSessionDialog
+      v-model="captureVisible"
+      :leaf-cats="leafCats"
+      @published="handleCapturePublished"
+    />
 
     <!-- 规格图预览：ElDialog 默认 teleport 到 body，带关闭按钮、点遮罩可关，不受表格层叠影响 -->
     <ElDialog
@@ -532,6 +536,24 @@ function clearCatFilter() {
   selectedCatName.value = "";
   query.page_no = 1;
   void loadData();
+}
+
+/**
+ * 1688 采集发布成功后：把列表定位到刚发布的那一条。
+ * 切到该商品所属末级类目、把「商家编码」填成它的编码、回到第 1 页，再展开它的规格行。
+ */
+async function handleCapturePublished(payload: { outer_id: string; seller_cat_cid?: number }) {
+  if (payload.seller_cat_cid) {
+    selectedCatCid.value = payload.seller_cat_cid;
+    selectedCatName.value =
+      leafCats.value.find((c) => c.cid === payload.seller_cat_cid)?.path ?? "";
+  }
+  searchForm.title = undefined;
+  searchForm.outer_id = payload.outer_id;
+  query.page_no = 1;
+  await loadData();
+  const row = data.value.find((item) => item.outer_id === payload.outer_id);
+  if (row) tableRef.value?.toggleRowExpansion(row, true);
 }
 
 function handleSearch() {
