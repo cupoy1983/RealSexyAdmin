@@ -185,9 +185,6 @@
 
     <template #footer>
       <div style="display: flex; align-items: center; gap: 8px">
-        <ElButton v-if="jobResult" type="primary" :loading="publishBusy" @click="handlePublish">
-          发布到快麦
-        </ElButton>
         <ElButton
           v-if="actionLabel"
           type="warning"
@@ -198,7 +195,16 @@
         >
           {{ actionLabel }}
         </ElButton>
-        <ElButton style="margin-left: auto" @click="close(false)">关闭</ElButton>
+        <ElButton @click="close(false)">关闭</ElButton>
+        <ElButton
+          v-if="jobResult"
+          type="primary"
+          :loading="publishBusy"
+          style="margin-left: auto"
+          @click="handlePublish"
+        >
+          发布到快麦
+        </ElButton>
       </div>
     </template>
   </ElDialog>
