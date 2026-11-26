@@ -89,14 +89,7 @@
           </ElFormItem>
         </ElForm>
 
-        <div v-if="job?.replayed" class="hint" style="color: var(--el-color-warning)">
-          {{
-            cacheHold > 0
-              ? `这条链接采集过，下面显示的是上次结果；${cacheHold} 秒内点「重新采集」立即重新采一次，否则就按上次结果继续。`
-              : "这是上次的采集结果（相同链接复用了幂等键，没有重新访问 1688）；要最新数据请点「重新采集」。"
-          }}
-        </div>
-        <div v-else-if="jobBusy && jobResult" class="hint" style="color: var(--el-color-warning)">
+        <div v-if="jobBusy && jobResult" class="hint" style="color: var(--el-color-warning)">
           正在重新采集，下面先保留上次结果，新结果回来后会替换。
         </div>
 
@@ -206,7 +199,7 @@
 
     <template #footer>
       <div style="display: flex; align-items: center; gap: 8px">
-        <ElButton link :disabled="!scope || busy" @click="handleCheck(true)">强制实际检查</ElButton>
+        <ElButton :disabled="!scope || busy" @click="handleCheck(true)">强制实际检查</ElButton>
         <ElButton
           v-if="actionLabel"
           type="warning"
