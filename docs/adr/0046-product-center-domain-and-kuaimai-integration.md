@@ -223,6 +223,20 @@
 
     **（c）为什么不做定时任务。** 自动同步挂在页面打开这一个动作上，不进调度器；没有页面访问就没有同步，与商品A52「手工低频」的口径一致，也不引入新的后台常驻任务。
 
+20. **接入 Collector 结果生命周期与人工保存刷新**（2026-11-27 按 codex 交付的对接清单落地，原文在 codex worktree 的 `docs/integration/product-center-collector-handoff.md`）：
+
+    **（a）HTTP 代理隔离已合入。** master `3fd66fe0` 已 merge 进本仓：`infra/integration/http.py` 的共享请求显式 `trust_env=False`，不再继承终端里失效的 `HTTP(S)_PROXY`（实测残留 `127.0.0.1:7890` 导致快麦、钉钉全部 `ConnectError`）。快麦的业务异常包装与「只读接口重试、写回不重试」保持原样，本域不改 infra。
+
+    **（b）商品结果按链接共享、不按会话分组。** 本地只记「每个链接最近一次任务」的 `job_id` 与**采集时的会话名**；切换账号后仍展示同一份结果，但「来源会话」显示实际采集的那个账号，不冒充当前会话。旧格式（只存 `job_id` 字符串）自动兼容读取。
+
+    **（c）幂等重放任务也刷新会话状态。** `replayed` 分支不再提前跳过：任务若已是 `needs_login`／`needs_verification`，同样按该任务实际会话读一次 `session_status`，**不做 `force=true`**、不伪造正常或掉线。
+
+    **（d）人工保存后自动刷新。** 弹框打开期间监听 `window.focus`，防抖 800ms 只读刷新一次会话状态；`loadStatus` 记录发请求时的会话名，返回时若已切到别的会话就丢弃该响应，避免旧账号状态覆盖新账号。
+
+    **（e）`current_product` 暂缓接入。** 服务端已有 `current_products` 表与 `superseded_by` 逻辑，但 HTTP 路由与客户端 SDK 尚未推送（handoff 第 7 行明确「不能假设当前 master 或线上已经存在」）。等 SDK 到位后按 `capabilities.current_product_lookup` 探测：为 true 才优先调 current；版本不满足时明确提示，**不得静默新建采集**。在此之前，普通「开始采集」仍按本地记录复用最新任务，「重新采集」走新一轮 `submit`（时间戳幂等键），同一轮内不重复生成新键。
+
+    **（f）窗口授权仍由 Collector 维护。** 本域继续只调 `access`／`operation`／`entry` 三个接口，不传 `X-Collector-Window`、不直接控制 noVNC、不另造窗口协议。
+
 ## 后果
 
 - 2026-11-22 就地改判据（原「第一期只做拉商品、拉类目、新建发布、1688 导入」作废）：

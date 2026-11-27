@@ -98,6 +98,9 @@
         <ElDescriptions v-if="job" :column="2" size="small" border style="margin-top: 4px">
           <ElDescriptionsItem label="任务状态">{{ jobStateText }}</ElDescriptionsItem>
           <ElDescriptionsItem label="任务 ID">{{ job.job_id.slice(0, 8) }}…</ElDescriptionsItem>
+          <ElDescriptionsItem label="来源会话">{{
+            job.session_name || "—"
+          }}</ElDescriptionsItem>
           <template v-if="jobResult">
             <ElDescriptionsItem label="图片"
               >{{ jobResult.images?.length ?? 0 }} 张</ElDescriptionsItem
@@ -256,13 +259,25 @@ const jobResult = ref<CaptureJobResult | null>(null);
 const resultUrl = ref("");
 // 每个链接最近一次的采集任务（含重新采集产生的新任务）：再点「开始采集」直接显示这一份，
 // 不走固定幂等键，避免又把第一次的旧结果拉回来。落 localStorage，刷新页面也还记得。
-const LATEST_JOB_KEY = "product_capture_latest_jobs";
-const latestJobByUrl = new Map<string, string>(Object.entries(readLatestJobs()));
+// handoff 第 1 条：结果按链接共享、不按会话分组；同时记住采集时的会话名，
+// 切换账号后仍展示这份结果，但「来源会话」显示的是实际采集的那个账号。
+interface LatestJobRecord {
+  job_id: string;
+  session_name?: string;
+}
 
-function readLatestJobs(): Record<string, string> {
+const LATEST_JOB_KEY = "product_capture_latest_jobs";
+const latestJobByUrl = new Map<string, LatestJobRecord>(
+  Object.entries(readLatestJobs()).map(([url, value]) => [
+    url,
+    typeof value === "string" ? { job_id: value } : value,
+  ])
+);
+
+function readLatestJobs(): Record<string, string | LatestJobRecord> {
   try {
     const raw = localStorage.getItem(LATEST_JOB_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    return raw ? (JSON.parse(raw) as Record<string, string | LatestJobRecord>) : {};
   } catch {
     return {};
   }
@@ -279,11 +294,12 @@ function forgetLatestJob(url: string) {
   }
 }
 
-function rememberLatestJob(url: string, jobId: string) {
-  latestJobByUrl.set(url, jobId);
+function rememberLatestJob(url: string, jobId: string, sessionName?: string) {
+  const record: LatestJobRecord = { job_id: jobId, session_name: sessionName };
+  latestJobByUrl.set(url, record);
   try {
     const all = readLatestJobs();
-    all[url] = jobId;
+    all[url] = record;
     const keys = Object.keys(all);
     // 只留最近 100 个链接，别让 localStorage 无限长
     for (const key of keys.slice(0, Math.max(0, keys.length - 100))) delete all[key];
@@ -310,6 +326,10 @@ let holdTimer: ReturnType<typeof setInterval> | null = null;
 let pollToken = 0;
 // 提交序号：新一轮提交开始时自增，旧一轮的收尾不再清 busy 标记、也不再用旧结果覆盖新任务
 let submitSeq = 0;
+// handoff 第 4 条：在 noVNC 里人工保存登录后回到本页会触发 window.focus，
+// 只读刷新一次会话状态；防抖 800ms，避免切窗口频繁打接口。
+let focusHandler: (() => void) | null = null;
+let focusTimer: ReturnType<typeof setTimeout> | null = null;
 
 const alertType = computed<"success" | "warning" | "info" | "error">(() => {
   switch (status.value?.display) {
@@ -419,7 +439,11 @@ function unknownStatus(hint: string, message = ""): CaptureSessionStatus {
 
 async function loadStatus() {
   if (!scope.value) return;
+  // 记录发请求时的会话名：请求途中用户换了会话，旧响应回来不能覆盖新会话的状态
+  //（handoff 第 3／4 条：不把旧账号的登录状态显示成新账号的）
+  const expected = scope.value.session_name;
   const res = await CaptureSessionAPI.status(scope.value);
+  if (scope.value?.session_name !== expected) return;
   const data = res.data.data;
   // 后端归一化后一定带 label；缺它就说明拿到的是原始结构或空数据，不要覆盖当前状态，
   // 否则弹框会掉回「暂时无法判断／正在读取」的默认文案。
@@ -428,6 +452,28 @@ async function loadStatus() {
   } else if (!status.value) {
     status.value = unknownStatus("状态数据为空，请重新打开弹框或稍后重试");
   }
+}
+
+/** 人工保存登录后回到页面自动刷新一次会话状态（只读，不打开浏览器、不轮询）。 */
+function attachFocusRefresh() {
+  detachFocusRefresh();
+  focusHandler = () => {
+    if (focusTimer) clearTimeout(focusTimer);
+    focusTimer = setTimeout(() => {
+      focusTimer = null;
+      void loadStatus().catch(() => undefined);
+    }, 800);
+  };
+  window.addEventListener("focus", focusHandler);
+}
+
+function detachFocusRefresh() {
+  if (focusHandler) window.removeEventListener("focus", focusHandler);
+  if (focusTimer) {
+    clearTimeout(focusTimer);
+    focusTimer = null;
+  }
+  focusHandler = null;
 }
 
 /** 会话名是用户显式选的：换名字就换一个会话，重新查它的状态，不沿用上一个的结果。 */
@@ -487,6 +533,7 @@ async function init() {
     loading.value = false;
   }
   void refreshCapabilities(preferred);
+  attachFocusRefresh();
   // 打开弹框只读状态、不触发检查；实际访问 1688 只在两处发生：采集回报需要登录/验证、或点动作按钮重试。
 }
 
@@ -681,15 +728,16 @@ async function handleSubmitJob(refresh = false) {
     if (known) {
       // 本地记住的任务必然是采成功过的：直接取结果，一次请求搞定，
       // 不再先查任务状态（多一跳，用户感知就是「变慢了」）；也不压 3 秒宽限期。
+      // 会话名取记录里的值：切换账号后仍展示这份结果，但来源显示实际采集时的账号。
       job.value = {
-        job_id: known,
+        job_id: known.job_id,
         platform: scope.value.platform,
         url,
-        session_name: scope.value.session_name,
+        session_name: known.session_name || scope.value.session_name,
         state: "succeeded",
         replayed: true,
       };
-      const got = await tryFetchJobResult(known);
+      const got = await tryFetchJobResult(known.job_id);
       if (seq !== submitSeq) return;
       if (got) {
         resultUrl.value = url;
@@ -722,10 +770,22 @@ async function handleSubmitJob(refresh = false) {
           forgetLatestJob(url);
         }
       } else if (id) await pollJob(id);
+      // handoff 第 3 条：幂等重放回来的任务如果已经是 needs_login／needs_verification，
+      // 同样要按该任务实际会话读一次状态，不能因为走 replayed 分支就跳过。
+      if (
+        seq === submitSeq &&
+        ["needs_login", "needs_verification"].includes(job.value?.state ?? "")
+      ) {
+        await loadStatus();
+        if (seq === submitSeq && status.value?.can_capture) {
+          errorText.value =
+            "采集返回需要登录或验证，但会话状态仍显示有效；请稍后重新采集，或让运维核对 Collector 的会话健康记录目录。";
+        }
+      }
       // 结果已上屏才开始倒计时：这 3 秒是留给用户看清上次结果、决定要不要重采的
       if (seq === submitSeq && job.value?.replayed && job.value.state === "succeeded") {
         resultUrl.value = url;
-        if (id) rememberLatestJob(url, id);
+        if (id) rememberLatestJob(url, id, job.value.session_name);
         jobBusy.value = false;
         startCacheHold();
       }
@@ -750,7 +810,7 @@ async function handleSubmitJob(refresh = false) {
     }
     if (seq === submitSeq && jobResult.value) {
       resultUrl.value = url;
-      if (job.value?.job_id) rememberLatestJob(url, job.value.job_id);
+      if (job.value?.job_id) rememberLatestJob(url, job.value.job_id, job.value.session_name);
     }
   } catch {
     if (seq !== submitSeq) return;
@@ -841,6 +901,7 @@ async function handlePublish() {
 
 function close(value: boolean) {
   stopCacheHold();
+  detachFocusRefresh();
   emit("update:modelValue", value);
 }
 
@@ -848,13 +909,17 @@ watch(
   () => props.modelValue,
   (value) => {
     if (value) void init();
-    else pollToken += 1;
+    else {
+      pollToken += 1;
+      detachFocusRefresh();
+    }
   },
   { immediate: true }
 );
 
 onBeforeUnmount(() => {
   stopCacheHold();
+  detachFocusRefresh();
   pollToken += 1;
 });
 </script>
