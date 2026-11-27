@@ -233,7 +233,7 @@
 
     **（d）人工保存后自动刷新。** 弹框打开期间监听 `window.focus`，防抖 800ms 只读刷新一次会话状态；`loadStatus` 记录发请求时的会话名，返回时若已切到别的会话就丢弃该响应，避免旧账号状态覆盖新账号。
 
-    **（e）`current_product` 暂缓接入。** 服务端已有 `current_products` 表与 `superseded_by` 逻辑，但 HTTP 路由与客户端 SDK 尚未推送（handoff 第 7 行明确「不能假设当前 master 或线上已经存在」）。等 SDK 到位后按 `capabilities.current_product_lookup` 探测：为 true 才优先调 current；版本不满足时明确提示，**不得静默新建采集**。在此之前，普通「开始采集」仍按本地记录复用最新任务，「重新采集」走新一轮 `submit`（时间戳幂等键），同一轮内不重复生成新键。
+    **（e）`current_product` 已接入（2026-11-27 晚，Collector `7bdd0d15` 已推送并部署）。** 普通「开始采集」先按「平台 + 规范化链接」调本域 `POST /product/capture/session/current-product`（转发 collector `POST /v1/products/current`）：有成功结果直接展示且**不创建任务**；只有 404 `product_not_found` 才走新采集；旧版 Collector 没有该路由（404 但 body 不是 `product_not_found`，或 405）返回 `supported=false`，前端提示「版本不满足」，**不得静默新建采集**；网络／鉴权异常同样直接报错，不当成「没有结果」。`capabilities.current_product_lookup` 为 false 时前端前置拦截。「重新采集」仍走新一轮 `submit`（时间戳幂等键），不受 current 短路。读取被覆盖的旧任务（410 `result_superseded`）时自动按商品读 current 拿最新结果，不额外建任务。
 
     **（f）窗口授权仍由 Collector 维护。** 本域继续只调 `access`／`operation`／`entry` 三个接口，不传 `X-Collector-Window`、不直接控制 noVNC、不另造窗口协议。
 

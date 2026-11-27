@@ -261,3 +261,62 @@ async def job_status(job_id: str) -> Any:
 
 async def job_result(job_id: str) -> Any:
     return await _run("获取采集结果", lambda client: client.result(job_id))
+
+
+# ---------------------------------------------------------------------------
+# 当前商品结果（handoff 第 1／2 条：普通读取优先复用，不创建任务）
+# ---------------------------------------------------------------------------
+
+
+def _error_reason(exc: httpx.HTTPStatusError) -> str:
+    """取 collector 错误响应里的 msg/reason，用于区分「没有结果」和「版本不支持」。"""
+    try:
+        body = exc.response.json()
+    except Exception:
+        return ""
+    if isinstance(body, dict):
+        return str(body.get("msg") or body.get("reason") or "")
+    return ""
+
+
+_NOT_SUPPORTED = {
+    "available": False,
+    "supported": False,
+    "job": None,
+    "result": None,
+    "message": "采集服务版本不满足：不支持查询当前商品结果，请先升级 Collector 后再试",
+}
+
+
+async def current_product(platform: str, url: str) -> dict[str, Any]:
+    """按平台 + 商品链接读已有成功结果，不创建任务、不访问平台。
+
+    - 有结果：`available=True`，带 job（含实际执行会话）与 result
+    - 没有结果：collector 返回 404 `product_not_found` → `available=False, supported=True`
+    - 版本不支持（旧版没有该路由，404 但不是 product_not_found，或 405）→ `supported=False`
+    - 网络／鉴权异常：照常抛错，**不能被当成「没有结果」而自动新建采集**
+    """
+    canonical = canonical_offer_url(url)
+    try:
+        async with _client() as client:
+            data = await client.current_product(platform=platform, url=canonical)
+    except _UNAVAILABLE as exc:
+        raise CaptureServiceUnavailable(str(exc)) from exc
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status == 404:
+            if _error_reason(exc) == "product_not_found":
+                return {"available": False, "supported": True, "job": None, "result": None}
+            return dict(_NOT_SUPPORTED)
+        if status == 405:
+            return dict(_NOT_SUPPORTED)
+        raise CustomException(msg=_http_message(exc, "查询当前商品结果")) from exc
+    except ValueError as exc:
+        raise CustomException(msg=f"查询当前商品结果参数不被采集服务接受：{exc}") from exc
+    payload = data if isinstance(data, dict) else {}
+    return {
+        "available": payload.get("result") is not None,
+        "supported": True,
+        "job": payload.get("job"),
+        "result": payload.get("result"),
+    }

@@ -25,3 +25,10 @@ class JobSubmitSchema(BaseModel):
         default=False,
         description="重新采集：不复用上次结果（换一个幂等键，让 collector 重新访问 1688）",
     )
+
+
+class CurrentProductSchema(BaseModel):
+    """按「平台 + 商品链接」读取已有成功结果；不含会话名（handoff 第 1 条）。"""
+
+    platform: str = Field(min_length=1, max_length=32, description="平台，本期固定 1688")
+    url: str = Field(min_length=10, max_length=2048, description="1688 商品详情链接")

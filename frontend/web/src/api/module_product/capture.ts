@@ -11,7 +11,18 @@ export interface CaptureCapabilities {
   platforms?: string[];
   session_name?: string;
   protocol_version?: number;
+  /** Collector 是否提供 current_product（false／缺省表示版本不满足） */
+  current_product_lookup?: boolean;
   degraded?: boolean;
+  message?: string;
+}
+
+/** 当前商品结果：普通读取用，不创建任务；没有结果时 available=false。 */
+export interface CurrentProductResult {
+  available: boolean;
+  supported: boolean;
+  job?: CaptureJob | null;
+  result?: CaptureJobResult | null;
   message?: string;
 }
 
@@ -175,6 +186,16 @@ const CaptureSessionAPI = {
       url: `${SESSION_API_PATH}/job`,
       method: "post",
       timeout: 20000,
+      data,
+    });
+  },
+
+  /** 普通读取：优先复用已有成功结果，不传会话名、不创建任务。 */
+  currentProduct(data: { platform: string; url: string }) {
+    return request<ApiResponse<CurrentProductResult>>({
+      url: `${SESSION_API_PATH}/current-product`,
+      method: "post",
+      timeout: 15000,
       data,
     });
   },

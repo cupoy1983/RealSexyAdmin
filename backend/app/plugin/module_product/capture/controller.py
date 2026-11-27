@@ -15,7 +15,7 @@ from app.core.dependencies import AuthPermission
 from app.core.router_class import OperationLogRoute
 
 from . import service
-from .schema import JobSubmitSchema, SessionCheckSchema, SessionScopeSchema
+from .schema import CurrentProductSchema, JobSubmitSchema, SessionCheckSchema, SessionScopeSchema
 
 SessionRouter = APIRouter(route_class=OperationLogRoute, prefix="/capture/session", tags=["平台采集会话"])
 Auth = Annotated[AuthSchema, Security(AuthPermission(["module_product:capture:session"]))]
@@ -70,6 +70,15 @@ async def entry_controller(
     operation_id: Annotated[str, Path(min_length=1, description="操作标识")],
 ) -> JSONResponse:
     return SuccessResponse(data=await service.entry(operation_id), msg="领取接管入口成功")
+
+
+@SessionRouter.post("/current-product", summary="查询当前商品结果（普通读取，不创建任务）", response_model=ResponseSchema[dict])
+async def current_product_controller(
+    auth: Auth,
+    data: Annotated[CurrentProductSchema, Body()],
+) -> JSONResponse:
+    result = await service.current_product(platform=data.platform, url=data.url)
+    return SuccessResponse(data=result, msg="查询当前商品结果成功")
 
 
 @SessionRouter.post("/job", summary="提交 1688 采集任务（单条）", response_model=ResponseSchema[dict])

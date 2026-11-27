@@ -209,12 +209,106 @@ def test_capture_session_routes_registered(test_client: TestClient, auth_headers
         ("get", PREFIX),
         ("post", f"{PREFIX}/check"),
         ("post", f"{PREFIX}/access"),
+        ("post", f"{PREFIX}/current-product"),
         ("post", f"{PREFIX}/job"),
         ("get", f"{PREFIX}/job/{'b' * 32}"),
         ("get", f"{PREFIX}/job/{'b' * 32}/result"),
         ("get", f"{PREFIX}/operation/{'a' * 32}"),
         ("post", f"{PREFIX}/operation/{'a' * 32}/entry"),
     ]
-    with patch.object(service, "_run", unavailable):
+    with patch.object(service, "_run", unavailable), patch.object(service, "_client", unavailable):
         for method, path in cases:
             assert_route(test_client, method, path, auth=auth_headers)
+
+
+def test_current_product_distinguishes_not_found_from_unsupported() -> None:
+    """handoff 第 1／2 条：只有 product_not_found 才按「没有结果」处理；
+    旧版 Collector 没有该路由（404 非 JSON／405）要单独报版本不满足，不能被当成没商品而自动新建采集。"""
+    import asyncio
+
+    import httpx
+
+    class FailingClient:
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+
+        async def current_product(self, **_kwargs):
+            raise self.error
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class OkClient:
+        def __init__(self) -> None:
+            self.seen: dict[str, str] = {}
+
+        async def current_product(self, *, platform, url):
+            self.seen = {"platform": platform, "url": url}
+            return {
+                "job": {"job_id": "a" * 32, "session_name": "acc-1"},
+                "result": {"title": "样例商品"},
+            }
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    def http_error(status: int, **kwargs) -> httpx.HTTPStatusError:
+        request = httpx.Request("POST", "https://collector.test/collector/v1/products/current")
+        response = httpx.Response(status, request=request, **kwargs)
+        return httpx.HTTPStatusError("boom", request=request, response=response)
+
+    def run(client) -> dict:
+        with patch.object(service, "_client", lambda: client):
+            return asyncio.run(
+                service.current_product("1688", "https://detail.1688.com/offer/123456.html?spm=x")
+            )
+
+    not_found = run(FailingClient(
+        http_error(404, json={"code": 404, "msg": "product_not_found", "data": None})
+    ))
+    assert not_found["available"] is False
+    assert not_found["supported"] is True
+
+    old_version = run(FailingClient(http_error(404, text="<html>not found</html>")))
+    assert old_version["supported"] is False
+    assert "版本不满足" in (old_version["message"] or "")
+
+    no_route = run(FailingClient(http_error(405, text="")))
+    assert no_route["supported"] is False
+
+    ok_client = OkClient()
+    found = run(ok_client)
+    assert found["available"] is True
+    assert found["job"]["session_name"] == "acc-1"
+    assert found["result"]["title"] == "样例商品"
+    # 入口链接带 query 也要规范化后再查，保证和 collector 的 scope 一致
+    assert ok_client.seen["url"] == "https://detail.1688.com/offer/123456.html"
+
+
+def test_current_product_network_error_is_not_empty_result() -> None:
+    """网络/鉴权异常照常抛错，不能被前端当成「没有结果」而自动新建采集。"""
+    import asyncio
+
+    import httpx
+
+    class DownClient:
+        async def current_product(self, **_kwargs):
+            raise httpx.ConnectError("collector down")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    with patch.object(service, "_client", lambda: DownClient()):
+        with pytest.raises(service.CaptureServiceUnavailable):
+            asyncio.run(
+                service.current_product("1688", "https://detail.1688.com/offer/123456.html")
+            )

@@ -222,6 +222,7 @@ import CaptureSessionAPI, {
   type CaptureSessionOperation,
   type CaptureSessionScope,
   type CaptureSessionStatus,
+  type CurrentProductResult,
 } from "@/api/module_product/capture";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
@@ -309,6 +310,8 @@ function rememberLatestJob(url: string, jobId: string, sessionName?: string) {
   }
 }
 const jobError = ref("");
+// Collector 是否提供 current_product：false 时普通采集直接提示版本不满足，不偷偷新建任务
+const currentProductLookup = ref<boolean | null>(null);
 const publishBusy = ref(false);
 const publishForm = reactive<{
   seller_cat_cid?: number;
@@ -544,10 +547,20 @@ async function refreshCapabilities(current: string) {
     const caps: CaptureCapabilities = res.data.data ?? {};
     const name = caps.session_name || FALLBACK_SESSION_NAME;
     sessionNameOptions.value = Array.from(new Set([name, current].filter(Boolean)));
+    currentProductLookup.value = caps.current_product_lookup ?? null;
     if (caps.degraded) errorText.value = caps.message || "采集服务不可用，稍后重试，不直接判为掉线";
   } catch {
     errorText.value = "采集能力读取失败，会话状态仍可单独查询";
   }
+}
+
+const OFFER_URL_RE = /^https?:\/\/(?:detail|m)\.1688\.com\/offer\/([1-9][0-9]{0,19})\.html(?:[?#].*)?$/i;
+
+/** 和 collector 的 scope 保持一致：同一个商品的不同参数链接视为同一份结果。 */
+function canonicalUrl(raw: string): string {
+  const text = raw.trim();
+  const matched = OFFER_URL_RE.exec(text);
+  return matched ? `https://detail.1688.com/offer/${matched[1]}.html` : text;
 }
 
 /** 轮询操作进度；检查与登录共用，最长约 90 秒（后端检查上限 75 秒）。关闭弹框即中断。 */
@@ -674,6 +687,33 @@ async function tryFetchJobResult(id: string): Promise<boolean> {
     if (data) fillPublish(data);
     return Boolean(data);
   } catch {
+    if (job.value?.job_id !== id) return false;
+    // 旧任务结果被后面的采集覆盖（410 result_superseded）或读取失败：
+    // 按商品读 current 拿最新结果，不新建采集（handoff 第 2 条）。
+    return await loadCurrentFallback(id);
+  }
+}
+
+/** 旧任务结果已被覆盖时，按「平台 + 链接」读当前结果；读不到就返回 false 交给上层提示。 */
+async function loadCurrentFallback(id: string): Promise<boolean> {
+  const url = canonicalUrl(jobUrl.value);
+  if (!url) return false;
+  try {
+    const data = (
+      await CaptureSessionAPI.currentProduct({
+        platform: scope.value?.platform ?? "1688",
+        url,
+      })
+    ).data.data;
+    if (!data?.available || !data.result) return false;
+    jobResult.value = data.result;
+    fillPublish(data.result);
+    if (data.job?.job_id && data.job.job_id !== id) {
+      job.value = data.job;
+      rememberLatestJob(url, data.job.job_id, data.job.session_name);
+    }
+    return true;
+  } catch {
     return false;
   }
 }
@@ -706,9 +746,63 @@ async function pollJob(id: string) {
   jobError.value = "采集超时（超过 5 分钟），请稍后重试";
 }
 
+/**
+ * handoff 第 1／2 条：普通读取优先复用已有成功结果。
+ * 返回 true 表示已处理（已展示结果或已给出提示），调用方不再提交采集；
+ * 返回 false 表示确认「没有结果」，可以走新采集。
+ */
+async function loadCurrentProduct(url: string, seq: number): Promise<boolean> {
+  if (currentProductLookup.value === false) {
+    errorText.value = "采集服务版本不满足：不支持查询当前商品结果，请先升级 Collector 后再试";
+    if (seq === submitSeq) jobBusy.value = false;
+    return true;
+  }
+  let data: CurrentProductResult | undefined;
+  try {
+    data = (
+      await CaptureSessionAPI.currentProduct({
+        platform: scope.value?.platform ?? "1688",
+        url,
+      })
+    ).data.data;
+  } catch {
+    // 网络／鉴权失败不能被当成「没有结果」，否则会偷偷新建采集
+    if (seq === submitSeq) {
+      jobError.value = "查询已有商品结果失败，请稍后重试；不会因此新建采集任务";
+      jobBusy.value = false;
+    }
+    return true;
+  }
+  if (seq !== submitSeq) return true;
+  if (!data?.supported) {
+    errorText.value =
+      data?.message || "采集服务版本不满足：不支持查询当前商品结果，请先升级 Collector";
+    jobBusy.value = false;
+    return true;
+  }
+  if (!data.available || !data.result) return false; // 确认没有结果，交给新采集
+
+  const meta = data.job ?? null;
+  job.value = meta ?? {
+    job_id: "",
+    platform: scope.value?.platform ?? "1688",
+    url,
+    session_name: "",
+    state: "succeeded",
+    replayed: true,
+  };
+  jobResult.value = data.result;
+  fillPublish(data.result);
+  resultUrl.value = url;
+  if (meta?.job_id) rememberLatestJob(url, meta.job_id, meta.session_name);
+  jobBusy.value = false;
+  startCacheHold();
+  return true;
+}
+
 async function handleSubmitJob(refresh = false) {
   if (!scope.value || !jobUrl.value.trim()) return;
-  const url = jobUrl.value.trim();
+  const url = canonicalUrl(jobUrl.value);
   const seq = ++submitSeq;
   stopCacheHold();
   jobBusy.value = true;
@@ -722,8 +816,14 @@ async function handleSubmitJob(refresh = false) {
     resultUrl.value = "";
   }
   try {
-    // 同链接再点「开始采集」时不要再提交：固定幂等键永远拿回第一次采集的结果，
-    // 会把重新采集得到的正确数据盖回旧的。这里直接复用这个链接最近一次的任务。
+    // 普通「开始采集」先按商品读已有成功结果，不创建任务；重新采集（refresh）直接跳过，
+    // 必须产生新一轮实际采集（handoff 第 2 条）。
+    if (!refresh) {
+      const handled = await loadCurrentProduct(url, seq);
+      if (seq !== submitSeq) return;
+      if (handled) return;
+    }
+    // current 没有结果时的本地兜底：复用这个链接最近一次任务，避免固定幂等键把旧结果拉回来。
     const known = refresh ? undefined : latestJobByUrl.get(url);
     if (known) {
       // 本地记住的任务必然是采成功过的：直接取结果，一次请求搞定，
