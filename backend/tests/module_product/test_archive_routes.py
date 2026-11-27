@@ -12,8 +12,8 @@ def test_archive_routes_registered(test_client: TestClient, auth_headers: dict[s
     cases = [
         ("get", f"{PREFIX}/root-cats"),
         ("get", f"{PREFIX}/cat-tree"),
+        ("get", f"{PREFIX}/sync-status"),
         ("get", f"{PREFIX}/list"),
-        ("get", f"{PREFIX}/detail/1"),
         ("post", f"{PREFIX}/manual-sync"),
         ("put", f"{PREFIX}/update/1"),
         ("delete", f"{PREFIX}/delete/1"),

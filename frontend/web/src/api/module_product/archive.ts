@@ -157,13 +157,6 @@ const ArchiveAPI = {
     });
   },
 
-  detailItem(id: number) {
-    return request<ApiResponse<ArchiveItem>>({
-      url: `${ARCHIVE_API_PATH}/detail/${id}`,
-      method: "get",
-    });
-  },
-
   manualSync(root_cid: number) {
     // 页面自己会提示「同步完成：N 个商品」，关掉请求层的自动成功提示，否则一次两条
     const config: ExtendedRequestConfig = {

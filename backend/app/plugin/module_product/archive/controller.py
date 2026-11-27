@@ -81,17 +81,6 @@ async def get_item_list_controller(
     return SuccessResponse(data=result, msg="查询商品档案成功")
 
 
-@ArchiveRouter.get("/detail/{id}", summary="商品档案详情（含规格）", response_model=ResponseSchema[ItemOutSchema])
-async def get_item_detail_controller(
-    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:detail"]))],
-    db: Annotated[AsyncSession, Depends(db_getter)],
-    redis: Annotated[Redis, Depends(redis_getter)],
-    id: Annotated[int, Path(description="商品本地ID", ge=1)],
-) -> JSONResponse:
-    result = await ProductArchiveService(auth, db, redis).detail(id=id)
-    return SuccessResponse(data=result, msg="查询商品详情成功")
-
-
 @ArchiveRouter.post("/manual-sync", summary="手动同步选中根类目的商品与分类", response_model=ResponseSchema[SyncResultSchema])
 async def manual_sync_controller(
     auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:sync"]))],

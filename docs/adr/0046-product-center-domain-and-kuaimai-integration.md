@@ -159,7 +159,7 @@
 
     **（h）末级类目来源（商品A31）。** `seller_cat_cid` 就是快麦类目 cid，本仓 `epc_seller_cat` 已有；采集结果到达时**和新增商品一样处理**——由本仓从自己的类目表取末级 cid 并据此推断编码前缀（决策 7），collector 不传 cid、不做类目映射。设计文档 7.3 的 C5 就此收口。
 
-    **（i）既有问题不动（商品A33）。** `/product/archive/detail/{id}` 对新建商品会因 `ItemOutSchema` 的 `created_by`／`updated_by` 懒加载抛 `MissingGreenlet`；前端未调用该接口，本轮不修、记为已知问题。
+    **（i）detail 接口已删除（商品A33，2026-11-27 改判）。** 原 `/product/archive/detail/{id}` 因 `ItemOutSchema` 的 `created_by`／`updated_by` 懒加载抛 `MissingGreenlet`，一直记为已知问题。核实后确认：前端**零调用**，列表接口 `/list` 已经返回同样的 `skus` 与 `cat_paths`，该接口属冗余。故删除路由、`ProductArchiveService.detail()`、前端 `detailItem()` 以及 `module_product:archive:detail` 权限点配置（历史菜单记录另行软删，同步脚本只增不删）。
 
 15. **采集结果先人工确认再发布**（商品A42，2026-11-26 晚间拍板，修订决策 13a 的「直接进快麦、不预览」）：
 

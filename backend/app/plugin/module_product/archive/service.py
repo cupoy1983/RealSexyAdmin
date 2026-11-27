@@ -187,14 +187,6 @@ class ProductArchiveService:
         await self._fill_details(result.items)
         return result
 
-    async def detail(self, id: int) -> ItemOutSchema:
-        obj = await self.db.get(ItemModel, id)
-        if obj is None or obj.is_deleted:
-            raise CustomException(msg="该商品不存在或已停用")
-        out = ItemOutSchema.model_validate(obj)
-        await self._fill_details([out])
-        return out
-
     async def sync(self, root_cid: int) -> dict[str, Any]:
         result = await manual_sync(self.auth, self.db, self.redis, root_cid)
         # 商品A17：同步重建后按本次落库的存量商品编码自动补齐叶子类目前缀（幂等、只填空）。
