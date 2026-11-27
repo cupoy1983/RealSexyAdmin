@@ -487,16 +487,86 @@ const leafCats = computed<LeafCat[]>(() => {
   return out;
 });
 
+/**
+ * 商品A54：一级根类目优先用本地副本（同步过的根都在这儿），
+ * 不再每次打开页面都打快麦实时接口；只有本地为空（从未同步过）才回退拉一次。
+ */
 async function loadRootCats() {
   try {
-    const res = await ArchiveAPI.listRemoteRootCats();
+    const res = await ArchiveAPI.listRootCats();
     rootCats.value = res.data.data ?? [];
-    if (!rootCats.value.length) {
-      ElMessage.warning("快麦未返回可同步的一级根类目");
-    }
   } catch {
     rootCats.value = [];
-    ElMessage.error("拉取快麦一级类目失败，请稍后重试");
+  }
+  if (!rootCats.value.length) {
+    try {
+      const remote = await ArchiveAPI.listRemoteRootCats();
+      rootCats.value = remote.data.data ?? [];
+      if (!rootCats.value.length) {
+        ElMessage.warning("快麦未返回可同步的一级根类目");
+      }
+    } catch {
+      rootCats.value = [];
+      ElMessage.error("拉取快麦一级类目失败，请稍后重试");
+    }
+  }
+  // 只有一个维护根时默认选中，省得用户每次都要在下拉里点一下
+  if (!selectedRootCid.value && rootCats.value.length) {
+    const preferred =
+      rootCats.value.find((item) => (item.name ?? "").includes("成人用品")) ?? rootCats.value[0];
+    selectedRootCid.value = preferred?.cid;
+  }
+}
+
+const AUTO_SYNC_DATE_KEY = "product_archive_auto_sync_date";
+
+function todayKey(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * 商品A54：每天第一次打开页面自动同步一次（本期只维护「成人用品」根，商品A53）。
+ * 当天已跑过（不论成败）不再重复，避免刷新页面反复打快麦。
+ */
+async function autoSyncIfStale() {
+  const today = todayKey();
+  try {
+    if (localStorage.getItem(AUTO_SYNC_DATE_KEY) === today) return;
+  } catch {
+    return;
+  }
+  let stale = false;
+  try {
+    stale = Boolean((await ArchiveAPI.getSyncStatus()).data.data?.stale);
+  } catch {
+    return; // 状态查不到就不自动同步，留给用户手动点
+  }
+  if (!stale) return;
+  const target =
+    rootCats.value.find((item) => (item.name ?? "").includes("成人用品")) ?? rootCats.value[0];
+  const rootCid = target?.cid;
+  if (!rootCid) return; // 本地没有根，等用户在同步下拉里手动选
+  try {
+    localStorage.setItem(AUTO_SYNC_DATE_KEY, today);
+  } catch {
+    /* 存不进就只在本次会话生效 */
+  }
+  syncLoading.value = true;
+  try {
+    const res = await ArchiveAPI.manualSync(rootCid);
+    ElMessage.success(`已自动同步：${res.data.data?.item_count ?? 0} 个商品`);
+    selectedRootCid.value = rootCid;
+    selectedCatCid.value = undefined;
+    selectedCatName.value = "";
+    query.page_no = 1;
+    await Promise.all([loadRootCats(), loadTree(), loadData()]);
+  } catch {
+    /* 失败提示由请求层统一弹出，当天不再自动重试 */
+  } finally {
+    syncLoading.value = false;
   }
 }
 
@@ -701,6 +771,7 @@ function countRealLeafCats(paths: string[]): number {
 
 function handleEdit(row: ArchiveItem) {
   if (!row.id) return;
+  void warnIfStale();
   editingId.value = row.id;
   editingCatPaths.value = row.cat_paths ?? [];
   realLeafCount.value = countRealLeafCats(row.cat_paths ?? []);
@@ -745,19 +816,41 @@ async function submitEdit() {
   }
 }
 
+/**
+ * 商品A52：同步是手工低频动作（每天点一次），编辑前提醒一次，不阻断编辑。
+ * 查询失败按「不知道」处理，不弹提示、不拦操作。
+ */
+async function warnIfStale() {
+  try {
+    const data = (await ArchiveAPI.getSyncStatus()).data.data;
+    if (!data?.stale) return;
+    const text = data.last_success_at
+      ? `商品数据已 ${Math.round(data.hours_since ?? 0)} 小时未同步，建议先点「同步」再编辑`
+      : "还没有同步过快麦商品数据，建议先点「同步」再编辑";
+    ElMessage.warning(text);
+  } catch {
+    /* 同步状态查不到不影响编辑 */
+  }
+}
+
 async function handleDelete(row: ArchiveItem) {
   if (!row.id) return;
-  await ElMessageBox.confirm(
-    "快麦无删除接口，本操作将停用该商品，且会影响下面所有规格的状态。确认继续？",
-    "停用确认",
-    { type: "warning", confirmButtonText: "确认停用", cancelButtonText: "取消" }
-  );
+  try {
+    await ElMessageBox.confirm(
+      "快麦无删除接口，本操作将停用该商品，且会影响下面所有规格的状态。确认继续？",
+      "停用确认",
+      { type: "warning", confirmButtonText: "确认停用", cancelButtonText: "取消" }
+    );
+  } catch {
+    return; // 商品A44：用户取消，静默返回，不往控制台丢 unhandled rejection
+  }
   await ArchiveAPI.deactivateItem(row.id);
   await loadData();
 }
 
 onMounted(async () => {
   await Promise.all([loadRootCats(), loadTree(), loadData()]);
+  void autoSyncIfStale();
 });
 </script>
 

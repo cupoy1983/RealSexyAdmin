@@ -333,35 +333,57 @@ async def _rebuild(
     db.add(batch)
     await db.flush()
 
-    # 管理员在类目上配的编码前缀是本地配置，不随快麦副本重建丢失：删除前按 cid 留存，重建时回填。
-    prefix_by_cid = dict(
-        (
-            await db.execute(
-                select(SellerCatModel.cid, SellerCatModel.code_prefix).where(
-                    SellerCatModel.code_prefix != ""
-                )
+    node_by_cid = {n["cid"]: n for n in nodes}
+
+    # ---- 类目：按 cid 增量 upsert，不删表（商品A48） ----
+    existing_cats = {
+        c.cid: c
+        for c in (
+            await db.scalars(
+                select(SellerCatModel).where(SellerCatModel.cid.in_(list(node_by_cid)))
             )
         ).all()
-    )
+    }
+    for cid, node in node_by_cid.items():
+        cat = existing_cats.get(cid)
+        if cat is None:
+            db.add(SellerCatModel(
+                cid=cid, parent_cid=node["parent_cid"], name=node["name"],
+                level=node["level"], full_name_path=node["full_name_path"],
+                sort_order=node["sort_order"], code_prefix="",
+                root_cid=node["root_cid"], source=node["source"], is_inferred=node["is_inferred"],
+                km_created=node["km_created"], km_modified=node["km_modified"],
+                created_id=uid, updated_id=uid,
+            ))
+            continue
+        # 已存在：只更新快麦回传字段，管理员的 code_prefix 不在覆盖列表里，天然保留
+        cat.parent_cid = node["parent_cid"]
+        cat.name = node["name"]
+        cat.level = node["level"]
+        cat.full_name_path = node["full_name_path"]
+        cat.sort_order = node["sort_order"]
+        cat.root_cid = node["root_cid"]
+        cat.source = node["source"]
+        cat.is_inferred = node["is_inferred"]
+        cat.km_created = node["km_created"]
+        cat.km_modified = node["km_modified"]
+        cat.updated_id = uid
 
-    # 保质期只写快麦、读接口不回显：删除前按 outerId 留存本地已填值，重建时回填，避免同步冲掉。
-    period_by_outer = dict(
-        (
-            await db.execute(
-                select(ItemModel.outer_id, ItemModel.period_cast).where(
-                    ItemModel.period_cast.is_not(None)
-                )
+    # 本次根范围内、快麦已经没有的类目物理删（含补链推断节点）；其他根不动
+    stale_cids = [
+        c.cid
+        for c in (
+            await db.scalars(
+                select(SellerCatModel).where(SellerCatModel.root_cid == root_cid)
             )
         ).all()
-    )
+        if c.cid not in node_by_cid
+    ]
+    if stale_cids:
+        await db.execute(delete(SellerCatModel).where(SellerCatModel.cid.in_(stale_cids)))
+    await db.flush()
 
-    # 单事务整体重建：先清全部从属副本，再写本次根子树（设计文档第五节）
-    await db.execute(delete(ItemSkuModel))
-    await db.execute(delete(ItemSellerCatModel))
-    await db.execute(delete(ItemModel))
-    await db.execute(delete(SellerCatModel))
-
-    # 辅助字典单独 upsert，不随重建删除
+    # 辅助字典单独 upsert，不随同步删除
     existing_kmids = set((await db.scalars(select(ClassifyDictModel.km_id))).all())
     for c in classifies:
         if not isinstance(c, dict):
@@ -378,20 +400,8 @@ async def _rebuild(
             created_id=uid, updated_id=uid,
         ))
 
-    for node in nodes:
-        db.add(SellerCatModel(
-            cid=node["cid"], parent_cid=node["parent_cid"], name=node["name"],
-            level=node["level"], full_name_path=node["full_name_path"],
-            sort_order=node["sort_order"],
-            code_prefix=prefix_by_cid.get(node["cid"], ""),
-            root_cid=node["root_cid"], source=node["source"], is_inferred=node["is_inferred"],
-            km_created=node["km_created"], km_modified=node["km_modified"],
-            created_id=uid, updated_id=uid,
-        ))
-    await db.flush()
-
-    node_by_cid = {n["cid"]: n for n in nodes}
-    item_count = 0
+    # ---- 商品：按 outer_id 增量 upsert，id 全程不变（商品A48） ----
+    incoming: list[tuple[dict[str, Any], str, int, list[list[str]]]] = []
     for raw in items:
         if not isinstance(raw, dict):
             continue
@@ -402,6 +412,29 @@ async def _rebuild(
         paths = [p for p in _fullname_paths(raw) if p and p[0] == root_name]
         if not paths:
             continue  # B3：未选中根的商品不落库
+        incoming.append((raw, outer_id, sys_item_id, paths))
+    incoming_outers = {entry[1] for entry in incoming}
+
+    existing_items: dict[str, ItemModel] = {
+        i.outer_id: i
+        for i in (
+            await db.scalars(select(ItemModel).where(ItemModel.root_cid == root_cid))
+        ).all()
+    }
+    if incoming_outers:
+        # 跨根历史记录也按 outer_id 兜住，避免撞 uk_epc_item_outer_id
+        for row in (
+            await db.scalars(
+                select(ItemModel).where(ItemModel.outer_id.in_(incoming_outers))
+            )
+        ).all():
+            existing_items.setdefault(row.outer_id, row)
+
+    entries: list[tuple[ItemModel, list[list[str]], dict[str, Any]]] = []
+    for raw, outer_id, sys_item_id, paths in incoming:
+        item = existing_items.get(outer_id)
+        if item is not None and item.pub_state in ("pending", "committed"):
+            continue  # 正在写回快麦，本地是唯一真相：整行跳过，连 SKU／路径都不碰
 
         extend = _json_load(raw.get("extendPics"))
         if isinstance(extend, str):
@@ -409,48 +442,126 @@ async def _rebuild(
         if not isinstance(extend, list):
             extend = None
 
-        item = ItemModel(
-            sys_item_id=sys_item_id, outer_id=outer_id,
-            title=str(raw.get("title") or ""),
-            pic_path=raw.get("picPath"),
-            extend_pics=extend,
-            price_output=_to_float(raw.get("priceOutput")),
-            purchase_price=_to_float(raw.get("purchasePrice")),
-            weight=_to_float(raw.get("weight")),
-            # 快麦读接口不回显 periodCast：同步重建不覆盖，保留本地已有的手工值。
-            period_cast=period_by_outer.get(outer_id),
-            item_request_type=_to_int(raw.get("itemRequestType"), 0) or None,
-            active_status=_to_int(raw.get("activeStatus"), 1),
-            cat_id=_to_int(raw.get("catId"), 0) or None,
-            classify_snapshot=_json_load(raw.get("classify")),
-            seller_cats_snapshot=raw.get("sellerCats") if isinstance(raw.get("sellerCats"), list) else None,
-            root_cid=root_cid, sync_batch_id=batch_id,
-            km_created=_to_ts(raw.get("created")), km_modified=_to_ts(raw.get("modified")),
-            pub_state="idle", status=0,
-            created_id=uid, updated_id=uid,
-        )
-        db.add(item)
-        await db.flush()
+        values: dict[str, Any] = {
+            "sys_item_id": sys_item_id,
+            "title": str(raw.get("title") or ""),
+            "pic_path": raw.get("picPath"),
+            "extend_pics": extend,
+            "price_output": _to_float(raw.get("priceOutput")),
+            "purchase_price": _to_float(raw.get("purchasePrice")),
+            "weight": _to_float(raw.get("weight")),
+            # 快麦读接口不回显 periodCast：不写这一列，本地手工值自然保留
+            "item_request_type": _to_int(raw.get("itemRequestType"), 0) or None,
+            "active_status": _to_int(raw.get("activeStatus"), 1),
+            "cat_id": _to_int(raw.get("catId"), 0) or None,
+            "classify_snapshot": _json_load(raw.get("classify")),
+            "seller_cats_snapshot": raw.get("sellerCats") if isinstance(raw.get("sellerCats"), list) else None,
+            "root_cid": root_cid,
+            "sync_batch_id": batch_id,
+            "km_created": _to_ts(raw.get("created")),
+            "km_modified": _to_ts(raw.get("modified")),
+            "status": 0,
+            "is_deleted": False,
+        }
+        if item is None:
+            item = ItemModel(
+                outer_id=outer_id, pub_state="idle",
+                created_id=uid, updated_id=uid, **values,
+            )
+            db.add(item)
+        else:
+            for key, value in values.items():
+                setattr(item, key, value)
+            item.updated_id = uid
+            item.pub_state = "idle"  # 同步一次＝解锁一次编辑（商品A52）
+        entries.append((item, paths, raw))
 
+    await db.flush()  # 批量拿新建商品的自增 id，避免逐条 flush
+
+    touched_ids = [item.id for item, _, _ in entries]
+    existing_skus: dict[tuple[int, str], ItemSkuModel] = {}
+    existing_paths: dict[tuple[int, str], ItemSellerCatModel] = {}
+    if touched_ids:
+        for row in (
+            await db.scalars(
+                select(ItemSkuModel).where(ItemSkuModel.item_id.in_(touched_ids))
+            )
+        ).all():
+            existing_skus[(row.item_id, row.sku_outer_id)] = row
+        for row in (
+            await db.scalars(
+                select(ItemSellerCatModel).where(ItemSellerCatModel.item_id.in_(touched_ids))
+            )
+        ).all():
+            existing_paths[(row.item_id, row.full_name_path)] = row
+
+    stale_sku_ids: list[int] = []
+    stale_path_ids: list[int] = []
+    for item, paths, raw in entries:
+        # 路径：按 (item_id, full_name_path) upsert
+        keep_paths: set[str] = set()
         for ordinal, names in enumerate(paths):
             leaf_key = "/".join(names)
-            leaf = next((n for cid, n in node_by_cid.items() if n["full_name_path"] == leaf_key), None)
+            leaf = next((n for n in node_by_cid.values() if n["full_name_path"] == leaf_key), None)
             if leaf is None:
-                leaf = next((n for cid, n in node_by_cid.items() if n["name"] == names[-1]), None)
-            db.add(ItemSellerCatModel(
-                item_id=item.id,
-                seller_cat_cid=leaf["cid"] if leaf else _inferred_cid(leaf_key),
-                full_name_path=json.dumps(names, ensure_ascii=False),
-                ordinal=ordinal, is_leaf=True,
-            ))
+                leaf = next((n for n in node_by_cid.values() if n["name"] == names[-1]), None)
+            full_name = json.dumps(names, ensure_ascii=False)
+            keep_paths.add(full_name)
+            leaf_cid = leaf["cid"] if leaf else _inferred_cid(leaf_key)
+            row = existing_paths.get((item.id, full_name))
+            if row is None:
+                db.add(ItemSellerCatModel(
+                    item_id=item.id,
+                    seller_cat_cid=leaf_cid,
+                    full_name_path=full_name,
+                    ordinal=ordinal, is_leaf=True,
+                ))
+            else:
+                row.seller_cat_cid = leaf_cid
+                row.ordinal = ordinal
+                row.is_leaf = True
+        for (item_id, full_name), row in existing_paths.items():
+            if item_id == item.id and full_name not in keep_paths:
+                stale_path_ids.append(row.id)
 
+        # SKU：按 (item_id, sku_outer_id) upsert
+        keep_skus: set[str] = set()
         for ordinal, raw_sku in enumerate(raw.get("skus") or []):
             fields = _sku_fields(raw_sku)
             if fields is None:
                 continue
-            db.add(ItemSkuModel(item_id=item.id, ordinal=ordinal, **fields))
-        item_count += 1
+            code = fields["sku_outer_id"]
+            if code in keep_skus:
+                continue  # 快麦返回重复编码时只取第一条，避免撞唯一键
+            keep_skus.add(code)
+            row = existing_skus.get((item.id, code))
+            if row is None:
+                db.add(ItemSkuModel(item_id=item.id, ordinal=ordinal, **fields))
+            else:
+                for key, value in fields.items():
+                    setattr(row, key, value)
+                row.ordinal = ordinal
+        for (item_id, code), row in existing_skus.items():
+            if item_id == item.id and code not in keep_skus:
+                stale_sku_ids.append(row.id)
 
+    if stale_sku_ids:
+        await db.execute(delete(ItemSkuModel).where(ItemSkuModel.id.in_(stale_sku_ids)))
+    if stale_path_ids:
+        await db.execute(delete(ItemSellerCatModel).where(ItemSellerCatModel.id.in_(stale_path_ids)))
+
+    # 本次根范围内、快麦已经没有的商品物理删（写回中的跳过；子表一并删，不依赖 DB 外键）
+    stale_item_ids = [
+        row.id
+        for outer_id, row in existing_items.items()
+        if outer_id not in incoming_outers and row.pub_state not in ("pending", "committed")
+    ]
+    if stale_item_ids:
+        await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id.in_(stale_item_ids)))
+        await db.execute(delete(ItemSellerCatModel).where(ItemSellerCatModel.item_id.in_(stale_item_ids)))
+        await db.execute(delete(ItemModel).where(ItemModel.id.in_(stale_item_ids)))
+
+    item_count = len(entries)
     batch.status = "success"
     batch.item_count = item_count
     batch.cat_count = len(nodes)

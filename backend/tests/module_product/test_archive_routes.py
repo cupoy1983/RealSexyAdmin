@@ -156,3 +156,143 @@ def test_auto_prefix_and_create_under_parent_cat(
     )
     assert linked.status_code == 200, linked.text
     assert any(row["outer_id"] == "ZZT003" for row in linked.json()["data"]["items"])
+
+
+def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient) -> None:
+    """商品A48：同步按业务键增量 upsert，重复同步不换商品 id；快麦已删的物理删。"""
+    _ = test_client  # 只借用 fixture 的建表副作用
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from sqlalchemy import delete as sa_delete
+    from sqlalchemy import select
+
+    from app.core.database import async_db_session
+    from app.plugin.module_product.archive import kuaimai_sync
+    from app.plugin.module_product.archive.model import (
+        ItemModel,
+        ItemSellerCatModel,
+        ItemSkuModel,
+        SellerCatModel,
+    )
+
+    root_cid, mid_cid, leaf_cid = 910001, 910002, 910003
+
+    cats = [
+        {"cid": root_cid, "parentCid": 0, "name": "同步根"},
+        {"cid": mid_cid, "parentCid": root_cid, "name": "同步父"},
+        {"cid": leaf_cid, "parentCid": mid_cid, "name": "同步叶"},
+    ]
+
+    def make_item(outer_id: str, sys_id: int, title: str, skus: list[dict]) -> dict:
+        return {
+            "outerId": outer_id,
+            "sysItemId": sys_id,
+            "title": title,
+            "activeStatus": 1,
+            "itemRequestType": 0,
+            "sellerCats": [{"fullName": '["同步根","同步父","同步叶"]'}],
+            "skus": skus,
+        }
+
+    sku_default = {"skuOuterId": "INC001-01", "propertiesName": "默认", "activeStatus": 1}
+    batch_first = [
+        make_item("INC001", 930001, "商品一", [sku_default]),
+        make_item("INC002", 930002, "商品二", []),
+    ]
+    batch_second = [
+        make_item("INC001", 930001, "商品一改名", [
+            sku_default,
+            {"skuOuterId": "INC001-02", "propertiesName": "红色", "activeStatus": 1},
+        ]),
+        make_item("INC003", 930003, "商品三", []),
+    ]
+
+    class FakeClient:
+        payload: list[dict] = batch_first
+
+        def __init__(self, redis) -> None:
+            self.redis = redis
+
+        async def get_seller_cats(self) -> list[dict]:
+            return cats
+
+        async def get_classifies(self) -> list[dict]:
+            return []
+
+        async def list_items(self, page_no: int, page_size: int) -> dict:
+            rows = FakeClient.payload if page_no == 1 else []
+            return {"items": rows, "total": len(FakeClient.payload)}
+
+    async def run() -> tuple[int, int, int, int, str, int]:
+        auth = SimpleNamespace(user=SimpleNamespace(id=1))
+        async with async_db_session() as db:
+            # 清干净上一轮残留，测试可重复跑
+            stale_items = list(
+                (await db.scalars(select(ItemModel).where(ItemModel.root_cid == root_cid))).all()
+            )
+            if stale_items:
+                ids = [row.id for row in stale_items]
+                await db.execute(sa_delete(ItemSkuModel).where(ItemSkuModel.item_id.in_(ids)))
+                await db.execute(
+                    sa_delete(ItemSellerCatModel).where(ItemSellerCatModel.item_id.in_(ids))
+                )
+                await db.execute(sa_delete(ItemModel).where(ItemModel.id.in_(ids)))
+            await db.execute(sa_delete(SellerCatModel).where(SellerCatModel.root_cid == root_cid))
+            await db.commit()
+
+            FakeClient.payload = batch_first
+            with patch.object(kuaimai_sync, "KuaimaiClient", FakeClient):
+                await kuaimai_sync._rebuild(auth, db, None, root_cid)  # noqa: SLF001
+            first_ids = {
+                row.outer_id: row.id
+                for row in (await db.scalars(select(ItemModel))).all()
+                if row.root_cid == root_cid
+            }
+
+            FakeClient.payload = batch_second
+            with patch.object(kuaimai_sync, "KuaimaiClient", FakeClient):
+                await kuaimai_sync._rebuild(auth, db, None, root_cid)  # noqa: SLF001
+            rows = {
+                row.outer_id: row
+                for row in (await db.scalars(select(ItemModel))).all()
+                if row.root_cid == root_cid
+            }
+            sku_count = len(
+                (
+                    await db.scalars(
+                        select(ItemSkuModel).where(ItemSkuModel.item_id == rows["INC001"].id)
+                    )
+                ).all()
+            )
+            path_count = len(
+                (
+                    await db.scalars(
+                        select(ItemSellerCatModel).where(
+                            ItemSellerCatModel.item_id == rows["INC001"].id
+                        )
+                    )
+                ).all()
+            )
+            cat_count = len(
+                (await db.scalars(select(SellerCatModel).where(SellerCatModel.root_cid == root_cid))).all()
+            )
+            await db.commit()
+            return (
+                first_ids["INC001"],
+                rows["INC001"].id,
+                len(rows),
+                sku_count,
+                rows["INC001"].title,
+                cat_count,
+                path_count,
+            )
+
+    id_before, id_after, total, sku_count, title, cat_count, path_count = asyncio.run(run())
+    assert id_before == id_after, "重复同步不能更换商品 id（其他模块按 id 引用）"
+    assert total == 2, "INC002 快麦已删应被物理删，INC003 应新增"
+    assert title == "商品一改名", "已有商品应更新快麦回传字段"
+    assert sku_count == 2, "SKU 应按 (item_id, sku_outer_id) 增量 upsert"
+    assert cat_count == 3, "根/父/叶三个真实类目各一条，重复同步不重复插入"
+    assert path_count == 1, "路径按 (item_id, full_name_path) 只留一条"

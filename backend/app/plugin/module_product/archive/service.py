@@ -1,6 +1,7 @@
 """商品档案服务层：查询编排 + 同步／写回调用（新增按 ADR-0046 决策 7／12 实现）。"""
 
 from collections import defaultdict
+from datetime import UTC, datetime
 from typing import Any
 
 from redis.asyncio import Redis
@@ -20,7 +21,7 @@ from .kuaimai_writeback import (
     sku_outer_id,
     writeback,
 )
-from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel
+from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel, SyncBatchModel
 from .schema import (
     ItemCreateSchema,
     ItemOutSchema,
@@ -199,6 +200,31 @@ class ProductArchiveService:
         # 商品A17：同步重建后按本次落库的存量商品编码自动补齐叶子类目前缀（幂等、只填空）。
         result["prefix_auto_fill"] = await self.auto_fill_cat_prefixes()
         return result
+
+    async def sync_status(self) -> dict[str, Any]:
+        """最近一次成功同步的时间（商品A52：编辑前提醒用，不阻断编辑）。
+
+        同步是手工低频动作，每天点一次即可；超过 24 小时或从未同步过就返回 `stale=True`。
+        """
+        last: datetime | None = await self.db.scalar(
+            select(SyncBatchModel.created_time)
+            .where(
+                SyncBatchModel.status == "success",
+                SyncBatchModel.is_deleted.is_(False),
+            )
+            .order_by(SyncBatchModel.created_time.desc())
+            .limit(1)
+        )
+        if last is None:
+            return {"last_success_at": None, "hours_since": None, "stale": True}
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=UTC)
+        hours = (datetime.now(UTC) - last).total_seconds() / 3600
+        return {
+            "last_success_at": last.strftime("%Y-%m-%d %H:%M:%S"),
+            "hours_since": round(hours, 1),
+            "stale": hours > 24,
+        }
 
     async def auto_fill_cat_prefixes(self) -> dict[str, Any]:
         """按叶子类目下存量主商家编码自动推断并回填 code_prefix（商品A17 改自动）。

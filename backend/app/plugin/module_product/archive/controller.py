@@ -57,6 +57,16 @@ async def get_cat_tree_controller(
     return SuccessResponse(data=result, msg="查询商品分类树成功")
 
 
+@ArchiveRouter.get("/sync-status", summary="最近一次成功同步时间（编辑前提醒）", response_model=ResponseSchema[dict])
+async def get_sync_status_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:query"]))],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis, Depends(redis_getter)],
+) -> JSONResponse:
+    result = await ProductArchiveService(auth, db, redis).sync_status()
+    return SuccessResponse(data=result, msg="查询同步状态成功")
+
+
 @ArchiveRouter.get("/list", summary="分页查询商品档案", response_model=ResponseSchema[PageResultSchema[ItemOutSchema]])
 async def get_item_list_controller(
     auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:query"]))],

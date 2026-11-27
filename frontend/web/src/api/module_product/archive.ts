@@ -114,7 +114,20 @@ export interface ItemCreateForm {
   skus: SkuCreateItem[];
 }
 
+export interface SyncStatus {
+  last_success_at?: string | null;
+  hours_since?: number | null;
+  stale?: boolean;
+}
+
 const ArchiveAPI = {
+  getSyncStatus() {
+    return request<ApiResponse<SyncStatus>>({
+      url: `${ARCHIVE_API_PATH}/sync-status`,
+      method: "get",
+    });
+  },
+
   listRemoteRootCats() {
     return request<ApiResponse<RootCat[]>>({
       url: `${ARCHIVE_API_PATH}/remote-root-cats`,

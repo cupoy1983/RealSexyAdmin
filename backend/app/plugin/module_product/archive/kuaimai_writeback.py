@@ -36,27 +36,6 @@ class WriteBackResult:
     batch_id: str | None = None
 
 
-def _to_ts(value: Any) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)) and value > 0:
-        return int(value)
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        number = int(float(text))
-        return number if number > 0 else None
-    except ValueError:
-        pass
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
-        try:
-            return int(datetime.strptime(text[:19], fmt).timestamp())
-        except ValueError:
-            continue
-    return None
-
-
 def _numeric(value: Any) -> float | None:
     if value is None:
         return None
@@ -113,18 +92,19 @@ def _build_payload(item: ItemModel, skus: list[ItemSkuModel], *, title: str, act
 
 
 async def _precheck(client: KuaimaiClient, item: ItemModel) -> None:
-    """写回前判存与冲突预检：远程已变/已不存在都必须先重新同步，不覆盖外部改动。"""
+    """写回前只判存（商品A47）：快麦已无此商品就报错，不比较 modified。
+
+    快麦侧的外部改动由每天一次的手工同步兜底（商品A52），不在每次写回时校验；
+    `km_modified` 降级为展示字段，不再作为写回门槛。
+    """
     try:
         remote = await client.get_item(outer_id=item.outer_id)
     except CustomException as exc:
         if "20110" in str(exc):
-            raise CustomException(msg="快麦侧已无此商品（编码不存在），请先重新同步该根类目") from exc
+            raise CustomException(msg="快麦侧已无此商品（编码不存在），可能已被删除，请同步后确认") from exc
         raise
     if not remote:
-        raise CustomException(msg="快麦侧未查到此商品，请先重新同步该根类目")
-    remote_modified = _to_ts(remote.get("modified"))
-    if remote_modified and item.km_modified and remote_modified > item.km_modified:
-        raise CustomException(msg="快麦侧商品已变更，请先重新同步该根类目")
+        raise CustomException(msg="快麦侧未查到此商品，可能已被删除，请同步后确认")
 
 
 async def writeback(
@@ -147,8 +127,7 @@ async def writeback(
         raise CustomException(msg="该商品不存在或已停用")
     if item.pub_state in ("pending", "committed"):
         raise CustomException(msg="该商品正在写回中，请等待结果后再操作")
-    if item.pub_state == "success":
-        raise CustomException(msg="该商品已写回成功，禁止再次写回")
+    # 商品A47：写回成功不再锁编辑，可反复修改；只有「正在写回中」才拦。
 
     skus = list(
         (await db.scalars(select(ItemSkuModel).where(ItemSkuModel.item_id == item_id).order_by(ItemSkuModel.ordinal))).all()
@@ -193,11 +172,12 @@ async def writeback(
         await db.flush()
         return WriteBackResult(
             success=False,
-            msg=f"写回快麦失败：{exc!s}。若因超时不确定是否已生效，请先重新同步该根类目核对，不要直接重试。",
+            msg=f"写回快麦失败：{exc!s}。可直接重试；若刚才因超时失败，重试前建议先在快麦里核对该商品当前值。",
             pub_state="failed",
         )
 
-    item.pub_state = "success"
+    # 商品A47：编辑成功回 idle，可继续修改；停用后商品已软删，保留 success 作留痕
+    item.pub_state = "success" if deactivate else "idle"
     item.title = title
     item.active_status = active
     item.last_writeback_at = now
@@ -211,7 +191,7 @@ async def writeback(
     return WriteBackResult(
         success=True,
         msg="已停用并同步到快麦" if deactivate else "已保存并同步到快麦",
-        pub_state="success",
+        pub_state="success" if deactivate else "idle",
     )
 
 
