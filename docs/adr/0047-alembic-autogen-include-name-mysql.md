@@ -97,3 +97,10 @@ return True
   `/tmp/alembic_junk_1127/`，不进库。
 - `tests/test_migrations.py` 的「守卫一：布局期不得产出迁移文件」就是抓这个的；它此前一直
   是绿的，是因为守卫自身会删掉它那一次产出的文件，只有**跨用例**的泄漏才留得下来。
+
+## 2026-11-27：`10bbe3495354` 改空壳，修复迁移链断点
+
+- 现象：`9e98edb6b57c`（给 `epc_seller_cat` 加 `sort_order`）的 `down_revision` 指向 `10bbe3495354`，但该文件从未进 git，生产 `alembic upgrade head` 报 `Can't locate revision identified by '10bbe3495354'`。
+- 该文件本身是开发库 autogenerate 误生成的重复迁移：`add_column('distribution_order_type')` 在 `2026_10_28_0138_78ead9f1f211` 已添加，原样提交会在 MySQL 上 `Duplicate column name`；其余 `alter_column` 只改注释。
+- 处理：保留 `revision`/`down_revision`，`upgrade()`/`downgrade()` 改为空实现并提交；不提交自动生成的整份 DDL。
+- 验证：`node scripts/alembic-heads.mjs` 通过（39 份迁移、2 个根、单一 head `e13097878b41`）。
