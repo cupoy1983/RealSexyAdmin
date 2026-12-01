@@ -1,0 +1,97 @@
+"""复用商品档案查询与编辑权限，CLI 凭据始终留在后端。"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Body, Depends, Path, Query, Security
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.common.response import ResponseSchema, SuccessResponse
+from app.core.base_schema import AuthSchema
+from app.core.dependencies import AuthPermission, db_getter, redis_getter
+from app.core.router_class import OperationLogRoute
+
+from . import mirror
+from .schema import PrepareSchema
+from .service import MappingService
+
+MappingRouter = APIRouter(prefix="/mapping/1688", tags=["1688 商品映射"], route_class=OperationLogRoute)
+QueryAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:query"]))]
+PublishAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:create"]))]
+EditAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:update"]))]
+SyncAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:sync"]))]
+Database = Annotated[AsyncSession, Depends(db_getter)]
+Cache = Annotated[Redis, Depends(redis_getter)]
+
+
+class PreflightSchema(PrepareSchema):
+    item_id: int = 1
+
+
+@MappingRouter.post("/preflight", response_model=ResponseSchema[dict], summary="采集前判重并恢复已有映射关联")
+async def preflight_controller(auth: PublishAuth, db: Database, redis: Cache, data: Annotated[PreflightSchema, Body()]) -> JSONResponse:
+    from .capture import preflight
+
+    return SuccessResponse(data=await preflight(auth, db, redis, data.source))
+
+
+@MappingRouter.get("/current/{item_id}", response_model=ResponseSchema[list[dict]], summary="查询商品已有 1688 映射")
+async def current_controller(
+    auth: QueryAuth,
+    db: Database,
+    redis: Cache,
+    item_id: Annotated[int, Path(gt=0)],
+) -> JSONResponse:
+    return SuccessResponse(data=await MappingService(db, redis, auth.user.id).current(item_id))
+
+
+class SyncSchema(BaseModel):
+    force: bool = False
+
+
+class BindSchema(BaseModel):
+    record_id: str = Field(pattern=r"^[0-9]{1,64}$")
+    sku_code: str = Field(min_length=1, max_length=64)
+
+
+class UnbindSchema(BaseModel):
+    record_id: str = Field(pattern=r"^[0-9]{1,64}$")
+
+
+@MappingRouter.get("/status", response_model=ResponseSchema[dict])
+async def status_controller(auth: QueryAuth) -> JSONResponse:
+    return SuccessResponse(data=await mirror.status())
+
+
+@MappingRouter.get("/list", response_model=ResponseSchema[dict])
+async def list_controller(
+    auth: QueryAuth,
+    product_id: str = "",
+    keyword: str = "",
+    mapped: Annotated[str, Query(pattern="^(|mapped|unmapped)$")] = "",
+    page_no: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> JSONResponse:
+    return SuccessResponse(data=await mirror.page(product_id, keyword, mapped, page_no, page_size))
+
+
+@MappingRouter.post("/sync", response_model=ResponseSchema[dict])
+async def sync_controller(auth: SyncAuth, redis: Cache, data: SyncSchema) -> JSONResponse:
+    return SuccessResponse(data=await mirror.sync(redis, data.force))
+
+
+@MappingRouter.get("/targets", response_model=ResponseSchema[list[dict]])
+async def targets_controller(auth: EditAuth, db: Database, keyword: str = "") -> JSONResponse:
+    return SuccessResponse(data=await mirror.target_skus(db, keyword))
+
+
+@MappingRouter.post("/bind", response_model=ResponseSchema[dict])
+async def bind_controller(auth: EditAuth, redis: Cache, data: BindSchema) -> JSONResponse:
+    return SuccessResponse(data=await mirror.act(redis, data.record_id, data.sku_code))
+
+
+@MappingRouter.post("/unbind", response_model=ResponseSchema[dict])
+async def unbind_controller(auth: EditAuth, redis: Cache, data: UnbindSchema) -> JSONResponse:
+    return SuccessResponse(data=await mirror.act(redis, data.record_id, unbind=True))

@@ -98,6 +98,8 @@ export interface ArchiveUpdateForm {
 }
 
 export interface SkuCreateItem {
+  source_sku_id?: string;
+  source_spec_name?: string;
   properties_name: string;
   purchase_price?: number;
   weight?: number;
@@ -105,6 +107,8 @@ export interface SkuCreateItem {
 }
 
 export interface ItemCreateForm {
+  source_url?: string;
+  auto_mapping?: boolean;
   seller_cat_cid?: number;
   title: string;
   purchase_price?: number;
@@ -163,6 +167,7 @@ const ArchiveAPI = {
       url: `${ARCHIVE_API_PATH}/manual-sync`,
       method: "post",
       data: { root_cid },
+      timeout: 180000,
       showSuccessMessage: false,
     };
     return request<ApiResponse<SyncResult>>(config);
@@ -198,12 +203,15 @@ const ArchiveAPI = {
       method: "post",
       data: body,
       showSuccessMessage: false,
+      timeout: body.source_url ? 600000 : 60000,
     };
     return request<ApiResponse<ItemCreateResult>>(config);
   },
 };
 
 export interface ItemCreateResult {
+  mapping_state?: string;
+  mapping_message?: string;
   id: number;
   sys_item_id: number;
   outer_id: string;

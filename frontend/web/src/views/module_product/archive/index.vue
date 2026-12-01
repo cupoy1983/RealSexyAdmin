@@ -100,6 +100,9 @@
           <ElButton v-hasPerm="['module_product:capture:session']" @click="captureVisible = true">
             1688 采集
           </ElButton>
+          <ElButton v-hasPerm="['module_product:archive:query']" @click="mappingVisible = true"
+            >1688 映射</ElButton
+          >
           <ElButton
             v-hasPerm="['module_product:archive:create']"
             type="primary"
@@ -135,6 +138,7 @@
                       <ElImage
                         v-if="sku.sku_pic_path"
                         :src="sku.sku_pic_path"
+                        referrerpolicy="no-referrer"
                         fit="cover"
                         style="width: 56px; height: 56px; border-radius: 4px; cursor: zoom-in"
                         @click.stop="openSkuPic(sku.sku_pic_path)"
@@ -157,7 +161,7 @@
           <ElTableColumn prop="outer_id" label="商家编码" min-width="150" show-overflow-tooltip />
           <ElTableColumn prop="title" label="商品名称" min-width="180" show-overflow-tooltip />
           <ElTableColumn prop="purchase_price" label="成本价" width="100" />
-          <ElTableColumn label="操作" width="140" fixed="right" align="center">
+          <ElTableColumn label="操作" width="160" fixed="right" align="center">
             <template #default="{ row }">
               <div style="display: flex; align-items: center; justify-content: center; gap: 10px">
                 <ElButton
@@ -372,6 +376,7 @@
     </ElDialog>
 
     <!-- 平台采集会话：登录按钮 / 状态提示 / 检查流程（ADR-0046 决策 14） -->
+    <MappingDialog v-model="mappingVisible" />
     <CaptureSessionDialog
       v-model="captureVisible"
       :leaf-cats="leafCats"
@@ -388,7 +393,12 @@
       append-to-body
     >
       <div style="display: flex; justify-content: center; align-items: center; min-height: 200px">
-        <ElImage :src="picUrl" fit="contain" style="max-width: 100%; max-height: 78vh" />
+        <ElImage
+          :src="picUrl"
+          referrerpolicy="no-referrer"
+          fit="contain"
+          style="max-width: 100%; max-height: 78vh"
+        />
       </div>
     </ElDialog>
   </div>
@@ -406,6 +416,9 @@ import ArchiveAPI, {
 } from "@/api/module_product/archive";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import CaptureSessionDialog from "./CaptureSessionDialog.vue";
+import MappingDialog from "./MappingDialog.vue";
+
+const mappingVisible = ref(false);
 
 defineOptions({
   name: "ProductArchive",
@@ -538,7 +551,7 @@ async function autoSyncIfStale() {
   } catch {
     return;
   }
-  let stale = false;
+  let stale: boolean;
   try {
     stale = Boolean((await ArchiveAPI.getSyncStatus()).data.data?.stale);
   } catch {
@@ -587,6 +600,8 @@ async function loadData() {
     });
     data.value = res.data.data?.items ?? [];
     total.value = res.data.data?.total ?? 0;
+  } catch {
+    // 请求层已显示错误；在事件调用处收口，保留已有列表，避免全局组件异常通知。
   } finally {
     loading.value = false;
   }
@@ -651,6 +666,8 @@ async function handleSync() {
     selectedCatName.value = "";
     query.page_no = 1;
     await Promise.all([loadRootCats(), loadTree(), loadData()]);
+  } catch {
+    // 请求层显示后端的具体同步失败原因，不重复弹全局组件异常。
   } finally {
     syncLoading.value = false;
   }

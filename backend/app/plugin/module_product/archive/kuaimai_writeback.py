@@ -1,7 +1,7 @@
 """写回引擎：编辑与停用走同一条落库先行状态机（ADR-0046、设计文档第六节）。
 
 官方无按字段 PATCH、无删除商品接口，因此每次写回都提交完整字段集合并显式带 skus[]；
-停用 = title「待删除」+ activeStatus=false + 全部规格停用，本地软删。
+停用 = title「待删除」+ activeStatus=false + 全部规格停用，成功后本地硬删。
 请求超时不盲目重试：失败态落库并提示先重新同步判存。
 """
 
@@ -13,13 +13,14 @@ from datetime import datetime
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.plugin.infra.integration.kuaimai_client import KuaimaiClient
+from app.plugin.module_product.timing import timed
 
 from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel
 
@@ -176,21 +177,22 @@ async def writeback(
             pub_state="failed",
         )
 
-    # 商品A47：编辑成功回 idle，可继续修改；停用后商品已软删，保留 success 作留痕
+    # 商品A67：快麦停用成功后本地硬删，不保留软删除档案。
     item.pub_state = "success" if deactivate else "idle"
     item.title = title
     item.active_status = active
     item.last_writeback_at = now
     item.pending_payload = None
     if deactivate:
-        item.status = 1
-        item.is_deleted = True
-        item.deleted_time = datetime.now()
-        item.deleted_id = auth.user.id or None
+        from app.plugin.module_product.mapping.model import SourceModel
+        await db.execute(delete(SourceModel).where(SourceModel.sys_item_id == item.sys_item_id))
+        await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id == item_id))
+        await db.execute(delete(ItemSellerCatModel).where(ItemSellerCatModel.item_id == item_id))
+        await db.execute(delete(ItemModel).where(ItemModel.id == item_id))
     await db.flush()
     return WriteBackResult(
         success=True,
-        msg="已停用并同步到快麦" if deactivate else "已保存并同步到快麦",
+        msg="快麦商品已停用，本地商品及来源关联已删除" if deactivate else "已保存并同步到快麦",
         pub_state="success" if deactivate else "idle",
     )
 
@@ -305,6 +307,7 @@ def _sys_item_id(value: dict[str, Any] | None) -> int | None:
     return None
 
 
+@timed("erp.code_check_or_recovery")
 async def find_remote_item(client: KuaimaiClient, outer_id: str) -> dict[str, Any] | None:
     """按主商家编码判存：code=20110 视为不存在，其它异常照抛（决策 6 口径）。"""
     try:
@@ -380,6 +383,7 @@ def apply_readback_images(
     return changed
 
 
+@timed("erp.image_readback")
 async def _readback_images(
     client: KuaimaiClient,
     outer_id: str,

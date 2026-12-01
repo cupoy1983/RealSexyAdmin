@@ -140,4 +140,6 @@ async def create_item_controller(
     data: Annotated[ItemCreateSchema, Body(description="新增参数")],
 ) -> JSONResponse:
     result = await ProductArchiveService(auth, db, redis).create(data=data)
+    if result.get("mapping_state") in {"exists", "linked", "multiple"}:
+        return SuccessResponse(data=result, msg=result["mapping_message"])
     return SuccessResponse(data=result, msg=f"新增商品成功，商家编码 {result['outer_id']}")

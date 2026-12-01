@@ -142,6 +142,8 @@ class SkuCreateSchema(BaseModel):
     """新增商品的一条规格：规格名手工填，成本价/重量/规格图可选（商品A12／A18／A23／A27）"""
 
     properties_name: str = Field(min_length=1, max_length=256, description="规格名(写propertiesName)")
+    source_sku_id: str = Field(default="", max_length=128)
+    source_spec_name: str = Field(default="", max_length=256)
     purchase_price: float | None = Field(default=None, ge=0, description="规格成本价")
     weight: float | None = Field(default=None, ge=0, description="规格重量(Kg,写回weight)")
     sku_pic_path: str | None = Field(default=None, max_length=512, description="规格图URL(写picPath)")
@@ -151,6 +153,8 @@ class ItemCreateSchema(BaseModel):
     """新增商品并写回快麦：只提交白名单，主商家编码由系统生成（商品A8–A23／A27）"""
 
     seller_cat_cid: int = Field(description="新建时选中的末级类目cid")
+    source_url: str | None = Field(default=None, max_length=1024)
+    auto_mapping: bool = True
     title: str = Field(min_length=1, max_length=128, description="商品名称")
     purchase_price: float | None = Field(default=None, ge=0, description="成本价(可选)")
     weight: float | None = Field(default=None, ge=0, description="商品重量(Kg,可选)")

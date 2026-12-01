@@ -98,9 +98,7 @@
         <ElDescriptions v-if="job" :column="2" size="small" border style="margin-top: 4px">
           <ElDescriptionsItem label="任务状态">{{ jobStateText }}</ElDescriptionsItem>
           <ElDescriptionsItem label="任务 ID">{{ job.job_id.slice(0, 8) }}…</ElDescriptionsItem>
-          <ElDescriptionsItem label="来源会话">{{
-            job.session_name || "—"
-          }}</ElDescriptionsItem>
+          <ElDescriptionsItem label="来源会话">{{ job.session_name || "—" }}</ElDescriptionsItem>
           <template v-if="jobResult">
             <ElDescriptionsItem label="图片"
               >{{ jobResult.images?.length ?? 0 }} 张</ElDescriptionsItem
@@ -120,6 +118,12 @@
         <template v-if="jobResult">
           <ElDivider content-position="left">确认后发布到快麦</ElDivider>
           <ElForm label-width="76px" size="small">
+            <ElFormItem label="自动映射">
+              <ElSwitch v-model="autoMapping" :disabled="publishBusy" />
+              <span style="margin-left: 8px"
+                >自动建立快麦 1688 映射（关闭不影响商品发布及来源关联）</span
+              >
+            </ElFormItem>
             <ElFormItem label="末级类目" required>
               <ElSelect
                 v-model="publishForm.seller_cat_cid"
@@ -187,7 +191,7 @@
     </div>
 
     <template #footer>
-      <div style="display: flex; align-items: center; gap: 8px">
+      <div style="display: flex; gap: 8px; align-items: center">
         <ElButton
           v-if="actionLabel"
           type="warning"
@@ -203,6 +207,7 @@
           v-if="jobResult"
           type="primary"
           :loading="publishBusy"
+          :disabled="published"
           style="margin-left: auto"
           @click="handlePublish"
         >
@@ -215,6 +220,7 @@
 
 <script setup lang="ts">
 import ArchiveAPI, { type ItemCreateForm } from "@/api/module_product/archive";
+import MappingAPI from "@/api/module_product/mapping";
 import CaptureSessionAPI, {
   type CaptureCapabilities,
   type CaptureJob,
@@ -313,15 +319,23 @@ const jobError = ref("");
 // Collector 是否提供 current_product：false 时普通采集直接提示版本不满足，不偷偷新建任务
 const currentProductLookup = ref<boolean | null>(null);
 const publishBusy = ref(false);
+const autoMapping = ref(true);
+const published = ref(false);
 const publishForm = reactive<{
   seller_cat_cid?: number;
   title: string;
   purchase_price?: number;
   weight?: number;
 }>({ seller_cat_cid: undefined, title: "", purchase_price: undefined, weight: undefined });
-const publishSkus = ref<{ properties_name: string; purchase_price?: number; weight?: number }[]>(
-  []
-);
+const publishSkus = ref<
+  {
+    properties_name: string;
+    source_sku_id: string;
+    source_spec_name: string;
+    purchase_price?: number;
+    weight?: number;
+  }[]
+>([]);
 // 复用上次结果时的 3 秒宽限期：倒计时结束才认定「采集完成」，期间点「重新采集」立刻重采
 const CACHE_HOLD_SECONDS = 3;
 const cacheHold = ref(0);
@@ -398,12 +412,20 @@ function fillPublish(result: CaptureJobResult) {
     const price = Number(variant.price);
     return {
       properties_name: variant.spec_key || "默认",
+      source_sku_id: variant.source_sku_id || "",
+      source_spec_name: variant.spec_key || "默认",
       purchase_price: maxTier ?? (Number.isFinite(price) && price > 0 ? price : undefined),
       weight: toKg(variant.weight_raw, variant.weight_unit),
     };
   });
   if (!rows.length) {
-    rows.push({ properties_name: "默认", purchase_price: maxTier, weight: undefined });
+    rows.push({
+      properties_name: "默认",
+      source_sku_id: "",
+      source_spec_name: "默认",
+      purchase_price: maxTier,
+      weight: undefined,
+    });
   }
   const skuPrices = rows
     .map((row) => row.purchase_price)
@@ -505,6 +527,8 @@ async function applySessionName() {
 }
 
 async function init() {
+  autoMapping.value = true;
+  published.value = false;
   loading.value = true;
   stopCacheHold();
   errorText.value = "";
@@ -554,7 +578,8 @@ async function refreshCapabilities(current: string) {
   }
 }
 
-const OFFER_URL_RE = /^https?:\/\/(?:detail|m)\.1688\.com\/offer\/([1-9][0-9]{0,19})\.html(?:[?#].*)?$/i;
+const OFFER_URL_RE =
+  /^https?:\/\/(?:detail|m)\.1688\.com\/offer\/([1-9][0-9]{0,19})\.html(?:[?#].*)?$/i;
 
 /** 和 collector 的 scope 保持一致：同一个商品的不同参数链接视为同一份结果。 */
 function canonicalUrl(raw: string): string {
@@ -804,6 +829,7 @@ async function handleSubmitJob(refresh = false) {
   if (!scope.value || !jobUrl.value.trim()) return;
   const url = canonicalUrl(jobUrl.value);
   const seq = ++submitSeq;
+  let checkingMapping = true;
   stopCacheHold();
   jobBusy.value = true;
   jobError.value = "";
@@ -816,6 +842,21 @@ async function handleSubmitJob(refresh = false) {
     resultUrl.value = "";
   }
   try {
+    const preflight = (await MappingAPI.preflight(url)).data.data;
+    if (seq !== submitSeq) return;
+    if (preflight.state !== "new") {
+      jobError.value =
+        preflight.message ||
+        (preflight.state === "multiple"
+          ? "该 1688 商品映射到多个 ERP 商品，请前往商品档案的 1688 映射进行管理。"
+          : "该来源商品已存在或已完成关联，无需重复采集。");
+      jobResult.value = null;
+      publishSkus.value = [];
+      if (preflight.outer_id) emit("published", { outer_id: preflight.outer_id });
+      return;
+    }
+    published.value = false;
+    checkingMapping = false;
     // 普通「开始采集」先按商品读已有成功结果，不创建任务；重新采集（refresh）直接跳过，
     // 必须产生新一轮实际采集（handoff 第 2 条）。
     if (!refresh) {
@@ -914,7 +955,9 @@ async function handleSubmitJob(refresh = false) {
     }
   } catch {
     if (seq !== submitSeq) return;
-    jobError.value = "提交采集失败：请确认登录有效，链接是 1688 商品详情页";
+    jobError.value = checkingMapping
+      ? "快麦映射预检查失败，请查看上方具体错误提示；本次尚未提交采集。"
+      : "提交采集失败：请确认登录有效，链接是 1688 商品详情页";
   } finally {
     if (seq === submitSeq) jobBusy.value = false;
   }
@@ -955,6 +998,7 @@ function removeSku(index: number) {
 
 /** 采集结果人工确认后，一次调商品档案的新增接口发布到快麦（不落草稿表）。 */
 async function handlePublish() {
+  if (published.value || publishBusy.value) return;
   const kept = publishSkus.value;
   if (!publishForm.seller_cat_cid) {
     ElMessage.warning("请选择末级类目");
@@ -975,12 +1019,16 @@ async function handlePublish() {
   publishBusy.value = true;
   try {
     const form: ItemCreateForm = {
+      source_url: resultUrl.value || jobUrl.value,
+      auto_mapping: autoMapping.value,
       seller_cat_cid: publishForm.seller_cat_cid,
       title: publishForm.title.trim(),
       purchase_price: publishForm.purchase_price,
       weight: publishForm.weight,
       pic_path: jobResult.value?.images?.[0],
       skus: kept.map((row) => ({
+        source_sku_id: row.source_sku_id,
+        source_spec_name: row.source_spec_name,
         properties_name: row.properties_name.trim(),
         purchase_price: row.purchase_price,
         weight: row.weight,
@@ -988,10 +1036,28 @@ async function handlePublish() {
     };
     const res = await ArchiveAPI.createItem(form);
     const outerId = res.data.data?.outer_id ?? "";
+    published.value = true;
+    const mappingState = res.data.data?.mapping_state;
+    if (mappingState === "exists" || mappingState === "linked" || mappingState === "multiple") {
+      const message = res.data.data?.mapping_message || "已有来源或映射，请到商品档案查看";
+      jobError.value = message;
+      ElMessage.warning(message);
+      if (outerId) emit("published", { outer_id: outerId });
+      return;
+    }
     ElMessage.success(`已发布到快麦，商家编码 ${outerId}`);
+    if (res.data.data?.mapping_message) {
+      const message = res.data.data.mapping_message;
+      if (mappingState === "failed" || mappingState === "multiple" || mappingState === "partial") {
+        jobError.value = message.includes("商品已创建")
+          ? message
+          : `商品已创建，请勿重复发布。${message}`;
+        ElMessage.warning(message);
+      } else ElMessage.info(message);
+    }
     // 把刚发布的编码与类目抛给档案页：页面据此定位到这一条并展开它的规格
     emit("published", { outer_id: outerId, seller_cat_cid: publishForm.seller_cat_cid });
-    close(false);
+    if (!jobError.value) close(false);
   } catch {
     // 失败提示由请求层统一弹出（后端 msg 更具体），这里不再重复弹一条
   } finally {

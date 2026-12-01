@@ -4,12 +4,14 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import AuthSchema, PageResultSchema
 from app.core.exceptions import CustomException
+from app.plugin.module_product.timing import timed
 from app.utils.common_util import search_to_dict
 
 from .crud import ItemCRUD
@@ -188,7 +190,12 @@ class ProductArchiveService:
         return result
 
     async def sync(self, root_cid: int) -> dict[str, Any]:
-        result = await manual_sync(self.auth, self.db, self.redis, root_cid)
+        try:
+            result = await manual_sync(self.auth, self.db, self.redis, root_cid)
+        except httpx.TimeoutException as exc:
+            raise CustomException(msg="同步快麦超时，本次同步未完成，本地数据未更新，请稍后重试", status_code=504) from exc
+        except httpx.TransportError as exc:
+            raise CustomException(msg="连接快麦失败，本次同步未完成，本地数据未更新，请检查网络后重试", status_code=502) from exc
         # 商品A17：同步重建后按本次落库的存量商品编码自动补齐叶子类目前缀（幂等、只填空）。
         result["prefix_auto_fill"] = await self.auto_fill_cat_prefixes()
         return result
@@ -306,18 +313,11 @@ class ProductArchiveService:
         return {"cid": cid, "code_prefix": prefix}
 
     async def _next_outer_id(self, prefix: str) -> str:
-        """序号取本地 epc_item 副本里该前缀已用最大值 +1（官方无按前缀查序号的接口）。"""
+        """商品A68：本地已同步副本（含停用）最大值 +1，不填中间空号。"""
         escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        codes = list(
-            (
-                await self.db.scalars(
-                    select(ItemModel.outer_id).where(
-                        ItemModel.outer_id.like(f"{escaped}%", escape="\\"),
-                        ItemModel.is_deleted.is_(False),
-                    )
-                )
-            ).all()
-        )
+        codes = list((await self.db.scalars(select(ItemModel.outer_id).where(
+            ItemModel.outer_id.like(f"{escaped}%", escape="\\"), ItemModel.is_deleted.is_(False),
+        ))).all())
         return next_outer_id(prefix, codes)
 
     async def _cat_path(self, cat: SellerCatModel) -> tuple[list[str], int | None]:
@@ -340,6 +340,62 @@ class ProductArchiveService:
         return names, cat.root_cid
 
     async def create(self, data: ItemCreateSchema) -> dict[str, Any]:
+        from app.core.database import async_db_session
+        from app.plugin.module_product.mapping.mirror import write_lock
+        # 取号到 ERP 创建及本地提交串行，避免不同来源同时通过精确判存后 upsert 同一编码。
+        # 独立会话确保锁释放前已提交；不依赖请求结束时才提交的 db_getter。
+        async with write_lock(self.redis, key="product:archive:create", expire=1800, message="其他商品正在发布，请稍后重试"):
+            async with async_db_session() as source_db:
+                try:
+                    service = type(self)(self.auth, source_db, self.redis)
+                    result = await service._create_source(data) if data.source_url else await service._create(data)
+                    await source_db.commit()
+                    return result
+                except Exception:
+                    await source_db.rollback()
+                    raise
+
+    @timed("capture.publish_total")
+    async def _create_source(self, data: ItemCreateSchema) -> dict[str, Any]:
+        from app.plugin.module_product.mapping.capture import auto_map, canonical, preflight
+        from app.plugin.module_product.mapping.model import SourceModel
+        pid, url = canonical(data.source_url)
+        lock = f"product:source:create:{pid}"
+        if not await self.redis.set(lock, "publishing", nx=True, ex=900):
+            raise CustomException(msg="该来源正在发布，请稍后查询已有商品")
+        try:
+            checked = await preflight(self.auth, self.db, self.redis, url)
+            if checked["state"] != "new":
+                await self.db.commit()
+                return {**checked, "mapping_state": checked["state"], "mapping_message": checked["message"]}
+            result = await self._create(data)
+            source = SourceModel(
+                product_id=pid, source_url=url, sys_item_id=result["sys_item_id"], outer_id=result["outer_id"],
+                sku_links=[{"sku_outer_id": code, "source_sku_id": row.source_sku_id,
+                            "source_spec_name": row.source_spec_name} for code, row in zip(result["sku_outer_ids"], data.skus, strict=True)],
+                mapping_state="pending" if data.auto_mapping else "disabled", mapping_message="",
+            )
+            self.db.add(source)
+            # ERP 已创建；来源先持久化，映射异常不能使本地记录跟着回滚。
+            await self.db.commit()
+            await self.db.refresh(source)
+            if data.auto_mapping:
+                try:
+                    await auto_map(self.db, self.redis, source, self.auth.user.id)
+                    source.mapping_state, source.mapping_message = "success", "映射已保存并核验"
+                except CustomException as exc:
+                    source.mapping_state = "failed"
+                    source.mapping_message = f"商品已创建，映射未完成：{exc.msg}。请勿重新发布商品"[:512]
+                except Exception:
+                    source.mapping_state, source.mapping_message = "failed", "商品已创建，映射未完成，请到 1688 映射核对；不要重新发布商品"
+            result.update(mapping_state=source.mapping_state, mapping_message=source.mapping_message)
+            await self.db.commit()
+            return result
+        finally:
+            await self.redis.delete(lock)
+
+    @timed("capture.erp_create_and_local_save")
+    async def _create(self, data: ItemCreateSchema) -> dict[str, Any]:
         """新增商品：生成编码 → 判存 → 先调快麦拿 id → 再落库（决策 12，与编辑落库顺序相反）。"""
         cat = await self.db.scalar(
             select(SellerCatModel).where(

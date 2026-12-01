@@ -557,6 +557,9 @@ async def _rebuild(
         if outer_id not in incoming_outers and row.pub_state not in ("pending", "committed")
     ]
     if stale_item_ids:
+        from app.plugin.module_product.mapping.model import SourceModel
+        stale_sys_ids = [row.sys_item_id for row in existing_items.values() if row.id in stale_item_ids]
+        await db.execute(delete(SourceModel).where(SourceModel.sys_item_id.in_(stale_sys_ids)))
         await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id.in_(stale_item_ids)))
         await db.execute(delete(ItemSellerCatModel).where(ItemSellerCatModel.item_id.in_(stale_item_ids)))
         await db.execute(delete(ItemModel).where(ItemModel.id.in_(stale_item_ids)))
