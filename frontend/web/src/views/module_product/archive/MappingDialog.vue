@@ -146,10 +146,9 @@
               v-hasPerm="['module_product:archive:update']"
               link
               type="primary"
-              :disabled="busy || row.pending || row.mapped"
-              :title="row.mapped ? '已有映射，调整前请先解绑' : ''"
+              :disabled="busy || row.pending"
               @click="openAdd(row.id)"
-              >映射</ElButton
+              >{{ row.mapped ? "更换目标" : "映射" }}</ElButton
             ><ElButton
               v-if="row.mapped"
               v-hasPerm="['module_product:archive:update']"
@@ -174,7 +173,7 @@
     <template #footer><ElButton @click="emit('update:modelValue', false)">关闭</ElButton></template>
     <ElDialog
       v-model="addVisible"
-      title="添加映射"
+      :title="selected?.mapped ? '更换映射目标' : '添加映射'"
       width="600px"
       append-to-body
       :close-on-click-modal="false"
@@ -182,7 +181,7 @@
       <p>1688 商品 {{ selected?.product_id }} · {{ selected?.spec_name }}</p>
       <ElAlert
         v-if="selected?.mapped"
-        title="将保留已有关系并添加新关系；关联不同 ERP 商品后会突出提示。"
+        :title="`当前目标：${selected.merchant_code}。确认更换后将直接覆盖原映射。`"
         type="warning"
         :closable="false"
       />
@@ -193,6 +192,7 @@
         :remote-method="targets"
         :loading="targetLoading"
         placeholder="搜索本地规格商家编码或商品名称"
+        no-data-text="暂无未映射的可用目标"
         style="width: 100%; margin-top: 16px"
         ><ElOption
           v-for="target in options"
@@ -292,7 +292,20 @@ async function add() {
   if (!selected.value || !skuCode.value || writing.value) return;
   writing.value = true;
   try {
-    const result = await MappingAPI.bind(selected.value.id, skuCode.value);
+    const row = selected.value;
+    const targetCode = skuCode.value;
+    if (row.mapped) {
+      try {
+        await ElMessageBox.confirm(
+          `将 1688 商品 ${row.product_id}「${row.spec_name}」的目标从 ${row.merchant_code} 更换为 ${targetCode}？确认后将覆盖原映射。`,
+          "确认更换映射目标",
+          { type: "warning", confirmButtonText: "确认更换", cancelButtonText: "取消" }
+        );
+      } catch {
+        return;
+      }
+    }
+    const result = await MappingAPI.bind(row.id, targetCode, row.mapped, row.merchant_code);
     ElMessage.success(result.data.data.message);
     addVisible.value = false;
   } catch {

@@ -233,9 +233,21 @@ def target_query():
         or_(ItemSkuModel.active_status == 1, ItemSkuModel.id.is_(None)))
 
 
+async def occupied_codes(db, exclude_record_id=None):
+    query = select(MirrorModel.payload)
+    if exclude_record_id is not None:
+        query = query.where(MirrorModel.id != exclude_record_id)
+    return {str(code) for payload in await db.scalars(query)
+            if payload.get("sysItemId") or payload.get("_pending")
+            if (code := payload.get("skuOuterId") or payload.get("outerId"))}
+
+
 async def target_skus(db, keyword=""):
     from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel
     query = target_query()
+    occupied = await occupied_codes(db)
+    if occupied:
+        query = query.where(func.coalesce(ItemSkuModel.sku_outer_id, ItemModel.outer_id).not_in(occupied))
     if keyword:
         query = query.where(or_(ItemSkuModel.sku_outer_id.contains(keyword, autoescape=True),
                                 ItemModel.outer_id.contains(keyword, autoescape=True),
@@ -246,7 +258,7 @@ async def target_skus(db, keyword=""):
             for item, sku in records]
 
 
-async def act(redis, record_id, sku_code=None, unbind=False):
+async def act(redis, record_id, sku_code=None, unbind=False, *, replace_confirmed=False, expected_code=""):
     await ensure_ready(redis)
     async with write_lock(redis):
         async with async_db_session() as db:
@@ -270,14 +282,19 @@ async def act(redis, record_id, sku_code=None, unbind=False):
                 if (original.get("skuOuterId") or original.get("outerId")) == sku_code and str(original.get("sysItemId")) == target_id:
                     return {"message": "该关系已存在，无需重复添加"}
                 if original.get("sysItemId"):
-                    raise CustomException(msg="该 1688 规格已有映射，请先解绑原关系后再映射")
+                    if not replace_confirmed:
+                        raise CustomException(msg="该规格已有映射，请确认更换目标后再提交")
+                if replace_confirmed and expected_code != (original.get("skuOuterId") or original.get("outerId") or ""):
+                    raise CustomException(msg="原映射已变化，请刷新后重新确认")
+                if sku_code in await occupied_codes(db, exclude_record_id=record_id):
+                    raise CustomException(msg="所选目标已被映射，请刷新后选择未映射的规格或无规格商品")
         await mark_pending(record_id)
         error = None
         try:
             if unbind:
                 await cli.call(cli.RELEASE, {"ids": record_id})
             else:
-                await cli.call(cli.BIND, [{"id": int(record_id), "outerIds": [sku_code], "action": 0}])
+                await cli.call(cli.BIND, [{"id": int(record_id), "outerIds": [sku_code], "action": 2 if original.get("sysItemId") else 0}])
         except CustomException as exc:
             error = exc
         try:
@@ -290,7 +307,10 @@ async def act(redis, record_id, sku_code=None, unbind=False):
             success = any(str(r.get("specId") or "") == str(original.get("specId") or "")
                           and (r.get("skuOuterId") or r.get("outerId")) == sku_code
                           and str(r.get("sysItemId")) == target_id for r in verified)
+            if original.get("sysItemId"):
+                bound = [r for r in verified if str(r.get("specId") or "") == str(original.get("specId") or "") and r.get("sysItemId")]
+                success = success and len(bound) == 1
         if not success:
             raise error or CustomException(msg="快麦回读未确认本次操作，请同步后核对")
         await update_sources(pid, verified)
-        return {"message": "已解绑并回读确认" if unbind else "已添加映射并回读确认"}
+        return {"message": "已解绑并回读确认" if unbind else "已更换映射并回读确认" if original.get("sysItemId") else "已添加映射并回读确认"}

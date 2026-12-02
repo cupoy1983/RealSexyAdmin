@@ -72,11 +72,11 @@ export default {
       params: { keyword },
     });
   },
-  bind(record_id: string, sku_code: string) {
+  bind(record_id: string, sku_code: string, replace_confirmed = false, expected_code = "") {
     return request<ApiResponse<{ message: string }>>({
       url: `${path}/bind`,
       method: "post",
-      data: { record_id, sku_code },
+      data: { record_id, sku_code, replace_confirmed, expected_code },
       timeout: 180000,
     });
   },

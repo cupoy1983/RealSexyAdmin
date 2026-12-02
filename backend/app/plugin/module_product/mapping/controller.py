@@ -54,6 +54,8 @@ class SyncSchema(BaseModel):
 class BindSchema(BaseModel):
     record_id: str = Field(pattern=r"^[0-9]{1,64}$")
     sku_code: str = Field(min_length=1, max_length=64)
+    replace_confirmed: bool = False
+    expected_code: str = Field(default="", max_length=64)
 
 
 class UnbindSchema(BaseModel):
@@ -83,13 +85,15 @@ async def sync_controller(auth: SyncAuth, redis: Cache, data: SyncSchema) -> JSO
 
 
 @MappingRouter.get("/targets", response_model=ResponseSchema[list[dict]])
-async def targets_controller(auth: EditAuth, db: Database, keyword: str = "") -> JSONResponse:
+async def targets_controller(auth: EditAuth, db: Database, redis: Cache, keyword: str = "") -> JSONResponse:
+    await mirror.ensure_ready(redis)
     return SuccessResponse(data=await mirror.target_skus(db, keyword))
 
 
 @MappingRouter.post("/bind", response_model=ResponseSchema[dict])
 async def bind_controller(auth: EditAuth, redis: Cache, data: BindSchema) -> JSONResponse:
-    return SuccessResponse(data=await mirror.act(redis, data.record_id, data.sku_code))
+    return SuccessResponse(data=await mirror.act(redis, data.record_id, data.sku_code,
+        replace_confirmed=data.replace_confirmed, expected_code=data.expected_code))
 
 
 @MappingRouter.post("/unbind", response_model=ResponseSchema[dict])

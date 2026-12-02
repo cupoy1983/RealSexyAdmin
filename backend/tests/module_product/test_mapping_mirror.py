@@ -219,7 +219,7 @@ def test_manual_bind_rejects_existing_relationship_before_cli(test_client):
             db.add(mirror.model(record(sysItemId="11", skuOuterId="TEST001-01")))
         try:
             with patch.object(mirror, "ensure_ready", AsyncMock()), patch.object(cli, "call", AsyncMock()) as call, patch.object(mirror, "refresh", AsyncMock(return_value=verified)) as refresh, patch.object(mirror, "update_sources", AsyncMock()) as update:
-                with pytest.raises(CustomException, match="先解绑"):
+                with pytest.raises(CustomException, match="确认更换"):
                     await mirror.act(Cache(), "101", "TEST986-01")
                 call.assert_not_awaited()
                 refresh.assert_not_awaited()
@@ -236,4 +236,75 @@ def test_manual_bind_rejects_existing_relationship_before_cli(test_client):
                 await db.execute(delete(MirrorModel))
                 await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id == item_id))
                 await db.execute(delete(ItemModel).where(ItemModel.id == item_id))
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("scenario", ["success", "occupied", "stale", "ambiguous"])
+def test_confirmed_replace_and_target_conflicts(test_client, scenario):
+    from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel
+    async def run():
+        async with async_db_session() as db, db.begin():
+            item = ItemModel(sys_item_id=8765410, outer_id="TEST985", title="测试商品")
+            db.add(item)
+            await db.flush()
+            item_id = item.id
+            db.add(ItemSkuModel(item_id=item_id, sku_outer_id="TEST985-01", properties_name="红"))
+            await db.execute(delete(MirrorModel))
+            db.add(mirror.model(record(sysItemId="11", skuOuterId="TEST001-01")))
+            if scenario == "occupied":
+                db.add(mirror.model(record(id="102", productId="99999", sysItemId="8765410", skuOuterId="TEST985-01")))
+        try:
+            verified = [record(sysItemId="8765410", skuOuterId="TEST985-01")]
+            if scenario == "ambiguous":
+                verified.append(record(id="103", sysItemId="11", skuOuterId="TEST001-01"))
+            with (
+                patch.object(mirror, "ensure_ready", AsyncMock()),
+                patch.object(cli, "call", AsyncMock()) as call,
+                patch.object(mirror, "refresh", AsyncMock(return_value=verified)),
+                patch.object(mirror, "update_sources", AsyncMock()),
+            ):
+                kwargs = dict(replace_confirmed=True, expected_code="stale" if scenario == "stale" else "TEST001-01")
+                if scenario == "success":
+                    assert "已更换" in (await mirror.act(Cache(), "101", "TEST985-01", **kwargs))["message"]
+                else:
+                    message = {"occupied": "已被映射", "stale": "已变化", "ambiguous": "未确认"}[scenario]
+                    with pytest.raises(CustomException, match=message):
+                        await mirror.act(Cache(), "101", "TEST985-01", **kwargs)
+                if scenario in {"success", "ambiguous"}:
+                    call.assert_awaited_once_with(cli.BIND, [{"id": 101, "outerIds": ["TEST985-01"], "action": 2}])
+                else:
+                    call.assert_not_awaited()
+        finally:
+            async with async_db_session() as db, db.begin():
+                await db.execute(delete(MirrorModel))
+                await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id == item_id))
+                await db.execute(delete(ItemModel).where(ItemModel.id == item_id))
+    asyncio.run(run())
+
+
+def test_target_options_filter_occupied_skus_before_limit(test_client):
+    from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel
+    async def run():
+        async with async_db_session() as db, db.begin():
+            item = ItemModel(sys_item_id=8765411, outer_id="TEST984", title="测试商品")
+            master = ItemModel(sys_item_id=8765412, outer_id="TEST984-MASTER", title="测试无规格商品")
+            db.add_all([item, master])
+            await db.flush()
+            ids = [item.id, master.id]
+            await db.execute(delete(MirrorModel))
+            for i in range(1, 106):
+                code = f"TEST984-{i:03}"
+                db.add(ItemSkuModel(item_id=item.id, sku_outer_id=code, properties_name=str(i)))
+                if i < 105:
+                    db.add(mirror.model(record(id=str(i), sysItemId="8765411", skuOuterId=code)))
+            db.add(mirror.model(record(id="200", sysItemId="8765412", outerId="TEST984-MASTER")))
+        try:
+            async with async_db_session() as db:
+                result = await mirror.target_skus(db, "TEST984")
+                assert [r["code"] for r in result] == ["TEST984-105"]
+        finally:
+            async with async_db_session() as db, db.begin():
+                await db.execute(delete(MirrorModel))
+                await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id.in_(ids)))
+                await db.execute(delete(ItemModel).where(ItemModel.id.in_(ids)))
     asyncio.run(run())
