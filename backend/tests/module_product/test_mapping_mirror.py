@@ -109,7 +109,7 @@ def test_relative_platform_images_use_cdn_and_keep_first_main():
     assert value["spec_image"] == "https://cbu01.alicdn.com/img/ibank/sku.jpg"
     assert mirror.image_url("javascript:alert(1)") == ""
 
-def test_add_mapping_validates_local_sku_and_preserves_existing_relation(test_client):
+def test_add_mapping_validates_local_sku_and_reads_correct_target(test_client):
     from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel
     async def run():
         async with async_db_session() as db, db.begin():
@@ -119,17 +119,17 @@ def test_add_mapping_validates_local_sku_and_preserves_existing_relation(test_cl
             item_id = item.id
             db.add(ItemSkuModel(item_id=item_id, sku_outer_id="TEST987-01", properties_name="红"))
             await db.execute(delete(MirrorModel))
-            db.add(mirror.model(record(sysItemId="11", skuOuterId="TEST001-01")))
+            db.add(mirror.model(record()))
         try:
             with (
                 patch.object(mirror, "ensure_ready", AsyncMock()),
                 patch.object(cli, "call", AsyncMock()) as call,
-                patch.object(mirror, "refresh", AsyncMock(return_value=[record(sysItemId="11", skuOuterId="TEST001-01"), record(id="102", sysItemId="8765401", skuOuterId="TEST987-01")])) as read,
+                patch.object(mirror, "refresh", AsyncMock(return_value=[record(), record(id="102", sysItemId="8765401", skuOuterId="TEST987-01")])) as read,
                 patch.object(mirror, "update_sources", AsyncMock()),
             ):
                 result = await mirror.act(Cache(), "101", "TEST987-01")
             assert "已添加" in result["message"]
-            call.assert_awaited_once_with(cli.BIND, [{"id": 101, "outerIds": ["TEST987-01"], "action": 1}])
+            call.assert_awaited_once_with(cli.BIND, [{"id": 101, "outerIds": ["TEST987-01"], "action": 0}])
             read.assert_awaited_once()
         finally:
             async with async_db_session() as db, db.begin():
@@ -205,11 +205,8 @@ async def test_expired_lock_cannot_release_a_new_owner():
     assert cache.values["product:mapping:mirror-write"] == "new-owner"
 
 
-@pytest.mark.parametrize("verified,expected_message", [
-    ([record(id="102", sysItemId="8765403", skuOuterId="TEST986-01")], "原映射未被保留"),
-    ([record(sysItemId="11", skuOuterId="TEST001-01"), record(id="102", sysItemId="999999", skuOuterId="TEST986-01")], "未确认"),
-])
-def test_manual_bind_verifies_old_relationship_and_correct_target(test_client, verified, expected_message):
+def test_manual_bind_rejects_existing_relationship_before_cli(test_client):
+    verified = []
     from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel
     async def run():
         async with async_db_session() as db, db.begin():
@@ -221,10 +218,19 @@ def test_manual_bind_verifies_old_relationship_and_correct_target(test_client, v
             await db.execute(delete(MirrorModel))
             db.add(mirror.model(record(sysItemId="11", skuOuterId="TEST001-01")))
         try:
-            with patch.object(mirror, "ensure_ready", AsyncMock()), patch.object(cli, "call", AsyncMock()), patch.object(mirror, "refresh", AsyncMock(return_value=verified)), patch.object(mirror, "update_sources", AsyncMock()) as update:
-                with pytest.raises(CustomException, match=expected_message):
+            with patch.object(mirror, "ensure_ready", AsyncMock()), patch.object(cli, "call", AsyncMock()) as call, patch.object(mirror, "refresh", AsyncMock(return_value=verified)) as refresh, patch.object(mirror, "update_sources", AsyncMock()) as update:
+                with pytest.raises(CustomException, match="先解绑"):
                     await mirror.act(Cache(), "101", "TEST986-01")
+                call.assert_not_awaited()
+                refresh.assert_not_awaited()
                 update.assert_not_awaited()
+                async with async_db_session() as db, db.begin():
+                    entry = await db.get(MirrorModel, "101")
+                    entry.payload = mirror.clean(record(sysItemId="8765403", skuOuterId="TEST986-01"))
+                result = await mirror.act(Cache(), "101", "TEST986-01")
+                assert "已存在" in result["message"]
+                call.assert_not_awaited()
+                refresh.assert_not_awaited()
         finally:
             async with async_db_session() as db, db.begin():
                 await db.execute(delete(MirrorModel))

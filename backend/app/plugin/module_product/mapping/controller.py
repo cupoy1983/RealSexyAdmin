@@ -18,7 +18,7 @@ from .schema import PrepareSchema
 from .service import MappingService
 
 MappingRouter = APIRouter(prefix="/mapping/1688", tags=["1688 商品映射"], route_class=OperationLogRoute)
-QueryAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:query"]))]
+QueryAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:mapping:query"]))]
 PublishAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:create"]))]
 EditAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:update"]))]
 SyncAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:sync"]))]

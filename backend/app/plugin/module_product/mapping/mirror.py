@@ -269,13 +269,15 @@ async def act(redis, record_id, sku_code=None, unbind=False):
                 target_id = str(matches[0][0].sys_item_id)
                 if (original.get("skuOuterId") or original.get("outerId")) == sku_code and str(original.get("sysItemId")) == target_id:
                     return {"message": "该关系已存在，无需重复添加"}
+                if original.get("sysItemId"):
+                    raise CustomException(msg="该 1688 规格已有映射，请先解绑原关系后再映射")
         await mark_pending(record_id)
         error = None
         try:
             if unbind:
                 await cli.call(cli.RELEASE, {"ids": record_id})
             else:
-                await cli.call(cli.BIND, [{"id": int(record_id), "outerIds": [sku_code], "action": 1 if original.get("sysItemId") else 0}])
+                await cli.call(cli.BIND, [{"id": int(record_id), "outerIds": [sku_code], "action": 0}])
         except CustomException as exc:
             error = exc
         try:
@@ -288,13 +290,6 @@ async def act(redis, record_id, sku_code=None, unbind=False):
             success = any(str(r.get("specId") or "") == str(original.get("specId") or "")
                           and (r.get("skuOuterId") or r.get("outerId")) == sku_code
                           and str(r.get("sysItemId")) == target_id for r in verified)
-            if original.get("sysItemId") and not any(
-                str(r.get("specId") or "") == str(original.get("specId") or "")
-                and str(r.get("sysItemId")) == str(original["sysItemId"])
-                and (r.get("skuOuterId") or r.get("outerId")) == (original.get("skuOuterId") or original.get("outerId"))
-                for r in verified
-            ):
-                raise CustomException(msg="快麦回读发现原映射未被保留，请到映射管理核对")
         if not success:
             raise error or CustomException(msg="快麦回读未确认本次操作，请同步后核对")
         await update_sources(pid, verified)

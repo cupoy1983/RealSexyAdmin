@@ -146,7 +146,8 @@
               v-hasPerm="['module_product:archive:update']"
               link
               type="primary"
-              :disabled="busy || row.pending"
+              :disabled="busy || row.pending || row.mapped"
+              :title="row.mapped ? '已有映射，调整前请先解绑' : ''"
               @click="openAdd(row.id)"
               >映射</ElButton
             ><ElButton

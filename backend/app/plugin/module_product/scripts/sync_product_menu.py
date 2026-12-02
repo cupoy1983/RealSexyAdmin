@@ -59,6 +59,7 @@ PAGES = [
             ("删除", "module_product:archive:delete"),
             ("新增", "module_product:archive:create"),
             ("1688 采集", "module_product:capture:session"),
+            ("1688 映射", "module_product:mapping:query"),
         ],
     ),
 ]

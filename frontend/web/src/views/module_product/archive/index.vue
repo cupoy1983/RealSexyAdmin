@@ -100,7 +100,7 @@
           <ElButton v-hasPerm="['module_product:capture:session']" @click="captureVisible = true">
             1688 采集
           </ElButton>
-          <ElButton v-hasPerm="['module_product:archive:query']" @click="mappingVisible = true"
+          <ElButton v-hasPerm="['module_product:mapping:query']" @click="mappingVisible = true"
             >1688 映射</ElButton
           >
           <ElButton
