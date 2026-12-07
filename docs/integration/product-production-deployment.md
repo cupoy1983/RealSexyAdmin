@@ -13,7 +13,7 @@
 7. 验收版本、健康检查、菜单、快麦只读调用、Collector 能力与会话状态，以及授权后的实际 noVNC 窗口和 WebSocket。匿名 `401／403` 只证明权限保护正常，不能替代功能验收。
 8. 留存旧镜像、前端入口、环境文件和覆盖配置。应用回滚恢复对应版本；数据库按兼容性与恢复演练结论处理，不能自动 downgrade 或覆盖生产新增数据。DNS 回滚只用于换云场景。
 
-系统 AI 对话独立读取 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。使用 `gpt-6-luna` 时，聊天工厂会为带工具的 Chat Completions 请求设定 `reasoning_effort=none`。部署验收用本环境账户在聊天框开启新对话并检查流式回复。历史会话保存在当前 OA 数据库的 `agno_sessions` 表，消息在 `runs` 字段。
+系统 AI 对话和店小秘刊登主模型共用 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。店小秘刊登可额外配置 `OPENAI_FALLBACK_BASE_URL`、`OPENAI_FALLBACK_MODEL` 和 `OPENAI_FALLBACK_API_KEY`，仅在主模型明确返回额度或金额上限错误时使用。使用 `gpt-6-luna` 时，聊天工厂会为带工具的 Chat Completions 请求设定 `reasoning_effort=none`。部署验收用本环境账户在聊天框开启新对话并检查流式回复。历史会话保存在当前 OA 数据库的 `agno_sessions` 表，消息在 `runs` 字段。
 
 ## 本轮范围与已知环境
 

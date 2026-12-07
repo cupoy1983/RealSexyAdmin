@@ -9,6 +9,7 @@ from openai import APIError, APIStatusError, AsyncOpenAI, AuthenticationError
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
+from app.config.setting import settings
 from app.core.exceptions import CustomException
 from app.plugin.module_product.archive.crud import ItemCRUD
 from app.plugin.module_product.archive.model import ItemSkuModel
@@ -87,13 +88,13 @@ def safe_images(sources):
 
 async def english_content(title, names, images):
     config = capture_settings()
-    primary = (config.RSADMIN_AI_BASE_URL.strip(), config.RSADMIN_AI_MODEL.strip(), config.RSADMIN_AI_API_KEY.strip())
+    primary = (settings.OPENAI_BASE_URL.strip(), settings.OPENAI_MODEL.strip(), settings.OPENAI_API_KEY.strip())
     fallback = (
-        config.RSADMIN_AI_FALLBACK_BASE_URL.strip(), config.RSADMIN_AI_FALLBACK_MODEL.strip(),
-        config.RSADMIN_AI_FALLBACK_API_KEY.strip(),
+        config.OPENAI_FALLBACK_BASE_URL.strip(), config.OPENAI_FALLBACK_MODEL.strip(),
+        config.OPENAI_FALLBACK_API_KEY.strip(),
     )
     if not all(primary):
-        raise CustomException(msg="刊登视觉模型未配置完整，请配置专用的服务地址、模型名称和 API 密钥")
+        raise CustomException(msg="刊登视觉模型未配置完整，请检查 OPENAI_BASE_URL、OPENAI_MODEL 和 OPENAI_API_KEY")
     prompt = (
         "Prepare an AliExpress listing from the input facts. Return only JSON with keys title, description, variants, images. "
         "Title is printable English within 124 characters. Description is plain English using known facts only. "

@@ -191,10 +191,13 @@ async def test_pending_refresh_requires_the_expected_record_and_never_reclaims()
     pages.capture.assert_not_awaited()
 
 
-async def test_listing_requires_its_own_vision_configuration(monkeypatch):
+async def test_listing_requires_shared_openai_configuration(monkeypatch):
     from app.plugin.module_product.capture.config import _CaptureSettings
 
     monkeypatch.setattr(listing_service, "capture_settings", lambda: _CaptureSettings(_env_file=None))
+    monkeypatch.setattr(listing_service, "settings", SimpleNamespace(
+        OPENAI_BASE_URL="", OPENAI_MODEL="", OPENAI_API_KEY="",
+    ))
     client = AsyncMock()
     monkeypatch.setattr(listing_service, "AsyncOpenAI", client)
     with pytest.raises(listing_service.CustomException, match="刊登视觉模型未配置"):
@@ -215,12 +218,15 @@ async def test_listing_switches_only_when_primary_quota_is_exhausted(
 ):
     from app.plugin.module_product.capture.config import _CaptureSettings
 
-    config = _CaptureSettings(
-        _env_file=None, RSADMIN_AI_BASE_URL="https://primary.example", RSADMIN_AI_MODEL="primary",
-        RSADMIN_AI_API_KEY="test-primary", RSADMIN_AI_FALLBACK_BASE_URL="https://fallback.example",
-        RSADMIN_AI_FALLBACK_MODEL="deepseek-flash",
-        RSADMIN_AI_FALLBACK_API_KEY="test-fallback" if configure_backup else "",
+    shared = SimpleNamespace(
+        OPENAI_BASE_URL="https://primary.example", OPENAI_MODEL="primary", OPENAI_API_KEY="test-primary",
     )
+    config = _CaptureSettings(
+        _env_file=None, OPENAI_FALLBACK_BASE_URL="https://fallback.example",
+        OPENAI_FALLBACK_MODEL="deepseek-flash",
+        OPENAI_FALLBACK_API_KEY="test-fallback" if configure_backup else "",
+    )
+    monkeypatch.setattr(listing_service, "settings", shared)
     monkeypatch.setattr(listing_service, "capture_settings", lambda: config)
     output = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
         content='{"title":"Example","description":"Example","variants":["Silver"],'
@@ -231,12 +237,12 @@ async def test_listing_switches_only_when_primary_quota_is_exhausted(
         status, code = failure
         error = AuthenticationError if status == 401 else APIStatusError
         primary.side_effect = error(
-            "test response", response=httpx.Response(status, request=httpx.Request("POST", config.RSADMIN_AI_BASE_URL)),
+            "test response", response=httpx.Response(status, request=httpx.Request("POST", shared.OPENAI_BASE_URL)),
             body={"code": code},
         )
 
     def make_client(**options):
-        request = primary if options["base_url"] == config.RSADMIN_AI_BASE_URL else backup
+        request = primary if options["base_url"] == shared.OPENAI_BASE_URL else backup
         client = MagicMock()
         client.__aenter__.return_value = SimpleNamespace(chat=SimpleNamespace(
             completions=SimpleNamespace(create=request),
