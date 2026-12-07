@@ -1,0 +1,5 @@
+# Load after the existing Collector service definitions when enabling the workflow.
+services:
+  product-jobs:
+    environment:
+      COLLECTOR_DIANXIAOMI_ENABLED: "1"

@@ -60,20 +60,26 @@ PAGES = [
             ("新增", "module_product:archive:create"),
             ("1688 采集", "module_product:capture:session"),
             ("1688 映射", "module_product:mapping:query"),
+            ("店小秘登录", "module_product:dianxiaomi:shop_manage"),
+            ("店小秘采集池", "module_product:dianxiaomi:claim"),
         ],
     ),
 ]
 
 
 async def find_or_create(session, *, name: str, route_path: str | None, parent_id: int | None, defaults: dict):
-    """按 (name, parent_id) 查找菜单，不存在则创建。返回 (菜单对象, 是否新建)"""
+    """按名称和父菜单查找，店小秘登录按原权限标识保留既有授权。"""
+    identity = MenuModel.name == name
+    if defaults.get("permission") == "module_product:dianxiaomi:shop_manage":
+        identity = MenuModel.permission == defaults["permission"]
     stmt = select(MenuModel).where(
-        MenuModel.name == name,
+        identity,
         MenuModel.is_deleted == false(),
         MenuModel.parent_id.is_(parent_id) if parent_id is None else MenuModel.parent_id == parent_id,
     )
     exists = (await session.execute(stmt)).scalars().first()
     if exists:
+        exists.name = name
         for key, value in defaults.items():
             setattr(exists, key, value)
         await session.flush()

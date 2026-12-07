@@ -1,0 +1,99 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Path, Query, Security
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.common.response import ResponseSchema, SuccessResponse
+from app.core.base_schema import AuthSchema
+from app.core.dependencies import AuthPermission, db_getter
+from app.core.router_class import OperationLogRoute
+
+from . import batch_service, listing
+
+
+# 沿用授权标识，已有管理员和运营配置在入口更名后继续生效。
+LoginAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:dianxiaomi:shop_manage"]))]
+Database = Annotated[AsyncSession, Depends(db_getter)]
+ClaimAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:dianxiaomi:claim"]))]
+ClaimRouter = APIRouter(prefix="/dianxiaomi/workflow", tags=["店小秘工作流"], route_class=OperationLogRoute)
+LoginRouter = APIRouter(prefix="/dianxiaomi/workflow/login", tags=["店小秘会话"])
+
+
+class BatchInput(BaseModel):
+    source_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
+    pool_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
+    store_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=10)
+    request_key: str = Field(pattern=r"^[a-f0-9-]{36}$")
+    to_pending: bool = False
+
+
+class SwitchInput(BaseModel):
+    enabled: bool = Field(strict=True)
+
+
+@ClaimRouter.get("/options", response_model=ResponseSchema[dict])
+async def options_controller(auth: ClaimAuth, db: Database, keyword: Annotated[str, Query(max_length=100)] = ""):
+    sources = await batch_service.source_options(auth, db, keyword.strip())
+    local_shops = await batch_service.eligible_shops(auth, db)
+    shops, state, unavailable = await batch_service.matched_shops(local_shops)
+    return SuccessResponse(data={"sources": sources, "shops": shops, "shop_state": state,
+                                 "unavailable_platforms": unavailable})
+
+
+@ClaimRouter.post("/jobs", response_model=ResponseSchema[dict])
+async def submit_controller(auth: ClaimAuth, db: Database, data: BatchInput):
+    return SuccessResponse(data=await batch_service.submit_batch(
+        auth, db, data.source_ids, data.store_ids, data.request_key, data.pool_ids, to_pending=data.to_pending
+    ))
+
+
+@ClaimRouter.get("/shops", response_model=ResponseSchema[dict])
+async def shops_controller(auth: ClaimAuth, db: Database):
+    shops, state, unavailable = await batch_service.matched_shops(await batch_service.eligible_shops(auth, db))
+    return SuccessResponse(data={"shops": shops, "shop_state": state, "unavailable_platforms": unavailable})
+
+
+@ClaimRouter.get("/session", response_model=ResponseSchema[dict])
+async def session_controller(auth: ClaimAuth):
+    return SuccessResponse(data=await batch_service.login_status())
+
+
+class PrepareListingInput(BaseModel):
+    id: int = Field(gt=0)
+    from_pool: bool = False
+
+
+@ClaimRouter.post("/aliexpress/prepare", response_model=ResponseSchema[dict])
+async def prepare_listing_controller(auth: ClaimAuth, db: Database, data: PrepareListingInput):
+    return SuccessResponse(data=await listing.prepare(auth, db, data.id, data.from_pool))
+
+
+@ClaimRouter.get("/queue", response_model=ResponseSchema[dict])
+async def queue_controller(auth: ClaimAuth):
+    return SuccessResponse(data=await batch_service.queue_overview())
+
+
+@ClaimRouter.post("/switch", response_model=ResponseSchema[dict])
+async def switch_controller(auth: ClaimAuth, data: SwitchInput):
+    return SuccessResponse(data=await batch_service.set_switch(data.enabled))
+
+
+@ClaimRouter.get("/jobs/{job_id}/result", response_model=ResponseSchema[dict])
+async def result_controller(auth: ClaimAuth, job_id: Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]):
+    return SuccessResponse(data=await batch_service.batch_result(job_id))
+
+
+@LoginRouter.post("", response_model=ResponseSchema[dict])
+async def login_controller(auth: LoginAuth):
+    return SuccessResponse(data=await batch_service.login_access())
+
+
+@LoginRouter.get("/{operation_id}", response_model=ResponseSchema[dict])
+async def login_progress_controller(auth: LoginAuth, operation_id: Annotated[str, Path(min_length=1, max_length=64)]):
+    return SuccessResponse(data=await batch_service.login_progress(operation_id))
+
+
+@LoginRouter.post("/{operation_id}/entry", response_model=ResponseSchema[dict])
+async def login_entry_controller(auth: LoginAuth, operation_id: Annotated[str, Path(min_length=1, max_length=64)]):
+    return SuccessResponse(data=await batch_service.login_entry(operation_id))

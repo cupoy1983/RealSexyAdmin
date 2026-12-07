@@ -29,7 +29,15 @@ class _CaptureSettings(BaseSettings):
     )
 
     CAPTURE_SESSION_CREDENTIALS_FILE: str = ""
+    DIANXIAOMI_COLLECTOR_CREDENTIALS_FILE: str = ""
     CAPTURE_SESSION_NAME: str = "default-1688"
+    CAPTURE_SELECTION_SCHEMA: str = ""
+    RSADMIN_AI_BASE_URL: str = ""
+    RSADMIN_AI_API_KEY: str = ""
+    RSADMIN_AI_MODEL: str = ""
+    RSADMIN_AI_FALLBACK_BASE_URL: str = ""
+    RSADMIN_AI_FALLBACK_API_KEY: str = ""
+    RSADMIN_AI_FALLBACK_MODEL: str = ""
 
 
 @lru_cache(maxsize=1)

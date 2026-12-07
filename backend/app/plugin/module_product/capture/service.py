@@ -59,7 +59,7 @@ class CaptureServiceUnavailable(Exception):
     """Collector 连不上：状态查询降级用，动作接口转成明确报错。"""
 
 
-def _client() -> Any:
+def _client(credentials_file: str = "") -> Any:
     """按凭据文件建客户端；`CollectorClient.from_file` 读私有 JSON，密钥不进前端与日志。"""
     try:
         from app.plugin.infra.crawler.collector_client import CollectorClient
@@ -69,7 +69,7 @@ def _client() -> Any:
         ) from exc
 
     cfg = capture_settings()
-    path = (cfg.CAPTURE_SESSION_CREDENTIALS_FILE or "").strip()
+    path = credentials_file.strip() or (cfg.CAPTURE_SESSION_CREDENTIALS_FILE or "").strip()
     if not path:
         raise CustomException(msg="平台采集会话服务未配置，缺少：CAPTURE_SESSION_CREDENTIALS_FILE")
     try:
@@ -95,10 +95,10 @@ def _http_message(exc: httpx.HTTPStatusError, action: str) -> str:
     return f"{action}失败：采集服务返回 HTTP {code}"
 
 
-async def _run(action: str, call: Any) -> Any:
+async def _run(action: str, call: Any, *, credentials_file: str = "") -> Any:
     """统一建连、调一个方法、把传输层异常翻译成业务异常。"""
     try:
-        async with _client() as client:
+        async with (_client(credentials_file) if credentials_file else _client()) as client:
             return await call(client)
     except _UNAVAILABLE as exc:
         raise CaptureServiceUnavailable(str(exc)) from exc
@@ -194,9 +194,10 @@ async def capabilities() -> dict[str, Any]:
     return {**data, "session_name": session_name, "degraded": False, "message": ""}
 
 
-async def status(scope: SessionScopeSchema) -> dict[str, Any]:
+async def status(scope: SessionScopeSchema, *, credentials_file: str = "") -> dict[str, Any]:
     try:
-        raw = await _run("读取会话状态", lambda client: client.session_status(scope.platform, scope.session_name))
+        kwargs = {"credentials_file": credentials_file} if credentials_file else {}
+        raw = await _run("读取会话状态", lambda client: client.session_status(scope.platform, scope.session_name), **kwargs)
     except CaptureServiceUnavailable as exc:
         logger.warning("采集会话状态查询失败，降级为暂时无法判断：{}", exc)
         return _degraded(scope, _UNKNOWN_REASON)
@@ -213,19 +214,22 @@ async def check(scope: SessionScopeSchema, *, force: bool) -> Any:
     )
 
 
-async def access(scope: SessionScopeSchema) -> Any:
+async def access(scope: SessionScopeSchema, *, credentials_file: str = "") -> Any:
     return await _run(
         "登录入口申请",
         lambda client: client.login_access(scope.platform, scope.session_name),
+        credentials_file=credentials_file,
     )
 
 
-async def operation(operation_id: str) -> Any:
-    return await _run("操作进度查询", lambda client: client.session_operation(operation_id))
+async def operation(operation_id: str, *, credentials_file: str = "") -> Any:
+    return await _run("操作进度查询", lambda client: client.session_operation(operation_id),
+                      credentials_file=credentials_file)
 
 
-async def entry(operation_id: str) -> Any:
-    data = await _run("接管入口领取", lambda client: client.login_entry(operation_id))
+async def entry(operation_id: str, *, credentials_file: str = "") -> Any:
+    data = await _run("接管入口领取", lambda client: client.login_entry(operation_id),
+                      credentials_file=credentials_file)
     if isinstance(data, dict) and data.get("url"):
         data["url"] = _entry_url(str(data["url"]))
     return data

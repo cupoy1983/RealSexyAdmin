@@ -82,6 +82,36 @@ async def test_expired_login_cannot_be_saved(tmp_path):
     assert login.active is None and login.store("shop", "default").load() is None
 
 
+@pytest.mark.parametrize("evidence", ["valid", "login_required"])
+async def test_confirm_probes_protected_page_when_home_screen_has_no_login_marker(tmp_path, evidence):
+    login = manager(tmp_path)
+    url = "https://shop.invalid/work"
+    login.sites["shop"].update(check_url=url, verify_check_url_on_confirm=True)
+    login.active = {"platform": "shop", "account": "default", "expires_at": float("inf")}
+    login.context = AsyncMock()
+    login.context.storage_state.return_value = state()
+    login.browser = AsyncMock()
+    probe = AsyncMock()
+    probe.url = url
+    marker = AsyncMock()
+    marker.first = marker
+    probe.locator = lambda _selector: marker
+    login.context.new_page.return_value = probe
+    login.classify = AsyncMock(side_effect=[
+        {"state": "unknown", "reason": "unrecognized_page"},
+        {"state": evidence, "reason": "verified" if evidence == "valid" else "login_redirect"},
+    ])
+    if evidence == "valid":
+        await login.command("confirm", "shop", "default")
+        assert login.store("shop", "default").load() is not None
+    else:
+        with pytest.raises(ValueError, match="成功标志"):
+            await login.command("confirm", "shop", "default")
+        assert login.active and login.store("shop", "default").load() is None
+    probe.goto.assert_awaited_once_with(url, wait_until="domcontentloaded", timeout=15000)
+    probe.close.assert_awaited_once()
+
+
 async def test_account_path_traversal_and_unknown_platform_rejected(tmp_path):
     login = manager(tmp_path)
     for platform, account in [("shop", "../other"), ("unknown", "default")]:

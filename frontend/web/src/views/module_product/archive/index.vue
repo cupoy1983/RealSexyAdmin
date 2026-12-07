@@ -104,6 +104,12 @@
             >1688 映射</ElButton
           >
           <ElButton
+            v-hasPerm="['module_product:dianxiaomi:claim']"
+            @click="dianxiaomiWorkflowVisible = true"
+          >
+            店小秘采集池
+          </ElButton>
+          <ElButton
             v-hasPerm="['module_product:archive:create']"
             type="primary"
             @click="openCreateDialog"
@@ -377,6 +383,7 @@
 
     <!-- 平台采集会话：登录按钮 / 状态提示 / 检查流程（ADR-0046 决策 14） -->
     <MappingDialog v-model="mappingVisible" />
+    <DianxiaomiWorkflowDialog v-model="dianxiaomiWorkflowVisible" />
     <CaptureSessionDialog
       v-model="captureVisible"
       :leaf-cats="leafCats"
@@ -417,8 +424,10 @@ import ArchiveAPI, {
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import CaptureSessionDialog from "./CaptureSessionDialog.vue";
 import MappingDialog from "./MappingDialog.vue";
+import DianxiaomiWorkflowDialog from "./DianxiaomiWorkflowDialog.vue";
 
 const mappingVisible = ref(false);
+const dianxiaomiWorkflowVisible = ref(false);
 
 defineOptions({
   name: "ProductArchive",

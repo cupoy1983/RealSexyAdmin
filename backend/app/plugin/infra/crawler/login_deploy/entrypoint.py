@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import time
+from pathlib import Path
 
 children = []
 
@@ -27,7 +28,21 @@ try:
         if time.monotonic() > deadline or children[0].poll() is not None:
             raise RuntimeError("虚拟显示启动失败")
         time.sleep(0.1)
-    start(["x11vnc", "-display", ":99", "-localhost", "-rfbport", "5900", "-forever", "-shared", "-nopw", "-quiet"])
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    input_profile = config_home / "fcitx5" / "profile"
+    input_profile.parent.mkdir(parents=True, exist_ok=True)
+    if not input_profile.exists():
+        input_profile.write_text(
+            "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n"
+            "\n[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n"
+            "\n[Groups/0/Items/1]\nName=pinyin\nLayout=\n"
+            "\n[GroupOrder]\n0=Default\n",
+            encoding="utf-8",
+        )
+    start(["fcitx5", "--disable", "wayland,waylandim"])
+    # noVNC 在客户端决定字母大小写，远端再切换 Caps Lock 会把大写转换回小写。
+    start(["x11vnc", "-display", ":99", "-localhost", "-rfbport", "5900", "-forever", "-shared", "-nopw", "-quiet",
+           "-skip_lockkeys"])
     start(["websockify", "--web=/usr/share/novnc", "127.0.0.1:6080", "127.0.0.1:5900"])
     start(["python", "-m", "app.plugin.infra.crawler.login_service"])
     start(["nginx", "-c", "/opt/login/nginx.conf", "-g", "daemon off;"])

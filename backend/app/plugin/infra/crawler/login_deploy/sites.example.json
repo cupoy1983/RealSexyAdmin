@@ -13,7 +13,10 @@
       "taobao.com",
       "www.taobao.com",
       "login.taobao.com",
-      "passport.1688.com"
+      "passport.1688.com",
+      "pass.1688.com",
+      "pass.tmall.com",
+      "pass.tmall.hk"
     ],
     "success_hosts": [
       "www.1688.com",
@@ -31,13 +34,28 @@
     "login_hosts": [
       "login.1688.com",
       "login.taobao.com",
-      "passport.1688.com"
+      "passport.1688.com",
+      "pass.1688.com",
+      "pass.tmall.com",
+      "pass.tmall.hk"
     ],
     "challenge_selectors": [
       "#nc_1_wrapper",
       ".nc-container",
       "#baxia-dialog-content"
     ],
+    "ttl_seconds": 43200
+  },
+  "dianxiaomi": {
+    "name": "店小秘",
+    "url": "https://www.dianxiaomi.com/",
+    "check_url": "https://www.dianxiaomi.com/web/productCrawl/dataAcquisition",
+    "verify_check_url_on_confirm": true,
+    "domains": ["dianxiaomi.com", "www.dianxiaomi.com"],
+    "success_hosts": ["www.dianxiaomi.com"],
+    "success_selectors": ["a[href='/web/productCrawl/dataAcquisition']", "button:has-text('开始采集')"],
+    "login_hosts": [],
+    "challenge_selectors": [],
     "ttl_seconds": 43200
   },
   "amazon": {

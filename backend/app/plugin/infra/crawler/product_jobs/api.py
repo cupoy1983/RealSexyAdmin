@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from .schema import JobError, JobRequest, ProductReference
+from .dianxiaomi_queue import ClaimBatch, ClaimSwitch
 
 
 def authenticate(path, header):
@@ -21,7 +22,7 @@ def authenticate(path, header):
         raise JobError(401, "unauthorized") from None
 
 
-def handler(store, registry):
+def handler(store, registry, claim_queue=None, claim_shops=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -42,6 +43,8 @@ def handler(store, registry):
                 target = urlsplit(self.path)
                 if target.query:
                     raise JobError(422, "invalid_request")
+                if claim_queue is not None and target.path.startswith("/v1/dianxiaomi/"):
+                    return self.dispatch_claim(owner, target.path)
                 if self.command == "GET" and target.path == "/v1/capabilities":
                     return self.reply(200, {"protocol_version": 1, "result_version": 1, "platforms": ["1688"],
                                             "states": ["queued","running","succeeded","failed","needs_login","needs_verification"],
@@ -78,6 +81,33 @@ def handler(store, registry):
                 return self.reply(422, reason="invalid_request")
             except Exception:
                 return self.reply(503, reason="service_unavailable")
+
+        def dispatch_claim(self, owner, path):
+            prefix = "/v1/dianxiaomi/"
+            if self.command == "GET" and path == prefix + "queue":
+                return self.reply(200, claim_queue.overview(owner))
+            if self.command == "GET" and path == prefix + "shops" and claim_shops is not None:
+                return self.reply(200, claim_shops())
+            match = re.fullmatch(prefix + r"jobs/([a-f0-9]{32})(/result)?", path)
+            if self.command == "GET" and match:
+                return self.reply(200, claim_queue.get(owner, match[1], result=bool(match[2])))
+            if self.command != "POST" or path not in {prefix + "jobs", prefix + "switch"}:
+                raise JobError(404, "not_found")
+            size = int(self.headers.get("Content-Length", "0"))
+            limit = 256 * 1024 if path == prefix + "jobs" else 8192
+            if not 0 < size <= limit or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                raise JobError(422, "invalid_request")
+            body = self.rfile.read(size)
+            if path == prefix + "switch":
+                enabled = ClaimSwitch.model_validate_json(body).enabled
+                claim_queue.set_enabled(enabled)
+                return self.reply(200, claim_queue.overview(owner))
+            key = self.headers.get("Idempotency-Key", "")
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]{8,128}", key):
+                raise JobError(422, "invalid_idempotency_key")
+            request = ClaimBatch.model_validate_json(body).model_dump(mode="json", exclude_none=True)
+            job, replayed = claim_queue.submit(owner, key, request)
+            return self.reply(200 if replayed else 202, {**job, "replayed": replayed})
 
         do_GET = dispatch
         do_POST = dispatch

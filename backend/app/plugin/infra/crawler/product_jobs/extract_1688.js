@@ -19,13 +19,40 @@
     const sku=data.skuModel||{};
     const properties=(sku.skuProps||[]).slice(0,30).map(p=>({name:String(p.prop||p.name||'').slice(0,100),values:(p.value||p.values||[]).slice(0,100).map(v=>pick(v,['name','label','vid','imageUrl']))}));
     const pack=modules.productPackInfo?.fields||{};
+    const attributes=modules.productAttributes?.fields?.data;
+    function findMaterial(value,depth=0) {
+      if(!value||typeof value!=='object'||depth>5)return null;
+      if(scalar(value['材质']))return value['材质'];
+      if(['name','label','key','attrName','propertyName','propName'].some(k=>value[k]==='材质')){
+        const material=value.value??value.attrValue??value.content??value.propertyValue;
+        if(scalar(material))return material;
+      }
+      for(const child of Object.values(value).slice(0,60)){
+        const material=findMaterial(child,depth+1);
+        if(material!==null)return material;
+      }
+      return null;
+    }
+    const material=findMaterial(attributes);
+    const shippingOrigin=modules.shippingServices?.fields?.location;
     const weights=pack.pieceWeightScale?.pieceWeightScaleInfo||[];
     const weightColumn=(pack.pieceWeightScale?.columnList||[]).find(c=>c.name==='weight');
     const weightUnit=/kg|千克|公斤/i.test(weightColumn?.label||'')?'kg':/\(g\)|（g）|克/.test(weightColumn?.label||'')?'g':null;
+    const packageSize=row=>{
+      const size={};
+      for(const field of ['length','width','height']){
+        const column=(pack.pieceWeightScale?.columnList||[]).find(c=>c.name===field);
+        const label=column?.label||'';
+        const unit=/mm|毫米/i.test(label)?'mm':/cm|厘米/i.test(label)?'cm':null;
+        if(unit&&Number(row?.[field])>0)size[field]={value:String(row[field]),unit};
+      }
+      return size;
+    };
     const variants=Object.entries(sku.skuInfoMap||sku.skuMap||{}).slice(0,1000).map(([key,v])=>{
       const row=weights.find(w=>w.skuId!=null&&String(w.skuId)===String(v.skuId));
       return {spec_key:key.replace(/&gt;/g,'>').slice(0,500),...pick(v,['skuId','price','discountPrice','canBookCount','skuWeight']),
-        ...(row&&Number(row.weight)>0?{skuWeight:String(row.weight),weight_unit:weightUnit}:{})};
+        ...(row&&Number(row.weight)>0?{skuWeight:String(row.weight),weight_unit:weightUnit,pack_weight:true}:{}),
+        ...(row?{package_size:packageSize(row)}:{})};
     });
     const amounts=current.map(p=>String(p.price)).filter(v=>/^\d+(?:\.\d+)?$/.test(v)).sort((a,b)=>Number(a)-Number(b));
     const images=(gallery.mainImage||gallery.offerImgList||[]).filter(v=>typeof v==='string').slice(0,100);
@@ -33,7 +60,10 @@
       prices:model==='rangePrice'?current.slice(0,50).map(p=>({...pick(p,['beginAmount','price']),source:'context.mainPrice.currentPrices'})):[],
       price_range:model==='skuPrice'&&amounts.length?{min:amounts[0],max:amounts.at(-1)}:null,
       price_type:model||null,properties,variants,images,image_source:images.length?'page_data':null,
+      available_quantity_raw:variants.length ? null : (pick(sku,['canBookCount']).canBookCount ?? pick(data,['canBookCount']).canBookCount ?? null),
       weight:Number(pack.unitWeight)>0?String(pack.unitWeight):null,weight_unit:Number(pack.unitWeight)>0?'kg':null,
+      pack_weight:Number(pack.unitWeight)>0,material:scalar(material)?String(material).slice(0,100):null,
+      shipping_origin:typeof shippingOrigin==='string'?shippingOrigin.trim().slice(0,100):null,
       parser:'1688-module-detail-v1'};
   }
   function walk(x,depth=0,owned=false){

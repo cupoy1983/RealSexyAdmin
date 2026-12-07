@@ -6,19 +6,38 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Path, Query, Security
+from fastapi import APIRouter, Body, Depends, Path, Query, Security
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema
-from app.core.dependencies import AuthPermission
+from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
-from . import service
+from . import pool_service, service
 from .schema import CurrentProductSchema, JobSubmitSchema, SessionCheckSchema, SessionScopeSchema
 
 SessionRouter = APIRouter(route_class=OperationLogRoute, prefix="/capture/session", tags=["平台采集会话"])
 Auth = Annotated[AuthSchema, Security(AuthPermission(["module_product:capture:session"]))]
+Database = Annotated[AsyncSession, Depends(db_getter)]
+
+
+class PoolSaveInput(BaseModel):
+    url: str = Field(min_length=10, max_length=2048)
+    category_code: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    task_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+@SessionRouter.get("/pool/categories", response_model=ResponseSchema[list])
+async def pool_categories_controller(auth: Auth, db: Database):
+    return SuccessResponse(data=await pool_service.categories(db))
+
+
+@SessionRouter.post("/pool/products", response_model=ResponseSchema[dict])
+async def pool_save_controller(auth: Auth, db: Database, data: PoolSaveInput):
+    return SuccessResponse(data=await pool_service.save_product(auth, db, **data.model_dump()))
 
 
 def _scope(platform: str, session_name: str) -> SessionScopeSchema:

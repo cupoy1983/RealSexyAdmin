@@ -116,11 +116,12 @@ class StoreService:
                 # AP3：出库单那家店是人工档案，店名与平台都不吃「不同即覆盖」，连 UPDATE 都不发。
                 return obj
             # AN34：文件里那一格是占位写法时**不动**档案里的店名；平台照旧刷新（按平台汇总是硬需求）。
-            rename = store_name not in _PLACEHOLDER_STORE_NAMES and obj.store_name != store_name
+            desired_name = obj.kuaimai_short_title or store_name
+            rename = desired_name not in _PLACEHOLDER_STORE_NAMES and obj.store_name != desired_name
             if rename or obj.platform != platform:
                 obj = await StoreCRUD(self.auth, self.db).update(
                     id=obj.id,
-                    data={"store_name": store_name if rename else obj.store_name, "platform": platform},
+                    data={"store_name": desired_name if rename else obj.store_name, "platform": platform},
                 )
             return obj
         return await StoreCRUD(self.auth, self.db).create(
@@ -163,6 +164,8 @@ class StoreService:
         )
         if "store_name" in update_data:
             update_data["store_name"] = _trim_required(update_data["store_name"], "店铺名称")
+            if obj.kuaimai_short_title and update_data["store_name"] != obj.kuaimai_short_title:
+                raise CustomException(msg="店铺名称以已核实的快麦简称为准，请先同步最新快麦简称")
         if update_data:
             await StoreCRUD(self.auth, self.db).update(id=id, data=update_data)
 

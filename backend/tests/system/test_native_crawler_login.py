@@ -72,6 +72,7 @@ async def test_success_menu_is_revealed_only_for_explicit_verification(tmp_path)
 
 async def test_saved_check_does_not_reuse_closed_startup_tab(tmp_path):
     login = manager(tmp_path)
+    login.profile('shop', 'a')
     login.store('shop', 'a').save_verified({'cookies': [
         {'name': 'fixture', 'value': 'fixture', 'domain': 'shop.invalid', 'path': '/'}], 'origins': []})
     old, fresh = AsyncMock(), AsyncMock()
@@ -90,8 +91,21 @@ async def test_saved_check_does_not_reuse_closed_startup_tab(tmp_path):
     login.classify.assert_awaited_once_with(login.context, 'shop', reveal=True, target_page=fresh)
 
 
+async def test_saved_check_without_native_profile_uses_exported_session(tmp_path, monkeypatch):
+    login = manager(tmp_path)
+    login.store('shop', 'a').save_verified({'cookies': [
+        {'name': 'fixture', 'value': 'fixture', 'domain': 'shop.invalid', 'path': '/'}], 'origins': []})
+    fallback = AsyncMock(return_value={'state': 'valid', 'reason': 'verified'})
+    monkeypatch.setattr('app.plugin.infra.crawler.login_service.LoginManager.check', fallback)
+
+    assert (await login.check('shop', 'a', force=True))['state'] == 'valid'
+    fallback.assert_awaited_once_with('shop', 'a', force=True)
+    assert not login.profiles.exists()
+
+
 async def test_browser_start_failure_is_not_reported_as_platform_network_failure(tmp_path):
     login = manager(tmp_path)
+    login.profile('shop', 'a')
     login.store('shop', 'a').save_verified({'cookies': [
         {'name': 'fixture', 'value': 'fixture', 'domain': 'shop.invalid'}], 'origins': []})
     login.start_native = AsyncMock(side_effect=RuntimeError('Fixture browser startup failure'))

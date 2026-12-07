@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from .login_service import LoginManager
 from .diagnostics import capture_diagnostic
+from .engine import browser_proxy_args
 from .state import write_private_json
 
 
@@ -60,6 +61,7 @@ class NativeLoginManager(LoginManager):
                 str(executable), "--no-sandbox", "--no-first-run",
                 "--user-data-dir=" + str(profile), "--window-size=1280,720", "--lang=zh-CN",
                 "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
+                *browser_proxy_args(platform),
                 self.sites[platform]["url"],
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.active = {"platform": platform, "account": account,
@@ -90,12 +92,15 @@ class NativeLoginManager(LoginManager):
                 self._closing_count -= 1
 
     async def check(self, platform, account, *, force=False):
+        store = self.store(platform, account)
+        if not self.active and not (self.profiles / platform / account).exists():
+            # Existing exports can predate the dedicated Chrome profile.
+            return await super().check(platform, account, force=force)
         async with self.lock:
             if not force and not self.active:
                 cached = self.cached_check(platform, account)
                 if cached:
                     return cached
-            store = self.store(platform, account)
             if self.active:
                 if (self.active["platform"], self.active["account"]) != (platform, account):
                     return {"state": "unknown", "reason": "window_busy"}

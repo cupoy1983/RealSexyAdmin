@@ -71,7 +71,8 @@ def normalize(raw, request, final_url):
         variants.append({'source_sku_id': item.get('skuId'), 'spec_key': item.get('spec_key'),
                          'price': money(item.get('price') if item.get('price') is not None else item.get('discountPrice')),
                          'available_quantity_raw': item.get('canBookCount'),
-                         'weight_raw': item.get('skuWeight'), 'weight_unit': item.get('weight_unit')})
+                         'weight_raw': item.get('skuWeight'), 'weight_unit': item.get('weight_unit'),
+                         'pack_weight': item.get('pack_weight') is True, 'package_size': item.get('package_size') or {}})
     result={'result_version':1,'platform':'1688','source_id':source_id,'url':request['url'],'collected_at':time.time(),
             'title':title[:1000],'images':images,'currency':'CNY','price_tiers':prices,
             'sku':{'properties':raw.get('properties',[])[:30],'variants':variants},
@@ -87,6 +88,13 @@ def normalize(raw, request, final_url):
         result['page_type'] = 'product_detail'
         result['price_type'] = raw.get('price_type')
         result['weight_unit'] = raw.get('weight_unit')
+        result['pack_weight'] = raw.get('pack_weight') is True
+    if raw.get('material'):
+        result['material'] = raw['material']
+    if isinstance(origin := raw.get('shipping_origin'), str) and origin.strip():
+        result['shipping_origin'] = origin.strip()[:100]
+    if not variants and raw.get('available_quantity_raw') is not None:
+        result['available_quantity_raw'] = raw['available_quantity_raw']
     result['missing_fields']=[k for k,v in [('images',images),('price_tiers',prices),('sku',variants),('weight',result['weight_raw'])] if not v]
     if not prices and not result.get('price_range') and not any(v['price'] is not None for v in variants):result['warnings'].append('price_unavailable')
     if not variants:result['warnings'].append('sku_unavailable')

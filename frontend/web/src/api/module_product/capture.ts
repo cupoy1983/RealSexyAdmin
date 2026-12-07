@@ -87,6 +87,8 @@ export interface CapturePriceTier {
 
 export interface CaptureSkuPropertyValue {
   name?: string;
+  label?: string;
+  vid?: string | number;
   imageUrl?: string;
 }
 
@@ -213,6 +215,20 @@ const CaptureSessionAPI = {
       url: `${SESSION_API_PATH}/job/${encodeURIComponent(id)}/result`,
       method: "get",
       timeout: 8000,
+    });
+  },
+  poolCategories() {
+    return request<ApiResponse<{ code: string; name: string }[]>>({
+      url: `${SESSION_API_PATH}/pool/categories`,
+      method: "get",
+    });
+  },
+  saveToPool(data: { url: string; category_code?: string; task_id?: string }) {
+    return request<ApiResponse<{ id: number; code: string; from_pool: boolean }>>({
+      url: `${SESSION_API_PATH}/pool/products`,
+      method: "post",
+      data,
+      timeout: 20000,
     });
   },
 };

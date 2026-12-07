@@ -16,9 +16,11 @@ from uuid import uuid4
 
 from .auth_session import AuthSessionStore
 from .access_signals import inspect_access
+from .engine import browser_proxy_args
 from .login_access import ENTRY_HTML, LoginAccess
 from .state import write_private_json
 from .session_health import SessionHealth
+from .session_api import SessionAPIError
 
 DEVICE = "chromium-desktop-zh-CN-v1"
 
@@ -137,6 +139,33 @@ class LoginManager:
                 return {"state": "login_required", "reason": "login_redirect"}
         return {"state": "unknown", "reason": "unrecognized_page"}
 
+    async def confirm_state(self, platform):
+        result = await self.classify(self.context, platform, reveal=True)
+        site = self.sites[platform]
+        if result["reason"] != "unrecognized_page" or not site.get("verify_check_url_on_confirm"):
+            return result
+
+        address = urlsplit(site["check_url"])
+        page = None
+        try:
+            page = await self.context.new_page()
+            await page.goto(site["check_url"], wait_until="domcontentloaded", timeout=15000)
+            try:
+                marker = page.locator(", ".join(site["success_selectors"])).first
+                await asyncio.wait_for(marker.wait_for(timeout=0), timeout=6)
+            except TimeoutError:
+                pass
+            actual = urlsplit(page.url)
+            if (actual.scheme, actual.netloc, actual.path) != (address.scheme, address.netloc, address.path):
+                return {"state": "login_required", "reason": "login_redirect"}
+            return await self.classify(self.context, platform, reveal=True, target_page=page)
+        except Exception:
+            return {"state": "network_error", "reason": "network_failed"}
+        finally:
+            if page is not None:
+                with contextlib.suppress(Exception):
+                    await page.close()
+
     async def check(self, platform, account, *, force=False):
         async with self.lock:
             if not force and not self.active:
@@ -154,7 +183,7 @@ class LoginManager:
             from playwright.async_api import async_playwright
             try:
                 async with async_playwright() as runtime:
-                    browser = await runtime.chromium.launch(headless=False)
+                    browser = await runtime.chromium.launch(headless=False, args=list(browser_proxy_args(platform)))
                     try:
                         context = await browser.new_context(storage_state=saved, locale="zh-CN", viewport={"width": 1280, "height": 720})
                         site = self.sites[platform]
@@ -220,10 +249,13 @@ class LoginManager:
                     raise ValueError("已有活动登录，请先完成或取消")
                 site = self.sites[platform]
                 from playwright.async_api import async_playwright
-                if not hasattr(self, "playwright"):
-                    self.playwright = await async_playwright().start()
+                failure_reason = "browser_start_failed"
                 try:
-                    self.browser = await self.playwright.chromium.launch(headless=False)
+                    if not hasattr(self, "playwright"):
+                        self.playwright = await async_playwright().start()
+                    self.browser = await self.playwright.chromium.launch(
+                        headless=False, args=list(browser_proxy_args(platform))
+                    )
                     self.context = await self.browser.new_context(locale="zh-CN", viewport={"width": 1280, "height": 720})
                     self.instrument(self.context)
 
@@ -242,19 +274,23 @@ class LoginManager:
                     if self.access is not None:
                         self.access.begin_window(self.active)
                     page = await self.context.new_page()
+                    failure_reason = "network_failed"
                     await page.goto(site["url"], wait_until="domcontentloaded", timeout=60000)
                 except BaseException as error:
                     await self.close()
                     if isinstance(error, asyncio.CancelledError):
                         raise
+                    if authorize is None:
+                        raise SessionAPIError(503, failure_reason) from None
                     raise RuntimeError("浏览器启动或平台访问失败，请检查 Collector 网络") from None
                 self.message = "请在下方专用浏览器中自行登录，完成后点击校验并保存"
             elif action == "confirm":
                 if not self.active or (platform, account) != (self.active["platform"], self.active["account"]):
                     raise ValueError("没有对应的活动登录")
-                site = self.sites[platform]
-                verified = (await self.classify(self.context, platform, reveal=True))["state"] == "valid"
-                if not verified:
+                result = await self.confirm_state(platform)
+                if result["state"] == "network_error":
+                    raise ValueError("Collector 暂时无法打开登录校验页，当前会话未保存，可稍后重试")
+                if result["state"] != "valid":
                     raise ValueError("未检测到平台登录成功标志；请回到平台首页并展开账号菜单，或检查站点适配，当前状态未保存")
                 store.save_verified(await self.context.storage_state(indexed_db=True))
                 await self.close()

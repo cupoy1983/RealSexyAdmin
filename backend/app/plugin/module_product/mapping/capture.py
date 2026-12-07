@@ -69,7 +69,8 @@ async def preflight(auth, db, redis, source):
     if len({r.sys_item_id for r in active_sources}) > 1:
         return {"state": "multiple", "message": "该来源关联多个 ERP 商品，请前往 1688 映射管理"}
     if active_sources:
-        return {"state": "exists", "outer_id": active_sources[0].outer_id, "message": "该来源商品已存在，请打开商品档案查看"}
+        return {"state": "exists", "outer_id": active_sources[0].outer_id, "source_id": active_sources[0].id,
+                "message": "该来源商品已存在，请打开商品档案查看"}
     await mirror.ensure_ready(redis)
     rows = await mirror.rows(pid)
     if any(r.get("_pending") for r in rows):
@@ -99,9 +100,12 @@ async def preflight(auth, db, redis, source):
         }
         for r in bound
     ]
-    db.add(SourceModel(product_id=pid, source_url=url, sys_item_id=target, outer_id=item.outer_id, sku_links=links, mapping_state="linked", mapping_message="已关联快麦已有映射"))
+    source_row = SourceModel(product_id=pid, source_url=url, sys_item_id=target, outer_id=item.outer_id,
+                             sku_links=links, mapping_state="linked", mapping_message="已关联快麦已有映射")
+    db.add(source_row)
     await db.flush()
-    return {"state": "linked", "outer_id": item.outer_id, "message": "已恢复快麦商品档案及来源关联，无需重复采集"}
+    return {"state": "linked", "outer_id": item.outer_id, "source_id": source_row.id,
+            "message": "已恢复快麦商品档案及来源关联，无需重复采集"}
 
 
 def check_auto_mapping_targets(rows, sys_item_id):

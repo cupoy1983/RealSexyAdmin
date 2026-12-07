@@ -15,6 +15,7 @@ from .api import handler
 from .store import JobStore
 from .schema import JobError
 from .lifecycle import clean_files
+from .dianxiaomi_queue import ClaimQueue
 
 
 class JobRunner:
@@ -48,6 +49,8 @@ class JobRunner:
                     logging.getLogger(__name__).warning('Optional result export unavailable for job %s', identifier)
         except CollectionFailure as error:
             self.store.finish(identifier,error.state,reason=error.reason,diagnostic=error.diagnostic)
+            if isinstance(self.store, ClaimQueue) and error.state in {"needs_login", "needs_verification"}:
+                self.store.set_enabled(False)
         except asyncio.TimeoutError:
             self.store.finish(identifier,'failed',reason='timeout')
         except asyncio.CancelledError:
@@ -61,6 +64,32 @@ class JobRunner:
     async def serve(self):
         while True:
             if not await self.run_once():await asyncio.sleep(0.5)
+
+
+class ClaimShopCatalog:
+    def __init__(self, session_store, read):
+        self.session_store = session_store
+        self.read = read
+        self.lock = asyncio.Lock()
+        self.cache = None
+
+    async def get(self):
+        async with self.lock:
+            record = self.session_store.load_record(discard_expired=False)
+            if not record:
+                return {"state": "needs_login", "shops": []}
+            state, metadata = record
+            version = metadata["version"]
+            if self.cache and self.cache[0] == version and self.cache[1] > time.monotonic():
+                return self.cache[2]
+            try:
+                result = {"state": "ready", **await asyncio.wait_for(self.read(state), timeout=12)}
+            except CollectionFailure:
+                return {"state": "needs_login", "shops": []}
+            except Exception:
+                return {"state": "unavailable", "shops": []}
+            self.cache = (version, time.monotonic() + 60, result)
+            return result
 
 
 async def main():
@@ -78,19 +107,47 @@ async def main():
         config_path=os.environ.get('COLLECTOR_SITES','/config/sites.json'),
         diagnostics_dir=root/'diagnostics',executable=os.environ.get('COLLECTOR_CHROME','/opt/google/chrome/chrome'),gate=gate)
     registry=os.environ['COLLECTOR_CLIENT_REGISTRY']
-    server=ThreadingHTTPServer(('0.0.0.0',8090),handler(store,registry));server.daemon_threads=True
+    claim_queue = None
+    claim_shops = None
+    tasks = []
+    loop = asyncio.get_running_loop()
+    if os.getenv("COLLECTOR_DIANXIAOMI_ENABLED") == "1":
+        from .dianxiaomi_page import collect_and_claim, list_claim_shops, session_store
+
+        claim_queue = ClaimQueue(root / "dianxiaomi.sqlite3")
+        claim_queue.recover()
+        auth_dir = os.environ.get("COLLECTOR_AUTH_DIR", "/auth")
+        executable = os.environ.get("COLLECTOR_CHROME", "/opt/google/chrome/chrome")
+        catalog = ClaimShopCatalog(session_store(auth_dir), partial(list_claim_shops, executable=executable))
+
+        def claim_shops():
+            future = asyncio.run_coroutine_threadsafe(catalog.get(), loop)
+            try:
+                return future.result(timeout=13)
+            except TimeoutError:
+                future.cancel()
+                raise JobError(503, "shop_catalog_timeout") from None
+
+        claim_runner = JobRunner(claim_queue, partial(
+            collect_and_claim, auth_dir=auth_dir, executable=executable,
+        ), timeout=585)
+        tasks.append(asyncio.create_task(claim_runner.serve()))
+    server=ThreadingHTTPServer(('0.0.0.0',8090),handler(store,registry,claim_queue,claim_shops));server.daemon_threads=True
     threading.Thread(target=server.serve_forever,daemon=True).start()
     runner=JobRunner(store,adapter,gate=gate,results_dir=os.environ.get('COLLECTOR_RESULT_DIR','/data/product-results'),diagnostics_dir=root/'diagnostics')
-    task=asyncio.create_task(runner.serve())
-    stop=asyncio.Event();loop=asyncio.get_running_loop()
+    tasks.append(asyncio.create_task(runner.serve()))
+    stop=asyncio.Event()
     for sig in (signal.SIGINT,signal.SIGTERM):loop.add_signal_handler(sig,stop.set)
     stop_task=asyncio.create_task(stop.wait())
     try:
-        done,_=await asyncio.wait([task,stop_task],return_when=asyncio.FIRST_COMPLETED)
-        if task in done:await task
+        done,_=await asyncio.wait([*tasks,stop_task],return_when=asyncio.FIRST_COMPLETED)
+        for task in tasks:
+            if task in done:
+                await task
     finally:
-        task.cancel();stop_task.cancel()
-        await asyncio.gather(task,stop_task,return_exceptions=True)
+        for task in [*tasks, stop_task]:
+            task.cancel()
+        await asyncio.gather(*tasks,stop_task,return_exceptions=True)
         await asyncio.to_thread(server.shutdown);server.server_close();lock.close()
 
 

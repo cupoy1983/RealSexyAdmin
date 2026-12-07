@@ -210,6 +210,7 @@ const ArchiveAPI = {
 };
 
 export interface ItemCreateResult {
+  source_id?: number;
   mapping_state?: string;
   mapping_message?: string;
   id: number;

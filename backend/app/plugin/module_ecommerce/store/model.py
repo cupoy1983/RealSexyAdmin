@@ -12,6 +12,7 @@ class StoreModel(ModelMixin, UserMixin):
 
     kuaimai_shop_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True, comment="快麦店铺id")
     store_name: Mapped[str] = mapped_column(String(128), nullable=False, index=True, comment="店铺名称")
+    kuaimai_short_title: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="已核实的快麦店铺简称")
     platform: Mapped[str] = mapped_column(String(64), nullable=False, comment="所属平台")
     status: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="状态(0:正常 1:停用)")
 

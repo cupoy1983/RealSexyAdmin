@@ -12,8 +12,10 @@ from .lifecycle import publish, prune, scope
 
 
 class JobStore:
-    def __init__(self, path: Path, *, capacity=1000, retention_seconds=604800, clock=time.time):
+    def __init__(self, path: Path, *, capacity=1000, retention_seconds=604800, clock=time.time,
+                 index_results=True):
         self.path, self.capacity, self.retention, self.clock = Path(path), capacity, retention_seconds, clock
+        self.index_results = index_results
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.path.is_symlink():
             raise ValueError("执行队列不能为符号链接")
@@ -32,7 +34,7 @@ class JobStore:
             version = db.execute('SELECT version FROM product_result_schema WHERE id=1').fetchone()
             if version and version['version'] > 2:
                 raise ValueError('结果索引版本高于当前程序，不能降级启动')
-            if not version or version['version'] < 2:
+            if self.index_results and (not version or version['version'] < 2):
                 db.execute('DELETE FROM current_products')
                 rows = db.execute("SELECT rowid AS sequence,* FROM jobs WHERE state='succeeded' AND result IS NOT NULL ORDER BY rowid").fetchall()
                 for row in rows:
@@ -52,6 +54,9 @@ class JobStore:
         finally:
             db.close()
 
+    def same_request(self, existing, requested):
+        return existing == requested
+
     def submit(self, owner, key, request):
         request = {**request, 'save_mode': request.get('save_mode', 'overwrite')}
         body = json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -64,7 +69,7 @@ class JobStore:
             if old:
                 old_request = json.loads(old['request'])
                 old_request.setdefault('save_mode', 'overwrite')
-                if old_request != request:
+                if not self.same_request(old_request, request):
                     raise JobError(409, "idempotency_conflict")
                 return self.metadata(old), True
             if db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0] >= self.capacity:
@@ -133,7 +138,7 @@ class JobStore:
             row = db.execute('SELECT rowid AS sequence,* FROM jobs WHERE id=?', (identifier,)).fetchone()
             if not row or row['state'] != 'running':
                 raise ValueError('任务已结束或不在执行中')
-            if state == 'succeeded':
+            if state == 'succeeded' and self.index_results:
                 result = publish(db, row, result)
                 data = json.dumps(result, ensure_ascii=False, allow_nan=False) if result is not None else None
                 if data and len(data.encode()) > 1024*1024:

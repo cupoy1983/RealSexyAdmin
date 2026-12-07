@@ -388,7 +388,7 @@ class ProductArchiveService:
                     source.mapping_message = f"商品已创建，映射未完成：{exc.msg}。请勿重新发布商品"[:512]
                 except Exception:
                     source.mapping_state, source.mapping_message = "failed", "商品已创建，映射未完成，请到 1688 映射核对；不要重新发布商品"
-            result.update(mapping_state=source.mapping_state, mapping_message=source.mapping_message)
+            result.update(source_id=source.id, mapping_state=source.mapping_state, mapping_message=source.mapping_message)
             await self.db.commit()
             return result
         finally:

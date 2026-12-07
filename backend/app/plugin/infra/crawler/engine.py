@@ -1,6 +1,7 @@
 """Crawlee＋Playwright 单入口运行层；站点及业务处理由回调提供。"""
 
 import math
+import os
 import re
 import tempfile
 from collections.abc import Mapping
@@ -8,6 +9,11 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal
 from uuid import uuid4
+
+
+def browser_proxy_args(platform: str) -> tuple[str, ...]:
+    proxy = os.getenv("DIANXIAOMI_BROWSER_PROXY", "").strip() if platform == "dianxiaomi" else ""
+    return (f"--proxy-server={proxy}",) if proxy else ()
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,7 @@ import httpx
 from app.plugin.infra.crawler.login_access import LoginAccess, ticket
 from app.plugin.infra.crawler.login_service import LoginManager, handler
 from app.plugin.infra.crawler.native_login import NativeLoginManager
-from app.plugin.infra.crawler.session_api import SessionAPI
+from app.plugin.infra.crawler.session_api import SessionAPI, SessionAPIError
 
 
 def browser_fixture(tmp_path, monkeypatch, kind):
@@ -100,7 +100,7 @@ async def test_start_failure_revokes_opened_window(tmp_path, monkeypatch):
     login, access, page = browser_fixture(tmp_path, monkeypatch, 'playwright')
     management = 'collector_login=' + access.exchange(ticket(access.key))
     page.goto.side_effect = RuntimeError('fixture navigation failed')
-    with pytest.raises(RuntimeError):
+    with pytest.raises(SessionAPIError, match='network_failed'):
         await login.command('start', 'fixture', 'first')
     assert login.active is None and access.window is None
     assert not access.authorized(management)
