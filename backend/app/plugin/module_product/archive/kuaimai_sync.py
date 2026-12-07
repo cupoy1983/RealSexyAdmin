@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
 from app.plugin.infra.integration.kuaimai_client import KuaimaiClient
-from app.plugin.module_product.mapping.model import SourceModel
+from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
 
 from .model import (
     ClassifyDictModel,
@@ -293,6 +293,38 @@ def _sku_fields(raw: Any) -> dict[str, Any] | None:
     }
 
 
+async def _sync_source_sku_codes(
+    db: AsyncSession, current_codes: dict[int, dict[int, str]], previous_ids: dict[int, dict[str, int]],
+) -> None:
+    if not current_codes:
+        return
+    sources = (await db.scalars(select(SourceModel).where(SourceModel.sys_item_id.in_(list(current_codes))))).all()
+    mirror_ids = {
+        str(link["mapping_id"]) for source in sources for link in source.sku_links
+        if not _to_int(link.get("sys_sku_id")) and link.get("mapping_id")
+    }
+    mirrors = {}
+    if mirror_ids:
+        mirrors = {row.id: row for row in (
+            await db.scalars(select(MirrorModel).where(MirrorModel.id.in_(mirror_ids)))
+        ).all()}
+    for source in sources:
+        updated = []
+        for link in source.sku_links:
+            sku_id = _to_int(link.get("sys_sku_id"))
+            if not sku_id:
+                mirror = mirrors.get(str(link.get("mapping_id") or ""))
+                if mirror is not None:
+                    if mirror.product_id == source.product_id and _to_int(mirror.sys_item_id) == source.sys_item_id:
+                        sku_id = _to_int(mirror.payload.get("sysSkuId"))
+                else:
+                    sku_id = previous_ids.get(source.sys_item_id, {}).get(link.get("sku_outer_id"), 0)
+            new_code = current_codes[source.sys_item_id].get(sku_id)
+            updated.append({**link, "sku_outer_id": new_code, "sys_sku_id": str(sku_id)} if new_code else link)
+        if updated != source.sku_links:
+            source.sku_links = updated
+
+
 async def _rebuild(
     auth: AuthSchema,
     db: AsyncSession,
@@ -495,7 +527,7 @@ async def _rebuild(
         await db.execute(update(SourceModel).where(SourceModel.sys_item_id == sys_item_id).values(outer_id=outer_id))
 
     touched_ids = [item.id for item, _, _ in entries]
-    existing_skus: dict[tuple[int, str], ItemSkuModel] = {}
+    existing_skus: dict[int, list[ItemSkuModel]] = {}
     existing_paths: dict[tuple[int, str], ItemSellerCatModel] = {}
     if touched_ids:
         for row in (
@@ -503,7 +535,7 @@ async def _rebuild(
                 select(ItemSkuModel).where(ItemSkuModel.item_id.in_(touched_ids))
             )
         ).all():
-            existing_skus[(row.item_id, row.sku_outer_id)] = row
+            existing_skus.setdefault(row.item_id, []).append(row)
         for row in (
             await db.scalars(
                 select(ItemSellerCatModel).where(ItemSellerCatModel.item_id.in_(touched_ids))
@@ -513,6 +545,8 @@ async def _rebuild(
 
     stale_sku_ids: list[int] = []
     stale_path_ids: list[int] = []
+    current_sku_codes: dict[int, dict[int, str]] = {}
+    previous_sku_ids: dict[int, dict[str, int]] = {}
     for item, paths, raw in entries:
         # 路径：按 (item_id, full_name_path) upsert
         keep_paths: set[str] = set()
@@ -540,7 +574,13 @@ async def _rebuild(
             if item_id == item.id and full_name not in keep_paths:
                 stale_path_ids.append(row.id)
 
-        # SKU：按 (item_id, sku_outer_id) upsert
+        # 商品内优先按快麦规格 ID 匹配，商家编码可变。
+        old_skus = existing_skus.get(item.id, [])
+        by_sku_id = {row.sys_sku_id: row for row in old_skus if row.sys_sku_id}
+        by_sku_code = {row.sku_outer_id: row for row in old_skus}
+        previous_sku_ids[item.sys_item_id] = {row.sku_outer_id: sku_id for sku_id, row in by_sku_id.items()}
+        sku_codes: dict[int, str] = {}
+        matched_sku_ids: set[int] = set()
         keep_skus: set[str] = set()
         for ordinal, raw_sku in enumerate(raw.get("skus") or []):
             fields = _sku_fields(raw_sku)
@@ -550,17 +590,32 @@ async def _rebuild(
             if code in keep_skus:
                 continue  # 快麦返回重复编码时只取第一条，避免撞唯一键
             keep_skus.add(code)
-            row = existing_skus.get((item.id, code))
+            sku_id = fields["sys_sku_id"]
+            row = by_sku_id.get(sku_id)
+            code_owner = by_sku_code.get(code)
+            if row is not None and code_owner is not None and row is not code_owner:
+                raise CustomException(msg=f"规格商家编码 {code} 已被另一规格使用，请核对快麦规格 ID {sku_id}")
+            row = row or code_owner
+            if sku_id is None and row is not None:
+                fields["sys_sku_id"] = sku_id = row.sys_sku_id
+            if sku_id:
+                if sku_id in sku_codes:
+                    raise CustomException(msg=f"快麦规格 ID {sku_id} 对应多个商家编码，请核对 {item.outer_id}")
+                sku_codes[sku_id] = code
             if row is None:
                 db.add(ItemSkuModel(item_id=item.id, ordinal=ordinal, **fields))
             else:
+                if row.id in matched_sku_ids:
+                    raise CustomException(msg=f"商品 {item.outer_id} 的规格 {code} 与另一个编码指向同一档案")
+                matched_sku_ids.add(row.id)
                 for key, value in fields.items():
                     setattr(row, key, value)
                 row.ordinal = ordinal
-        for (item_id, code), row in existing_skus.items():
-            if item_id == item.id and code not in keep_skus:
-                stale_sku_ids.append(row.id)
+        stale_sku_ids.extend(row.id for row in old_skus if row.id not in matched_sku_ids)
+        if sku_codes:
+            current_sku_codes[item.sys_item_id] = sku_codes
 
+    await _sync_source_sku_codes(db, current_sku_codes, previous_sku_ids)
     if stale_sku_ids:
         await db.execute(delete(ItemSkuModel).where(ItemSkuModel.id.in_(stale_sku_ids)))
     if stale_path_ids:

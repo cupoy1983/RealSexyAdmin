@@ -95,6 +95,7 @@ async def preflight(auth, db, redis, source):
             "sku_outer_id": r.get("skuOuterId") or "",
             "spec_id": str(r.get("specId") or ""),
             "mapping_id": str(r.get("id") or ""),
+            "sys_sku_id": str(r.get("sysSkuId") or ""),
         }
         for r in bound
     ]

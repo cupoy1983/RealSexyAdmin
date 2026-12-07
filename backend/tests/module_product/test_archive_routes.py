@@ -159,8 +159,12 @@ def test_auto_prefix_and_create_under_parent_cat(
     assert any(row["outer_id"] == "ZZT003" for row in linked.json()["data"]["items"])
 
 
-@pytest.mark.parametrize("new_code", ["INC001", "INC099"])
-def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient, new_code: str) -> None:
+@pytest.mark.parametrize(("new_code", "new_sku_code"), [
+    ("INC001", "INC001-01"), ("INC099", "INC001-01"), ("INC001", "INC001-09"),
+])
+def test_manual_sync_is_incremental_and_keeps_item_id(
+    test_client: TestClient, new_code: str, new_sku_code: str,
+) -> None:
     """商品A48：同步按业务键增量 upsert，重复同步不换商品 id；快麦已删的物理删。"""
     _ = test_client  # 只借用 fixture 的建表副作用
     import asyncio
@@ -178,7 +182,7 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient, n
         ItemSkuModel,
         SellerCatModel,
     )
-    from app.plugin.module_product.mapping.model import SourceModel
+    from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
 
     root_cid, mid_cid, leaf_cid = 910001, 910002, 910003
 
@@ -199,14 +203,14 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient, n
             "skus": skus,
         }
 
-    sku_default = {"skuOuterId": "INC001-01", "propertiesName": "默认", "activeStatus": 1}
+    sku_default = {"skuOuterId": "INC001-01", "sysSkuId": 940001, "propertiesName": "默认", "activeStatus": 1}
     batch_first = [
         make_item("INC001", 930001, "商品一", [sku_default]),
         make_item("INC002", 930002, "商品二", []),
     ]
     batch_second = [
         make_item(new_code, 930001, "商品一改名", [
-            sku_default,
+            {**sku_default, "skuOuterId": new_sku_code},
             {"skuOuterId": "INC001-02", "propertiesName": "红色", "activeStatus": 1},
         ]),
         make_item("INC003", 930003, "商品三", []),
@@ -233,6 +237,7 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient, n
         async with async_db_session() as db:
             # 清干净上一轮残留，测试可重复跑
             await db.execute(sa_delete(SourceModel).where(SourceModel.sys_item_id == 930001))
+            await db.execute(sa_delete(MirrorModel).where(MirrorModel.id == "fixture-recode-104"))
             stale_items = list(
                 (await db.scalars(select(ItemModel).where(ItemModel.root_cid == root_cid))).all()
             )
@@ -254,12 +259,25 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient, n
                 for row in (await db.scalars(select(ItemModel))).all()
                 if row.root_cid == root_cid
             }
+            original_sku_id = await db.scalar(select(ItemSkuModel.id).where(
+                ItemSkuModel.item_id == first_ids["INC001"], ItemSkuModel.sys_sku_id == 940001,
+            ))
+            original_links = [
+                {"sku_outer_id": "INC001-01", "sys_sku_id": "940001", "mapping_id": "101", "source_sku_id": "201"},
+                {"sku_outer_id": "INC001-01", "source_sku_id": "202", "spec_id": "legacy"},
+                {"sku_outer_id": "INC001-01", "sys_sku_id": "940099", "mapping_id": "103"},
+                {"sku_outer_id": "INC001-00", "mapping_id": "fixture-recode-104", "source_sku_id": "204"},
+            ]
+            db.add(MirrorModel(
+                id="fixture-recode-104", product_id="100000001", sys_item_id="930001",
+                payload={"sysSkuId": "940001", "skuOuterId": "INC001-00"},
+            ))
             source = SourceModel(
                 product_id="100000001",
                 source_url="https://detail.1688.com/offer/100000001.html",
                 sys_item_id=930001,
                 outer_id="INC001",
-                sku_links=[{"sku_outer_id": "INC001-01"}],
+                sku_links=original_links,
             )
             db.add(source)
             await db.flush()
@@ -276,7 +294,16 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient, n
             linked_source = await db.get(SourceModel, source_id)
             assert linked_source is not None
             assert linked_source.outer_id == new_code
-            assert linked_source.sku_links == [{"sku_outer_id": "INC001-01"}]
+            assert linked_source.sku_links == [
+                {**original_links[0], "sku_outer_id": new_sku_code},
+                {**original_links[1], "sku_outer_id": new_sku_code, "sys_sku_id": "940001"},
+                original_links[2],
+                {**original_links[3], "sku_outer_id": new_sku_code, "sys_sku_id": "940001"},
+            ]
+            mirror = await db.get(MirrorModel, "fixture-recode-104")
+            assert mirror is not None and mirror.payload["skuOuterId"] == "INC001-00"
+            updated_sku = await db.get(ItemSkuModel, original_sku_id)
+            assert updated_sku is not None and updated_sku.sku_outer_id == new_sku_code
             sku_count = len(
                 (
                     await db.scalars(

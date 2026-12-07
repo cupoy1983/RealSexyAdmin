@@ -72,6 +72,7 @@ class AgnoFactory:
                 api_key=api_key,
                 base_url=base_url,
                 temperature=temperature,
+                reasoning_effort="none" if model_id == "gpt-6-luna" else None,
                 timeout=self.REQUEST_TIMEOUT,
             ),
             members=[fastapiadmin_agent],
