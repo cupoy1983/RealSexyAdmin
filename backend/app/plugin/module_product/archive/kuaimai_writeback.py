@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
 from app.core.logger import logger
-from app.plugin.infra.integration.kuaimai_client import KuaimaiClient
+from app.plugin.infra.integration.kuaimai_client import KuaimaiClient, is_item_not_found
 from app.plugin.module_product.timing import timed
 
 from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel
@@ -108,6 +108,15 @@ async def _precheck(client: KuaimaiClient, item: ItemModel) -> None:
         raise CustomException(msg="快麦侧未查到此商品，可能已被删除，请同步后确认")
 
 
+async def _delete_local_archive(db: AsyncSession, item: ItemModel) -> None:
+    from app.plugin.module_product.mapping.model import SourceModel
+
+    await db.execute(delete(SourceModel).where(SourceModel.sys_item_id == item.sys_item_id))
+    await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id == item.id))
+    await db.execute(delete(ItemSellerCatModel).where(ItemSellerCatModel.item_id == item.id))
+    await db.execute(delete(ItemModel).where(ItemModel.id == item.id))
+
+
 async def writeback(
     auth: AuthSchema,
     db: AsyncSession,
@@ -129,6 +138,28 @@ async def writeback(
     if item.pub_state in ("pending", "committed"):
         raise CustomException(msg="该商品正在写回中，请等待结果后再操作")
     # 商品A47：写回成功不再锁编辑，可反复修改；只有「正在写回中」才拦。
+
+    client = KuaimaiClient(redis)
+    if deactivate:
+        try:
+            remote = await client.get_item(sys_item_id=item.sys_item_id)
+        except CustomException as exc:
+            if not is_item_not_found(exc):
+                raise
+            from app.plugin.module_product.mapping.mirror import release_deleted_item_links
+
+            released = await release_deleted_item_links(redis, db, client, [item.sys_item_id], confirmed=True)
+            await _delete_local_archive(db, item)
+            message = "快麦商品已删除，OA 档案及来源关联已清理"
+            if not released:
+                message += "。旧 1688 映射解绑待确认，请到映射管理核对"
+            return WriteBackResult(
+                success=True, msg=message, pub_state="success",
+            )
+        if not remote:
+            raise CustomException(msg="未能确认快麦商品已删除，本地档案已保留，请同步后核对")
+        if remote.get("outerId") and remote["outerId"] != item.outer_id:
+            raise CustomException(msg="快麦商品编码已变更，请先同步商品档案后再删除")
 
     skus = list(
         (await db.scalars(select(ItemSkuModel).where(ItemSkuModel.item_id == item_id).order_by(ItemSkuModel.ordinal))).all()
@@ -155,8 +186,8 @@ async def writeback(
     active = 0 if deactivate else int(item.active_status)
     payload = _build_payload(item, skus, title=title, active=active)
 
-    client = KuaimaiClient(redis)
-    await _precheck(client, item)
+    if not deactivate:
+        await _precheck(client, item)
 
     item.pub_state = "pending"
     item.pending_payload = payload
@@ -184,11 +215,7 @@ async def writeback(
     item.last_writeback_at = now
     item.pending_payload = None
     if deactivate:
-        from app.plugin.module_product.mapping.model import SourceModel
-        await db.execute(delete(SourceModel).where(SourceModel.sys_item_id == item.sys_item_id))
-        await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id == item_id))
-        await db.execute(delete(ItemSellerCatModel).where(ItemSellerCatModel.item_id == item_id))
-        await db.execute(delete(ItemModel).where(ItemModel.id == item_id))
+        await _delete_local_archive(db, item)
     await db.flush()
     return WriteBackResult(
         success=True,
@@ -338,6 +365,14 @@ def _usable_pic(value: Any) -> str | None:
     return url
 
 
+def read_sku_image(row: dict[str, Any], main_pic: str | None) -> str | None:
+    """Ignore the main image fallback returned on a SKU without its own image."""
+    return next(
+        (pic for key in ("skuPicPath", "picPath") if (pic := _usable_pic(row.get(key))) and pic != main_pic),
+        None,
+    )
+
+
 def apply_readback_images(
     item: ItemModel,
     skus: list[ItemSkuModel],
@@ -366,7 +401,7 @@ def apply_readback_images(
             row = by_code.get(sku.sku_outer_id)
             if row is None:
                 continue
-            sku_pic = _usable_pic(row.get("skuPicPath") or row.get("picPath"))
+            sku_pic = read_sku_image(row, main_pic or _usable_pic(item.pic_path))
             if sku_pic is not None and sku_pic != sku.sku_pic_path:
                 sku_updates[sku.sku_outer_id] = sku_pic
 

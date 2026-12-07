@@ -154,8 +154,28 @@
                   :value="shop.id"
                 />
               </ElSelect>
+              <ElCheckbox
+                v-if="alsoClaim && canClaimToPending"
+                v-model="claimToPending"
+                :disabled="publishBusy || poolBusy || !!pendingClaim"
+              >
+                保存到速卖通待发布
+              </ElCheckbox>
             </ElFormItem>
           </ElForm>
+          <div v-if="pendingClaim?.toPending && !pendingClaim.skuCodes" v-loading="claimBusy">
+            <p>确认这次刊登的 SKU，同批店铺共用这份清单。</p>
+            <ElScrollbar max-height="230px">
+              <ElCheckboxGroup v-model="claimSkuCodes">
+                <div v-for="sku in claimVariants" :key="sku.sku_code">
+                  <ElCheckbox :value="sku.sku_code" :disabled="!sku.stock">
+                    {{ sku.sku_code }} · {{ sku.name }} · 库存 {{ sku.stock ?? "未知" }}
+                  </ElCheckbox>
+                </div>
+              </ElCheckboxGroup>
+            </ElScrollbar>
+            <ElEmpty v-if="!claimBusy && !claimVariants.length" description="暂无可选规格" />
+          </div>
           <ElDivider content-position="left">发布到快麦</ElDivider>
           <ElForm label-width="76px" size="small">
             <ElFormItem label="自动映射">
@@ -191,6 +211,18 @@
           </ElForm>
 
           <ElTable :data="publishSkus" size="small" border>
+            <ElTableColumn label="规格图" width="78" align="center">
+              <template #default="{ row }">
+                <ElImage
+                  v-if="row.sku_pic_path"
+                  :src="row.sku_pic_path"
+                  referrerpolicy="no-referrer"
+                  fit="contain"
+                  style="width: 42px; height: 42px"
+                />
+                <span v-else>—</span>
+              </template>
+            </ElTableColumn>
             <ElTableColumn label="规格名" min-width="170">
               <template #default="{ row }">
                 <ElInput v-model="row.properties_name" size="small" />
@@ -252,9 +284,17 @@
         >
           {{ poolSaved ? `已保存 ${poolSaved}` : "保存到采集产品库" }}
         </ElButton>
-        <ElButton v-if="pendingClaim" :loading="claimBusy" @click="submitClaim"
-          >重试店小秘入队</ElButton
+        <ElButton
+          v-if="pendingClaim"
+          :loading="claimBusy"
+          :disabled="pendingClaim.toPending && !pendingClaim.skuCodes && claimVariants.length > 0 &&
+            (!claimSkuCodes.length || claimSkuCodes.length > 100)"
+          @click="confirmClaim"
         >
+          {{ pendingClaim.toPending && !pendingClaim.skuCodes
+            ? (claimVariants.length ? "确认 SKU 并加入工作流" : "重新读取刊登规格")
+            : "重试店小秘入队" }}
+        </ElButton>
         <ElButton
           v-if="jobResult"
           v-hasPerm="['module_product:archive:create']"
@@ -272,7 +312,7 @@
 
 <script setup lang="ts">
 import ArchiveAPI, { type ItemCreateForm } from "@/api/module_product/archive";
-import DianxiaomiAPI, { type ClaimOptions } from "@/api/module_product/dianxiaomi";
+import DianxiaomiAPI, { type AliexpressListing, type ClaimOptions } from "@/api/module_product/dianxiaomi";
 import { captureSpecImage } from "./capture-images";
 import CaptureSessionAPI, {
   type CaptureCapabilities,
@@ -381,7 +421,24 @@ const claimShopIds = ref<number[]>([]);
 const claimShops = ref<ClaimOptions["shops"]>([]);
 const shopsBusy = ref(false);
 const claimBusy = ref(false);
-const pendingClaim = ref<{ id: number; pool: boolean; storeIds: number[]; key: string }>();
+const claimToPending = ref(false);
+const claimVariants = ref<AliexpressListing["variants"]>([]);
+const claimSkuCodes = ref<string[]>([]);
+const pendingClaim = ref<{
+  id: number;
+  pool: boolean;
+  storeIds: number[];
+  key: string;
+  toPending: boolean;
+  skuCodes?: string[];
+}>();
+const canClaimToPending = computed(() =>
+  claimShopIds.value.length > 0 &&
+  claimShopIds.value.every((id) => claimShops.value.some((shop) => shop.id === id && shop.platform === "aliexpress_full"))
+);
+watch(canClaimToPending, (enabled) => {
+  if (!enabled) claimToPending.value = false;
+});
 const autoMapping = ref(true);
 const published = ref(false);
 const publishForm = reactive<{
@@ -594,6 +651,9 @@ async function applySessionName() {
 
 async function init() {
   alsoClaim.value = false;
+  claimToPending.value = false;
+  claimVariants.value = [];
+  claimSkuCodes.value = [];
   claimShopIds.value = [];
   poolCategory.value = "";
   poolSaved.value = "";
@@ -1097,7 +1157,9 @@ async function submitClaim() {
       pending.pool ? [] : [pending.id],
       pending.storeIds,
       pending.key,
-      pending.pool ? [pending.id] : []
+      pending.pool ? [pending.id] : [],
+      pending.toPending,
+      pending.skuCodes ? [{ id: pending.id, from_pool: pending.pool, sku_codes: pending.skuCodes }] : undefined
     );
     pendingClaim.value = undefined;
     ElMessage.success("已加入店小秘工作流");
@@ -1108,14 +1170,49 @@ async function submitClaim() {
   }
 }
 
+async function loadClaimVariants() {
+  const pending = pendingClaim.value;
+  if (!pending?.toPending || claimBusy.value) return;
+  claimBusy.value = true;
+  try {
+    const variants = (await DianxiaomiAPI.listingVariants(pending.id, pending.pool)).data.data;
+    if (pendingClaim.value !== pending) return;
+    claimVariants.value = variants;
+    claimSkuCodes.value = variants.filter((sku) => sku.stock).map((sku) => sku.sku_code);
+  } catch {
+    claimVariants.value = [];
+    claimSkuCodes.value = [];
+  } finally {
+    claimBusy.value = false;
+  }
+}
+
+async function confirmClaim() {
+  const pending = pendingClaim.value;
+  if (!pending || claimBusy.value) return;
+  if (pending.toPending && !pending.skuCodes) {
+    if (!claimVariants.value.length) {
+      await loadClaimVariants();
+      return;
+    }
+    if (!claimSkuCodes.value.length || claimSkuCodes.value.length > 100) return;
+    pending.skuCodes = [...claimSkuCodes.value];
+  }
+  await submitClaim();
+}
+
 async function startClaim(id: number | undefined, pool: boolean) {
   if (!alsoClaim.value) return;
   if (!id) {
     ElMessage.warning("未能确定唯一的商品来源，请先核对快麦档案");
     return;
   }
-  pendingClaim.value = { id, pool, storeIds: [...claimShopIds.value], key: crypto.randomUUID() };
-  await submitClaim();
+  const toPending = claimToPending.value && canClaimToPending.value;
+  claimVariants.value = [];
+  claimSkuCodes.value = [];
+  pendingClaim.value = { id, pool, storeIds: [...claimShopIds.value], key: crypto.randomUUID(), toPending };
+  if (toPending) await loadClaimVariants();
+  else await submitClaim();
 }
 
 async function handleSavePool() {

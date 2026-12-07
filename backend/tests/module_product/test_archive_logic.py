@@ -194,3 +194,17 @@ def test_apply_readback_images_ignores_placeholder_and_aux() -> None:
     assert apply_readback_images(item, [sku1, sku2], None) == []
     assert apply_readback_images(item, [sku1, sku2], {"picPath": "/resources/css/build/images/no_pic.png"}) == []
     assert (item.pic_path, sku1.sku_pic_path) == before
+
+
+def test_sku_main_image_fallback_preserves_capture_image() -> None:
+    from app.plugin.module_product.archive.kuaimai_sync import _sku_fields
+
+    main = "https://1688.example/main.jpg"
+    red = "https://1688.example/red.jpg"
+    item = SimpleNamespace(pic_path=main)
+    sku = SimpleNamespace(sku_outer_id="TEST-01", sku_pic_path=red)
+    row = {"skuOuterId": "TEST-01", "skuPicPath": main}
+    assert apply_readback_images(item, [sku], {"picPath": main, "skus": [row]}) == []
+    assert sku.sku_pic_path == red
+    assert _sku_fields(row, main)["sku_pic_path"] is None
+    assert _sku_fields({**row, "skuPicPath": red}, main)["sku_pic_path"] == red

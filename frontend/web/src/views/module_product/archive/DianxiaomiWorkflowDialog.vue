@@ -68,14 +68,39 @@
       <ElTableColumn prop="title" label="已采集商品" min-width="150" />
       <ElTableColumn prop="code" label="商家编码" width="145" />
       <ElTableColumn prop="source_url" label="1688 来源" min-width="240" />
-      <ElTableColumn label="速卖通" width="115">
+      <ElTableColumn label="速卖通" width="140">
         <template #default="{ row }">
-          <ElButton link :disabled="preparing" @click="prepareAliexpress(row.id, !!row.from_pool)"
-            >生成刊登资料</ElButton
+          <ElButton link :disabled="preparing || variantsLoading" @click="selectListingSkus(row.id, !!row.from_pool)"
+            >选择刊登规格</ElButton
           >
+          <span v-if="selectedSkuCount(row.id, !!row.from_pool)">
+            已选 {{ selectedSkuCount(row.id, !!row.from_pool) }} 个
+          </span>
         </template>
       </ElTableColumn>
     </ElTable>
+    <div v-if="skuProduct" v-loading="variantsLoading">
+      <p>{{ skuProduct.title }}</p>
+      <ElScrollbar max-height="230px">
+        <ElCheckboxGroup v-model="checkedSkus">
+          <div v-for="sku in skuOptions" :key="sku.sku_code">
+            <ElCheckbox :value="sku.sku_code" :disabled="!sku.stock">
+              {{ sku.sku_code }} · {{ sku.name }} · 库存 {{ sku.stock ?? "未知" }}
+            </ElCheckbox>
+          </div>
+        </ElCheckboxGroup>
+        <ElEmpty v-if="!variantsLoading && !skuOptions.length" description="没有可选规格" />
+      </ElScrollbar>
+      <ElSpace>
+        <ElButton :disabled="!checkedSkus.length || checkedSkus.length > 100 || variantsLoading" @click="saveSkuSelection()">
+          确认 SKU
+        </ElButton>
+        <ElButton :disabled="!checkedSkus.length || checkedSkus.length > 100 || variantsLoading" @click="saveSkuSelection(true)">
+          确认并生成刊登资料
+        </ElButton>
+        <ElButton :disabled="variantsLoading" @click="skuProduct = undefined">取消</ElButton>
+      </ElSpace>
+    </div>
     <ElDescriptions v-if="listing" :column="1" border>
       <ElDescriptionsItem label="英文标题">{{ listing.title }}</ElDescriptionsItem>
       <ElDescriptionsItem label="英文详情">{{ listing.description }}</ElDescriptionsItem>
@@ -192,6 +217,12 @@ watch(canSavePending, (enabled) => {
 const loading = ref(false);
 const preparing = ref(false);
 const listing = ref<AliexpressListing>();
+type ClaimSource = ClaimOptions["sources"][number];
+const skuProduct = ref<ClaimSource>();
+const skuOptions = ref<AliexpressListing["variants"]>([]);
+const checkedSkus = ref<string[]>([]);
+const skuSelections = ref<Record<string, string[]>>({});
+const variantsLoading = ref(false);
 const submitting = ref(false);
 const switching = ref(false);
 const queueLoading = ref(false);
@@ -276,11 +307,46 @@ async function loadSession() {
   }
 }
 
-async function prepareAliexpress(id: number, fromPool: boolean) {
+function skuKey(row: { id: number; from_pool?: boolean }) {
+  return `${row.from_pool ? "pool" : "archive"}:${row.id}`;
+}
+
+function selectedSkuCount(id: number, fromPool: boolean) {
+  return skuSelections.value[skuKey({ id, from_pool: fromPool })]?.length ?? 0;
+}
+
+async function selectListingSkus(id: number, fromPool: boolean) {
+  const row = options.value.sources.find((source) => source.id === id && !!source.from_pool === fromPool);
+  if (!row) return;
+  variantsLoading.value = true;
+  skuProduct.value = row;
+  listing.value = undefined;
+  skuOptions.value = [];
+  checkedSkus.value = [];
+  try {
+    const result = (await DianxiaomiAPI.listingVariants(row.id, !!row.from_pool)).data.data;
+    if (!visible.value || !skuProduct.value || skuKey(skuProduct.value) !== skuKey(row)) return;
+    skuOptions.value = result;
+    const prior = skuSelections.value[skuKey(row)];
+    checkedSkus.value = result.filter((sku) => sku.stock && (!prior || prior.includes(sku.sku_code))).map((sku) => sku.sku_code);
+  } catch {
+    skuProduct.value = undefined;
+  } finally {
+    variantsLoading.value = false;
+  }
+}
+
+async function saveSkuSelection(preview = false) {
+  const row = skuProduct.value;
+  if (!row || !checkedSkus.value.length || checkedSkus.value.length > 100 || variantsLoading.value) return;
+  const codes = [...checkedSkus.value];
+  skuSelections.value[skuKey(row)] = codes;
+  skuProduct.value = undefined;
+  if (!preview) return;
   preparing.value = true;
   listing.value = undefined;
   try {
-    listing.value = (await DianxiaomiAPI.prepareAliexpress(id, fromPool)).data.data;
+    listing.value = (await DianxiaomiAPI.prepareAliexpress(row.id, !!row.from_pool, codes)).data.data;
   } catch {
     // 请求层显示资料生成失败原因。
   } finally {
@@ -334,11 +400,20 @@ async function submit() {
     ElMessage.warning("每批最多 30 件商品、10 家店铺，请分批加入");
     return;
   }
+  const selections = toPending.value ? [
+    ...sourceIds.value.map((id) => ({ id, from_pool: false })),
+    ...poolIds.value.map((id) => ({ id, from_pool: true })),
+  ].map((row) => ({ ...row, sku_codes: skuSelections.value[skuKey(row)] ?? [] })) : undefined;
+  if (selections?.some((row) => !row.sku_codes.length)) {
+    ElMessage.warning("请先确认每件商品的刊登 SKU");
+    return;
+  }
   const signature = JSON.stringify([
     sourceIds.value,
     poolIds.value,
     storeIds.value,
     toPending.value,
+    selections,
   ]);
   if (retryKey?.signature !== signature) retryKey = { signature, id: crypto.randomUUID() };
   submitting.value = true;
@@ -348,7 +423,8 @@ async function submit() {
       storeIds.value,
       retryKey.id,
       poolIds.value,
-      toPending.value
+      toPending.value,
+      selections
     );
     retryKey = undefined;
     ElMessage.success("已加入店小秘工作流");
@@ -446,7 +522,11 @@ watch(visible, (open) => {
   stopRefresh();
   window.removeEventListener("focus", loadSession);
   listing.value = undefined;
-  if (!open) return;
+  if (!open) {
+    skuProduct.value = undefined;
+    skuSelections.value = {};
+    return;
+  }
   void loadSession();
   void loadOptions();
   void loadQueue();

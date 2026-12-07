@@ -147,7 +147,7 @@ async def english_content(title, names, images):
     return output
 
 
-async def listing_facts(auth, db, identifier, from_pool):
+async def listing_facts(auth, db, identifier, from_pool, sku_codes=None):
     pool = None
     formal = None
     if from_pool:
@@ -222,17 +222,35 @@ async def listing_facts(auth, db, identifier, from_pool):
             single = source_variants[0] if len(source_variants) == 1 else snapshot if not source_variants else {}
             rows = [(item.outer_id, "默认", item.purchase_price, single, None)]
         extras = [item.pic_path, *(item.extend_pics or [])]
+    single_sku = len(rows) == 1
+    if sku_codes is not None:
+        available = {row[0] for row in rows}
+        selected = set(sku_codes)
+        if not selected or len(selected) != len(sku_codes) or not selected <= available:
+            raise CustomException(msg="所选 SKU 重复或已失效，请刷新并至少选择一个规格")
+        rows = [row for row in rows if row[0] in selected]
+    properties = (snapshot.get("sku") or {}).get("properties", [])
+    selected_specs = [
+        [part.strip() for part in re.split(r"[>;]", (data.get("spec_key") or name).replace("&gt;", ">"))]
+        for _, name, _, data, _ in rows
+    ]
     property_images = [
         value.get("imageUrl")
-        for prop in (snapshot.get("sku") or {}).get("properties", [])
+        for index, prop in enumerate(properties)
         for value in prop.get("values", [])
+        if sku_codes is None or any(
+            len(parts) == len(properties) and parts[index] in {
+                str(value[field]).strip() for field in ("name", "label", "vid") if value.get(field) is not None
+            }
+            for parts in selected_specs
+        )
     ]
     images = safe_images([*(snapshot.get("images") or []), *extras, *(row[4] for row in rows), *property_images])
     variants = []
     for code, name, price, data, _ in rows:
         cost = decimal_value(price)
         package = package_fields(data)
-        if len(rows) == 1:
+        if single_sku:
             package = {**package_fields(snapshot), **package}
         variants.append({"sku_code": code, "name": name,
                          "supply_price_cny": str(cost + 30) if cost is not None else None,
@@ -259,8 +277,8 @@ async def render_listing(facts):
             "images": [{**image.model_dump(), "url": images[image.number - 1]} for image in output.images]}
 
 
-async def prepare(auth, db, identifier, from_pool):
-    return await render_listing(await listing_facts(auth, db, identifier, from_pool))
+async def prepare(auth, db, identifier, from_pool, sku_codes=None):
+    return await render_listing(await listing_facts(auth, db, identifier, from_pool, sku_codes))
 
 
 PACKAGE_LABELS = {
@@ -271,12 +289,15 @@ PACKAGE_LABELS = {
 }
 
 
-async def prepare_batch(auth, db, sources):
+async def prepare_batch(auth, db, sources, selections=None):
     ready = {}
     results = {}
     for url, (identifier, from_pool) in sources.items():
         try:
-            facts = await listing_facts(auth, db, identifier, from_pool)
+            codes = (selections or {}).get((identifier, from_pool))
+            facts = await listing_facts(auth, db, identifier, from_pool, codes) if codes is not None else (
+                await listing_facts(auth, db, identifier, from_pool)
+            )
         except CustomException as exc:
             results[url] = ListingPreparation(issues=[ListingIssue(field="商品来源", message=exc.msg)])
             continue
@@ -290,6 +311,9 @@ async def prepare_batch(auth, db, sources):
                                            message="未取得该规格的可售库存，请重新采集来源商品"))
             elif stock > 0:
                 stocked.append({**row, "stock": stock})
+            elif codes is not None:
+                issues.append(ListingIssue(field="1688 库存", sku=row["sku_code"][:64],
+                                           message="所选规格已无库存，请重新选择"))
         if variants and not stocked and not issues:
             issues.append(ListingIssue(field="1688 库存", message="所有启用规格均无库存"))
         if not variants or len(stocked) > 100:

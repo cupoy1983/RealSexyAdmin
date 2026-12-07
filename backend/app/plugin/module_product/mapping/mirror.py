@@ -9,8 +9,10 @@ from sqlalchemy import and_, delete, func, or_, select
 
 from app.core.database import async_db_session
 from app.core.exceptions import CustomException
+from app.core.logger import logger
 from app.core.redis_crud import RedisCURD
 from app.plugin.infra.integration import kuaimai_cli as cli
+from app.plugin.infra.integration.kuaimai_client import is_item_not_found
 
 from .model import MirrorModel, MirrorStateModel, SourceModel
 
@@ -136,6 +138,71 @@ async def refresh(product_id):
         if state:
             state.row_count = await db.scalar(select(func.count()).select_from(MirrorModel))
     return [dict(row.payload) for row in entries.values()]
+
+
+async def release_deleted_item_links(redis, db, client, item_ids, *, confirmed=False):
+    """Only release mappings to a specifically confirmed deleted ERP item."""
+    targets = {str(item_id) for item_id in item_ids}
+    if not targets:
+        return True
+    entries = {(product, target) for product, target in (await db.execute(
+        select(MirrorModel.product_id, MirrorModel.sys_item_id).where(
+        MirrorModel.sys_item_id.in_(targets)
+    ).distinct())).all()}
+    entries.update((product, str(target)) for product, target in (await db.execute(
+        select(SourceModel.product_id, SourceModel.sys_item_id).where(
+            SourceModel.sys_item_id.in_([int(target) for target in targets])
+        ).distinct()
+    )).all())
+    if not entries:
+        return True
+    try:
+        if not confirmed:
+            targets = await confirmed_deleted_items(client, {target for _, target in entries})
+        if not targets:
+            return True
+        sources = {product for product, target in entries if target in targets}
+        for product in sorted(sources):
+            await refresh_and_release_deleted(redis, product, targets)
+        return True
+    except Exception as exc:
+        logger.warning("快麦已删商品的 1688 映射清理待确认：{}", type(exc).__name__)
+        return False
+
+
+async def confirmed_deleted_items(client, targets):
+    deleted = set()
+    for target in sorted(targets):
+        try:
+            item = await client.get_item(sys_item_id=int(target))
+        except CustomException as exc:
+            if not is_item_not_found(exc):
+                raise
+            deleted.add(target)
+        else:
+            if not item:
+                raise CustomException(msg="快麦未明确确认原映射目标已删除，请同步映射后核对")
+    return deleted
+
+
+async def refresh_and_release_deleted(redis, product_id, deleted_targets):
+    async with write_lock(redis):
+        current = await refresh(product_id)
+        release_ids = [row["id"] for row in current if row.get("sysItemId") in deleted_targets]
+        if not release_ids:
+            return current
+        error = None
+        try:
+            for record_id in release_ids:
+                await mark_pending(record_id)
+                await cli.call(cli.RELEASE, {"ids": record_id})
+        except CustomException as exc:
+            error = exc
+        finally:
+            current = await refresh(product_id)
+        if any(row.get("sysItemId") in deleted_targets for row in current):
+            raise CustomException(msg="旧映射解绑未确认，请到 1688 映射核对后重试") from error
+        return current
 
 
 def image_url(value):

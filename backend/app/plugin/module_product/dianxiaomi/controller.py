@@ -20,12 +20,22 @@ ClaimRouter = APIRouter(prefix="/dianxiaomi/workflow", tags=["店小秘工作流
 LoginRouter = APIRouter(prefix="/dianxiaomi/workflow/login", tags=["店小秘会话"])
 
 
+SkuCodes = Annotated[list[Annotated[str, Field(min_length=1, max_length=80)]], Field(min_length=1, max_length=100)]
+
+
+class SkuSelection(BaseModel):
+    id: int = Field(gt=0)
+    from_pool: bool = False
+    sku_codes: SkuCodes
+
+
 class BatchInput(BaseModel):
     source_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
     pool_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
     store_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=10)
     request_key: str = Field(pattern=r"^[a-f0-9-]{36}$")
     to_pending: bool = False
+    sku_selections: list[SkuSelection] | None = Field(default=None, max_length=30)
 
 
 class SwitchInput(BaseModel):
@@ -44,7 +54,8 @@ async def options_controller(auth: ClaimAuth, db: Database, keyword: Annotated[s
 @ClaimRouter.post("/jobs", response_model=ResponseSchema[dict])
 async def submit_controller(auth: ClaimAuth, db: Database, data: BatchInput):
     return SuccessResponse(data=await batch_service.submit_batch(
-        auth, db, data.source_ids, data.store_ids, data.request_key, data.pool_ids, to_pending=data.to_pending
+        auth, db, data.source_ids, data.store_ids, data.request_key, data.pool_ids,
+        to_pending=data.to_pending, sku_selections=data.sku_selections,
     ))
 
 
@@ -62,11 +73,20 @@ async def session_controller(auth: ClaimAuth):
 class PrepareListingInput(BaseModel):
     id: int = Field(gt=0)
     from_pool: bool = False
+    sku_codes: SkuCodes | None = None
 
 
 @ClaimRouter.post("/aliexpress/prepare", response_model=ResponseSchema[dict])
 async def prepare_listing_controller(auth: ClaimAuth, db: Database, data: PrepareListingInput):
-    return SuccessResponse(data=await listing.prepare(auth, db, data.id, data.from_pool))
+    return SuccessResponse(data=await listing.prepare(auth, db, data.id, data.from_pool, data.sku_codes))
+
+
+@ClaimRouter.get("/aliexpress/variants", response_model=ResponseSchema[list])
+async def listing_variants_controller(
+    auth: ClaimAuth, db: Database, id: Annotated[int, Query(gt=0)], from_pool: bool = False,
+):
+    _, variants, _, _, _ = await listing.listing_facts(auth, db, id, from_pool)
+    return SuccessResponse(data=variants)
 
 
 @ClaimRouter.get("/queue", response_model=ResponseSchema[dict])

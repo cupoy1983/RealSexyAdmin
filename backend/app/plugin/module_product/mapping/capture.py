@@ -7,6 +7,7 @@ from sqlalchemy import delete, select
 
 from app.core.exceptions import CustomException
 from app.plugin.infra.integration import kuaimai_cli as cli
+from app.plugin.infra.integration.kuaimai_client import KuaimaiClient
 from app.plugin.module_product.archive.model import ItemModel, ItemSellerCatModel, ItemSkuModel
 from app.plugin.module_product.timing import timed
 
@@ -73,6 +74,17 @@ async def preflight(auth, db, redis, source):
                 "message": "该来源商品已存在，请打开商品档案查看"}
     await mirror.ensure_ready(redis)
     rows = await mirror.rows(pid)
+    checked_id = None
+    item = None
+    if not any(r.get("_pending") for r in rows):
+        target_ids = {str(row["sysItemId"]) for row in rows if row.get("sysItemId")}
+        if len(target_ids) == 1:
+            checked_id = int(next(iter(target_ids)))
+            item = await db.scalar(select(ItemModel).where(ItemModel.sys_item_id == checked_id))
+            if item is None:
+                deleted = await mirror.confirmed_deleted_items(KuaimaiClient(redis), target_ids)
+                if deleted:
+                    rows = await mirror.refresh_and_release_deleted(redis, pid, deleted)
     if any(r.get("_pending") for r in rows):
         raise CustomException(msg="该来源映射结果待确认，请先同步 1688 映射")
     if any((r.get("outerId") or r.get("skuOuterId")) and not r.get("sysItemId") for r in rows):
@@ -84,7 +96,8 @@ async def preflight(auth, db, redis, source):
     if not targets:
         return {"state": "new"}
     target = int(next(iter(targets)))
-    item = await db.scalar(select(ItemModel).where(ItemModel.sys_item_id == target))
+    if target != checked_id:
+        item = await db.scalar(select(ItemModel).where(ItemModel.sys_item_id == target))
     if item is None:
         raise CustomException(msg="已有映射指向的商品尚未同步到本地，请先同步商品档案后重试")
     if item.is_deleted or item.status != 0 or not item.active_status:

@@ -97,6 +97,20 @@ async def test_unbound_platform_rows_follow_normal_capture_flow():
     assert result == {"state": "new"}
 
 
+async def test_capture_releases_only_verified_deleted_targets():
+    db = AsyncMock()
+    db.scalars.return_value = SimpleNamespace(all=lambda: [])
+    db.scalar.return_value = None
+    prefix = "app.plugin.module_product.mapping.capture.mirror."
+    with (
+        patch(prefix + "rows", AsyncMock(return_value=[{"id": "3", "sysItemId": "11"}])),
+        patch(prefix + "confirmed_deleted_items", AsyncMock(return_value={"11"})),
+        patch(prefix + "refresh_and_release_deleted", AsyncMock(return_value=[{"id": "3"}])) as release,
+    ):
+        assert await preflight(None, db, None, "12345") == {"state": "new"}
+    release.assert_awaited_once_with(None, "12345", {"11"})
+
+
 def test_preflight_route_and_source_table(test_client, auth_headers):
     # 实际测试应用建表并调用路由，确保来源模型被发现。
     with patch("app.plugin.module_product.mapping.capture.mirror.rows", AsyncMock(return_value=[])):

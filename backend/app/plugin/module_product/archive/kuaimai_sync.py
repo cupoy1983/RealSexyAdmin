@@ -18,8 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
 from app.plugin.infra.integration.kuaimai_client import KuaimaiClient
+from app.plugin.module_product.mapping.mirror import release_deleted_item_links
 from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
 
+from .kuaimai_writeback import read_sku_image
 from .model import (
     ClassifyDictModel,
     ItemModel,
@@ -272,7 +274,7 @@ async def _fetch_all_items(client: KuaimaiClient) -> list[dict[str, Any]]:
     raise CustomException(msg="快麦商品分页未能在上限内拉完，本次同步放弃（旧副本保持不变）")
 
 
-def _sku_fields(raw: Any) -> dict[str, Any] | None:
+def _sku_fields(raw: Any, main_pic: str | None = None) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     props = raw.get("propertiesName")
@@ -285,7 +287,7 @@ def _sku_fields(raw: Any) -> dict[str, Any] | None:
         "sys_sku_id": _to_int(raw.get("sysSkuId"), 0) or None,
         "sku_outer_id": outer,
         "properties_name": str(props or "")[:256],
-        "sku_pic_path": raw.get("skuPicPath"),
+        "sku_pic_path": read_sku_image(raw, main_pic),
         "price_output": _to_float(raw.get("priceOutput")),
         "purchase_price": _to_float(raw.get("purchasePrice")),
         "weight": _to_float(raw.get("weight")),
@@ -583,7 +585,7 @@ async def _rebuild(
         matched_sku_ids: set[int] = set()
         keep_skus: set[str] = set()
         for ordinal, raw_sku in enumerate(raw.get("skus") or []):
-            fields = _sku_fields(raw_sku)
+            fields = _sku_fields(raw_sku, raw.get("picPath"))
             if fields is None:
                 continue
             code = fields["sku_outer_id"]
@@ -608,6 +610,10 @@ async def _rebuild(
                 if row.id in matched_sku_ids:
                     raise CustomException(msg=f"商品 {item.outer_id} 的规格 {code} 与另一个编码指向同一档案")
                 matched_sku_ids.add(row.id)
+                if (fields["sku_pic_path"] is None and raw.get("picPath")
+                        and raw.get("picPath") in (raw_sku.get("skuPicPath"), raw_sku.get("picPath"))
+                        and row.sku_pic_path != raw.get("picPath")):
+                    fields["sku_pic_path"] = row.sku_pic_path
                 for key, value in fields.items():
                     setattr(row, key, value)
                 row.ordinal = ordinal
@@ -626,9 +632,11 @@ async def _rebuild(
         row for row in existing_items
         if row.root_cid == root_cid and row.id not in matched_ids and row.pub_state not in ("pending", "committed")
     ]
+    mapping_release_ok = True
     if stale_items:
         stale_item_ids = [row.id for row in stale_items]
         stale_sys_ids = [row.sys_item_id for row in stale_items]
+        mapping_release_ok = await release_deleted_item_links(redis, db, client, stale_sys_ids)
         await db.execute(delete(SourceModel).where(SourceModel.sys_item_id.in_(stale_sys_ids)))
         await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id.in_(stale_item_ids)))
         await db.execute(delete(ItemSellerCatModel).where(ItemSellerCatModel.item_id.in_(stale_item_ids)))
@@ -642,7 +650,7 @@ async def _rebuild(
     return {
         "batch_id": batch_id, "root_cid": root_cid, "root_name": root_name,
         "status": "success", "item_count": item_count, "cat_count": len(nodes),
-        "message": None,
+        "message": None if mapping_release_ok else "商品已同步，旧 1688 映射解绑待确认，请到映射管理核对",
     }
 
 

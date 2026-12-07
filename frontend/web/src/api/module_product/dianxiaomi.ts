@@ -48,6 +48,12 @@ export interface AliexpressListing {
 
 const workflow = "/product/dianxiaomi/workflow";
 
+export interface ListingSkuSelection {
+  id: number;
+  from_pool: boolean;
+  sku_codes: string[];
+}
+
 export default {
   session() {
     const config: ExtendedRequestConfig = {
@@ -70,12 +76,19 @@ export default {
       method: "get",
     });
   },
-  prepareAliexpress(id: number, from_pool: boolean) {
+  listingVariants(id: number, from_pool: boolean) {
+    return request<ApiResponse<AliexpressListing["variants"]>>({
+      url: `${workflow}/aliexpress/variants`,
+      method: "get",
+      params: { id, from_pool },
+    });
+  },
+  prepareAliexpress(id: number, from_pool: boolean, sku_codes?: string[]) {
     return request<ApiResponse<AliexpressListing>>({
       url: `${workflow}/aliexpress/prepare`,
       method: "post",
       timeout: 60000,
-      data: { id, from_pool },
+      data: { id, from_pool, sku_codes },
     });
   },
   enqueue(
@@ -83,12 +96,13 @@ export default {
     store_ids: number[],
     request_key: string,
     pool_ids: number[] = [],
-    to_pending = false
+    to_pending = false,
+    sku_selections?: ListingSkuSelection[]
   ) {
     return request<ApiResponse<ClaimJob>>({
       url: `${workflow}/jobs`,
       method: "post",
-      data: { source_ids, pool_ids, store_ids, request_key, to_pending },
+      data: { source_ids, pool_ids, store_ids, request_key, to_pending, sku_selections },
       ...(to_pending ? { timeout: 360000 } : {}),
     });
   },

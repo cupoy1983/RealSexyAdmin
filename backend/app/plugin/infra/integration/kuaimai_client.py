@@ -44,6 +44,11 @@ _CONNECT_RETRY_BASE = 0.3
 _CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 
 
+def is_item_not_found(error: CustomException) -> bool:
+    """Match the explicit no-item response from the single-item endpoint."""
+    return error.msg.startswith("快麦查询单个商品明细失败: [20110]")
+
+
 def _require_credentials() -> tuple[str, str, str]:
     """校验参与请求的三个凭据键；只报缺哪个键，绝不回显值。"""
     missing = [

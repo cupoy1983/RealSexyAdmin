@@ -580,6 +580,7 @@ async function autoSyncIfStale() {
   try {
     const res = await ArchiveAPI.manualSync(rootCid);
     ElMessage.success(`已自动同步：${res.data.data?.item_count ?? 0} 个商品`);
+    if (res.data.data?.message) ElMessage.warning(res.data.data.message);
     selectedRootCid.value = rootCid;
     selectedCatCid.value = undefined;
     selectedCatName.value = "";
@@ -670,6 +671,7 @@ async function handleSync() {
   try {
     const res = await ArchiveAPI.manualSync(selectedRootCid.value);
     ElMessage.success(`同步完成：${res.data.data?.item_count ?? 0} 个商品`);
+    if (res.data.data?.message) ElMessage.warning(res.data.data.message);
     // 同步重建了本地副本：清除旧类目筛选、回到第 1 页，确保立刻看到新数据。
     selectedCatCid.value = undefined;
     selectedCatName.value = "";
@@ -863,15 +865,19 @@ async function handleDelete(row: ArchiveItem) {
   if (!row.id) return;
   try {
     await ElMessageBox.confirm(
-      "快麦无删除接口，本操作将停用该商品，且会影响下面所有规格的状态。确认继续？",
-      "停用确认",
-      { type: "warning", confirmButtonText: "确认停用", cancelButtonText: "取消" }
+      "快麦仍有该商品时，将停用商品及其规格。确认商品已从快麦删除时，将清理 OA 档案及残留的 1688 映射。确认继续？",
+      "删除确认",
+      { type: "warning", confirmButtonText: "确认删除", cancelButtonText: "取消" }
     );
   } catch {
     return; // 商品A44：用户取消，静默返回，不往控制台丢 unhandled rejection
   }
-  await ArchiveAPI.deactivateItem(row.id);
-  await loadData();
+  try {
+    await ArchiveAPI.deactivateItem(row.id);
+    await loadData();
+  } catch {
+    // 请求层已显示快麦判存或停用失败原因。
+  }
 }
 
 onMounted(async () => {

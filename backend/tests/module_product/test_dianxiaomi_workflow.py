@@ -148,6 +148,32 @@ async def test_preparation_omits_zero_stock_and_caps_supplier_quantity(monkeypat
     render.assert_awaited_once_with(fixture["title"], ["Silver"], images)
 
 
+async def test_listing_selection_filters_skus_and_their_property_images(monkeypatch):
+    image_base = "https://img.alicdn.com/"
+    snapshot = {
+        "images": [image_base + "main.png"],
+        "sku": {
+            "variants": [
+                {"sku_code": "TEST-01", "spec_key": "红", "price": "5", "available_quantity_raw": "6"},
+                {"sku_code": "TEST-02", "spec_key": "蓝", "price": "5", "available_quantity_raw": None},
+            ],
+            "properties": [{"values": [
+                {"name": "红", "imageUrl": image_base + "red.png"},
+                {"name": "蓝", "imageUrl": image_base + "blue.png"},
+            ]}],
+        },
+    }
+    pool = SimpleNamespace(source_id="12345", source_url=FIRST, title="Example", snapshot=snapshot)
+    monkeypatch.setattr(listing_service, "formal_product", AsyncMock(return_value=None))
+    monkeypatch.setattr(listing_service, "listing_source_snapshot", AsyncMock(return_value=snapshot))
+    db = SimpleNamespace(get=AsyncMock(return_value=pool))
+    _, variants, images, _, _ = await listing_service.listing_facts(None, db, 1, True, ["TEST-01"])
+    assert [(row["sku_code"], row["stock"]) for row in variants] == [("TEST-01", 6)]
+    assert images == [image_base + "main.png", image_base + "red.png"]
+    with pytest.raises(listing_service.CustomException, match="已失效"):
+        await listing_service.listing_facts(None, db, 1, True, ["WRONG"])
+
+
 @pytest.mark.parametrize("raw_stock,sku", [("0", None), (None, "TEST-01"), ("2.5", "TEST-01")])
 async def test_preparation_cannot_list_without_known_positive_stock(monkeypatch, raw_stock, sku):
     fixture = pending_listing().model_dump(mode="json")

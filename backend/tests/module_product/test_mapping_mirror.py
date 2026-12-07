@@ -39,6 +39,19 @@ async def test_fresh_snapshot_skips_cli_and_lock():
     remote.assert_not_awaited()
 
 
+async def test_release_deleted_mapping_preserves_other_targets():
+    removed = record(sysItemId="11")
+    remaining = record(id="102", sysItemId="22")
+    with (
+        patch.object(mirror, "refresh", AsyncMock(side_effect=[[removed, remaining], [record(), remaining]])) as read,
+        patch.object(mirror, "mark_pending", AsyncMock()),
+        patch.object(cli, "call", AsyncMock()) as call,
+    ):
+        assert await mirror.refresh_and_release_deleted(Cache(), "12345", {"11"}) == [record(), remaining]
+    call.assert_awaited_once_with(cli.RELEASE, {"ids": "101"})
+    assert read.await_count == 2
+
+
 def test_complete_sync_keeps_old_snapshot_on_partial_failure(test_client):
     async def run():
         async with async_db_session() as db, db.begin():
