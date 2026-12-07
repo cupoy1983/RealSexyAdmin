@@ -12,12 +12,13 @@ from datetime import datetime
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
 from app.plugin.infra.integration.kuaimai_client import KuaimaiClient
+from app.plugin.module_product.mapping.model import SourceModel
 
 from .model import (
     ClassifyDictModel,
@@ -400,8 +401,10 @@ async def _rebuild(
             created_id=uid, updated_id=uid,
         ))
 
-    # ---- 商品：按 outer_id 增量 upsert，id 全程不变（商品A48） ----
+    # ---- 商品：优先按快麦系统主商品 ID 更新，兼容商家编码变更 ----
     incoming: list[tuple[dict[str, Any], str, int, list[list[str]]]] = []
+    incoming_by_id: dict[int, str] = {}
+    incoming_by_code: dict[str, int] = {}
     for raw in items:
         if not isinstance(raw, dict):
             continue
@@ -412,27 +415,35 @@ async def _rebuild(
         paths = [p for p in _fullname_paths(raw) if p and p[0] == root_name]
         if not paths:
             continue  # B3：未选中根的商品不落库
+        if sys_item_id in incoming_by_id or outer_id in incoming_by_code:
+            if incoming_by_id.get(sys_item_id) == outer_id and incoming_by_code.get(outer_id) == sys_item_id:
+                continue  # 分页重复返回同一商品
+            raise CustomException(msg=f"快麦返回互相冲突的商品 ID 和商家编码，请核对 {outer_id}（{sys_item_id}）")
+        incoming_by_id[sys_item_id] = outer_id
+        incoming_by_code[outer_id] = sys_item_id
         incoming.append((raw, outer_id, sys_item_id, paths))
-    incoming_outers = {entry[1] for entry in incoming}
 
-    existing_items: dict[str, ItemModel] = {
-        i.outer_id: i
-        for i in (
-            await db.scalars(select(ItemModel).where(ItemModel.root_cid == root_cid))
-        ).all()
-    }
-    if incoming_outers:
-        # 跨根历史记录也按 outer_id 兜住，避免撞 uk_epc_item_outer_id
-        for row in (
-            await db.scalars(
-                select(ItemModel).where(ItemModel.outer_id.in_(incoming_outers))
-            )
-        ).all():
-            existing_items.setdefault(row.outer_id, row)
+    # 同时查跨根历史记录，避免商品改码和移动类目时插入相同系统 ID。
+    existing_items = (await db.scalars(select(ItemModel).where(or_(
+        ItemModel.root_cid == root_cid,
+        ItemModel.sys_item_id.in_(list(incoming_by_id)),
+        ItemModel.outer_id.in_(list(incoming_by_code)),
+    )))).all()
+    existing_by_id = {row.sys_item_id: row for row in existing_items}
+    existing_by_code = {row.outer_id: row for row in existing_items}
+    matched_ids: set[int] = set()
+    renamed_codes: dict[int, str] = {}
 
     entries: list[tuple[ItemModel, list[list[str]], dict[str, Any]]] = []
     for raw, outer_id, sys_item_id, paths in incoming:
-        item = existing_items.get(outer_id)
+        item = existing_by_id.get(sys_item_id)
+        code_owner = existing_by_code.get(outer_id)
+        if code_owner is not None and code_owner is not item:
+            if item is not None or code_owner.sys_item_id in incoming_by_id:
+                raise CustomException(msg=f"商家编码 {outer_id} 已占用，请核对快麦商品 ID {sys_item_id}")
+            item = code_owner
+        if item is not None:
+            matched_ids.add(item.id)
         if item is not None and item.pub_state in ("pending", "committed"):
             continue  # 正在写回快麦，本地是唯一真相：整行跳过，连 SKU／路径都不碰
 
@@ -444,6 +455,7 @@ async def _rebuild(
 
         values: dict[str, Any] = {
             "sys_item_id": sys_item_id,
+            "outer_id": outer_id,
             "title": str(raw.get("title") or ""),
             "pic_path": raw.get("picPath"),
             "extend_pics": extend,
@@ -465,11 +477,13 @@ async def _rebuild(
         }
         if item is None:
             item = ItemModel(
-                outer_id=outer_id, pub_state="idle",
+                pub_state="idle",
                 created_id=uid, updated_id=uid, **values,
             )
             db.add(item)
         else:
+            if item.sys_item_id == sys_item_id and item.outer_id != outer_id:
+                renamed_codes[sys_item_id] = outer_id
             for key, value in values.items():
                 setattr(item, key, value)
             item.updated_id = uid
@@ -477,6 +491,8 @@ async def _rebuild(
         entries.append((item, paths, raw))
 
     await db.flush()  # 批量拿新建商品的自增 id，避免逐条 flush
+    for sys_item_id, outer_id in renamed_codes.items():
+        await db.execute(update(SourceModel).where(SourceModel.sys_item_id == sys_item_id).values(outer_id=outer_id))
 
     touched_ids = [item.id for item, _, _ in entries]
     existing_skus: dict[tuple[int, str], ItemSkuModel] = {}
@@ -551,14 +567,13 @@ async def _rebuild(
         await db.execute(delete(ItemSellerCatModel).where(ItemSellerCatModel.id.in_(stale_path_ids)))
 
     # 本次根范围内、快麦已经没有的商品物理删（写回中的跳过；子表一并删，不依赖 DB 外键）
-    stale_item_ids = [
-        row.id
-        for outer_id, row in existing_items.items()
-        if outer_id not in incoming_outers and row.pub_state not in ("pending", "committed")
+    stale_items = [
+        row for row in existing_items
+        if row.root_cid == root_cid and row.id not in matched_ids and row.pub_state not in ("pending", "committed")
     ]
-    if stale_item_ids:
-        from app.plugin.module_product.mapping.model import SourceModel
-        stale_sys_ids = [row.sys_item_id for row in existing_items.values() if row.id in stale_item_ids]
+    if stale_items:
+        stale_item_ids = [row.id for row in stale_items]
+        stale_sys_ids = [row.sys_item_id for row in stale_items]
         await db.execute(delete(SourceModel).where(SourceModel.sys_item_id.in_(stale_sys_ids)))
         await db.execute(delete(ItemSkuModel).where(ItemSkuModel.item_id.in_(stale_item_ids)))
         await db.execute(delete(ItemSellerCatModel).where(ItemSellerCatModel.item_id.in_(stale_item_ids)))

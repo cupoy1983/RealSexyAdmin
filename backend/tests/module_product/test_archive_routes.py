@@ -1,5 +1,6 @@
 """商品档案 A 类测试：9 个接口必须被动态路由发现并挂载。"""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tests.conftest import assert_route
@@ -158,7 +159,8 @@ def test_auto_prefix_and_create_under_parent_cat(
     assert any(row["outer_id"] == "ZZT003" for row in linked.json()["data"]["items"])
 
 
-def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient) -> None:
+@pytest.mark.parametrize("new_code", ["INC001", "INC099"])
+def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient, new_code: str) -> None:
     """商品A48：同步按业务键增量 upsert，重复同步不换商品 id；快麦已删的物理删。"""
     _ = test_client  # 只借用 fixture 的建表副作用
     import asyncio
@@ -176,6 +178,7 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient) -
         ItemSkuModel,
         SellerCatModel,
     )
+    from app.plugin.module_product.mapping.model import SourceModel
 
     root_cid, mid_cid, leaf_cid = 910001, 910002, 910003
 
@@ -202,7 +205,7 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient) -
         make_item("INC002", 930002, "商品二", []),
     ]
     batch_second = [
-        make_item("INC001", 930001, "商品一改名", [
+        make_item(new_code, 930001, "商品一改名", [
             sku_default,
             {"skuOuterId": "INC001-02", "propertiesName": "红色", "activeStatus": 1},
         ]),
@@ -229,6 +232,7 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient) -
         auth = SimpleNamespace(user=SimpleNamespace(id=1))
         async with async_db_session() as db:
             # 清干净上一轮残留，测试可重复跑
+            await db.execute(sa_delete(SourceModel).where(SourceModel.sys_item_id == 930001))
             stale_items = list(
                 (await db.scalars(select(ItemModel).where(ItemModel.root_cid == root_cid))).all()
             )
@@ -250,6 +254,16 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient) -
                 for row in (await db.scalars(select(ItemModel))).all()
                 if row.root_cid == root_cid
             }
+            source = SourceModel(
+                product_id="100000001",
+                source_url="https://detail.1688.com/offer/100000001.html",
+                sys_item_id=930001,
+                outer_id="INC001",
+                sku_links=[{"sku_outer_id": "INC001-01"}],
+            )
+            db.add(source)
+            await db.flush()
+            source_id = source.id
 
             FakeClient.payload = batch_second
             with patch.object(kuaimai_sync, "KuaimaiClient", FakeClient):
@@ -259,10 +273,14 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient) -
                 for row in (await db.scalars(select(ItemModel))).all()
                 if row.root_cid == root_cid
             }
+            linked_source = await db.get(SourceModel, source_id)
+            assert linked_source is not None
+            assert linked_source.outer_id == new_code
+            assert linked_source.sku_links == [{"sku_outer_id": "INC001-01"}]
             sku_count = len(
                 (
                     await db.scalars(
-                        select(ItemSkuModel).where(ItemSkuModel.item_id == rows["INC001"].id)
+                        select(ItemSkuModel).where(ItemSkuModel.item_id == rows[new_code].id)
                     )
                 ).all()
             )
@@ -270,7 +288,7 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient) -
                 (
                     await db.scalars(
                         select(ItemSellerCatModel).where(
-                            ItemSellerCatModel.item_id == rows["INC001"].id
+                            ItemSellerCatModel.item_id == rows[new_code].id
                         )
                     )
                 ).all()
@@ -281,10 +299,10 @@ def test_manual_sync_is_incremental_and_keeps_item_id(test_client: TestClient) -
             await db.commit()
             return (
                 first_ids["INC001"],
-                rows["INC001"].id,
+                rows[new_code].id,
                 len(rows),
                 sku_count,
-                rows["INC001"].title,
+                rows[new_code].title,
                 cat_count,
                 path_count,
             )
