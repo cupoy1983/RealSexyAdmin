@@ -28,10 +28,15 @@ class NoRedirect(HTTPRedirectHandler):
 
 def reminder_text(task_id: int, run_id: int, deadline: float) -> str:
     deadline_text = datetime.fromtimestamp(deadline, timezone(timedelta(hours=8))).strftime("%m-%d %H:%M:%S")
+    entry = os.environ.get("SELECTION_RESEARCH_URL", "").strip()
+    if entry:
+        parsed = urlsplit(entry)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query:
+            entry = ""
+    entry = entry or "http://127.0.0.1:5174/web/#/selection/research"
     return (
         f"选品采集需要人工验证\n任务 {task_id}，批次 {run_id}，截止北京时间 {deadline_text}。\n"
-        "请在运行选品后台的电脑打开 http://127.0.0.1:5174/web/#/selection/research ，"
-        "找到该任务，点「查看批次」。完成验证后点「验证完成，继续采集」。"
+        f"请打开 {entry} ，找到该任务，点「查看批次」。完成验证后点「验证完成，继续采集」。"
     )
 
 

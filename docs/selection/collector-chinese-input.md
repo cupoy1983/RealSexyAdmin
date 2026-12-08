@@ -6,7 +6,7 @@
 
 新环境：容器 `realsexy-browser-chinese`，镜像 `crawler-browser-chinese:20261125`，限制 2 核、2 GiB 内存，只发布回环端口 18126，通过 SSH 本地转发访问。中文 locale 为 `zh_CN.UTF-8`，字体 Noto CJK，输入法 Fcitx5 拼音；使用 TigerVNC 1.12 的扩展剪贴板与现有 noVNC 客户端协商 Unicode。镜像构建文件、入口程序、页面及独立持久化目录位于采集账号主目录下的 `collector-browser-chinese/`。后续重新构建以该目录 Dockerfile 为准；不会读取旧容器 profile。
 
-下次重新部署同时执行[浏览器目录归并](collector-home-inventory.md#下次部署时归并浏览器目录)。
+2026-12-08 生产部署已执行[浏览器目录归并](collector-home-inventory.md#浏览器目录归并)。
 
 输入法环境变量按 [Fcitx5 官方 X11 配置说明](https://fcitx-im.org/wiki/Setup_Fcitx_5) 设置：`GTK_IM_MODULE=fcitx`、`QT_IM_MODULE=fcitx`、`XMODIFIERS=@im=fcitx`。
 

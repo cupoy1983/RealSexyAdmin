@@ -13,6 +13,7 @@
 - 首份加密归档 243629 字节。Collector 写入后回读，Armbian 校验 SHA-256，将回读的同一份归档解密、解压并恢复到断网的临时 MariaDB 容器。核对 71 张基础表、1 条迁移版本记录和 10 条系统用户记录，临时容器已清理。
 - 已用单独的临时失败单元模拟交付不可用，验证 systemd OnFailure 触发。通知在现有 Armbian 后端执行，复用内务中心机器人的授权，向「AI通知群」发送标注为测试的消息，钉钉 API 已确认接受。测试单位已移除；生产单位仅报告新发生的备份失败。
 - 常驻部分实际安装在维护账号的 ~/.config/systemd/user，已启用 selection-db-backup.timer，下一次为北京时间 2026-12-09 04:30。失败单位为 selection-db-backup-notify.service。已启用 7 天、4 周、3 个月保留策略。恢复验收后删除了 Armbian 上临时回读密文，外接盘验证归档保留。
+- 2026-12-08 选品上线后，生产库已包含 9 张选品表。升级前备份单独固定留存，升级后备份已成功并在 Collector 复核摘要。见[选品生产发布与验收](selection-production-release-2026-12-08.md)。
 - Collector 家目录归整范围及保留路径见 [Collector 家目录清单](collector-home-inventory.md)。
 
 ## 生产配置清单

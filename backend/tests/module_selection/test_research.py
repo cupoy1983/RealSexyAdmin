@@ -26,6 +26,14 @@ from app.plugin.module_selection.research.service import utcnow
 from app.plugin.module_selection.scripts.sync_selection_menu import sync_menu
 
 
+def test_verification_notice_uses_production_research_entry(monkeypatch):
+    from app.plugin.module_selection.research.assistance_notification import reminder_text
+
+    monkeypatch.setenv("SELECTION_RESEARCH_URL", "https://fixture.invalid/#/selection/research")
+    text = reminder_text(168, 169, 1796660000)
+    assert "https://fixture.invalid/#/selection/research" in text
+    assert "127.0.0.1" not in text
+
 @pytest.fixture
 def machine(research, monkeypatch, tmp_path):
     import hashlib
