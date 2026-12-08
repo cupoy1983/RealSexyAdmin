@@ -164,6 +164,19 @@
               </div>
             </template>
           </ElTableColumn>
+          <ElTableColumn label="主图" width="80" align="center">
+            <template #default="{ row }">
+              <ElImage
+                v-if="row.pic_path"
+                :src="row.pic_path"
+                referrerpolicy="no-referrer"
+                fit="contain"
+                style="width: 48px; height: 48px; vertical-align: middle; cursor: zoom-in"
+                @click.stop="openSkuPic(row.pic_path, '商品主图')"
+              />
+              <span v-else style="color: var(--el-text-color-secondary)">—</span>
+            </template>
+          </ElTableColumn>
           <ElTableColumn prop="outer_id" label="商家编码" min-width="150" show-overflow-tooltip />
           <ElTableColumn prop="title" label="商品名称" min-width="180" show-overflow-tooltip />
           <ElTableColumn prop="purchase_price" label="成本价" width="100" />
@@ -393,7 +406,7 @@
     <!-- 规格图预览：ElDialog 默认 teleport 到 body，带关闭按钮、点遮罩可关，不受表格层叠影响 -->
     <ElDialog
       v-model="picVisible"
-      title="规格图"
+      :title="picTitle"
       width="min(90vw, 900px)"
       top="6vh"
       align-center
@@ -451,6 +464,7 @@ const selectedCatName = ref<string>("");
 const tableRef = ref<TableInstance>();
 const picVisible = ref(false);
 const picUrl = ref("");
+const picTitle = ref("");
 const data = ref<ArchiveItem[]>([]);
 const total = ref(0);
 const loading = ref(false);
@@ -767,10 +781,11 @@ function handleRowClick(row: ArchiveItem) {
   tableRef.value?.toggleRowExpansion(row);
 }
 
-/** 规格图预览：单独 Dialog，避免 ElImage 内置预览被表格层叠遮挡且关不掉。 */
-function openSkuPic(url?: string) {
+/** 复用独立预览弹窗，避免图片被表格层叠遮挡。 */
+function openSkuPic(url?: string, title = "规格图") {
   if (!url) return;
   picUrl.value = url;
+  picTitle.value = title;
   picVisible.value = true;
 }
 

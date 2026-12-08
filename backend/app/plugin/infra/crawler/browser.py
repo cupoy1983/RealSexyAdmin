@@ -12,6 +12,8 @@ import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from .engine import direct_browser_environment
+
 
 def find_edge() -> str:
     executable = shutil.which("msedge") or shutil.which("microsoft-edge")
@@ -46,6 +48,7 @@ class EdgeBrowser:
                     "--headless=new",
                     "--disable-gpu",
                     "--no-first-run",
+                    "--no-proxy-server",
                     "--no-default-browser-check",
                     "--lang=en-US",
                     "--remote-debugging-address=127.0.0.1",
@@ -56,6 +59,7 @@ class EdgeBrowser:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                env=direct_browser_environment(),
             )
             active_port = Path(self.profile.name) / "DevToolsActivePort"
             async with asyncio.timeout(self.timeout):

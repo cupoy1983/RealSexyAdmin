@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from .login_service import LoginManager
 from .diagnostics import capture_diagnostic
-from .engine import browser_proxy_args
+from .engine import browser_proxy_args, direct_browser_environment
 from .state import write_private_json
 
 
@@ -63,7 +63,7 @@ class NativeLoginManager(LoginManager):
                 "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
                 *browser_proxy_args(platform),
                 self.sites[platform]["url"],
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=direct_browser_environment())
             self.active = {"platform": platform, "account": account,
                            "expires_at": time.time() + 900, "diagnostic_ref": uuid4().hex}
             if self.access is not None:

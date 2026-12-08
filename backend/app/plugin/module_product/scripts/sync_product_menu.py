@@ -64,6 +64,15 @@ PAGES = [
             ("店小秘采集池", "module_product:dianxiaomi:claim"),
         ],
     ),
+    (
+        "产品库", "ProductLibrary", "library", "module_product/library/index", "ri:folder-3-line", 2,
+        [
+            ("查询", "module_product:library:query"),
+            ("编辑", "module_product:library:update"),
+            ("删除", "module_product:library:delete"),
+            ("转入快麦", "module_product:library:transfer"),
+        ],
+    ),
 ]
 
 

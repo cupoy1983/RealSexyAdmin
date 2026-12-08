@@ -1,0 +1,206 @@
+import math
+import re
+
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import func, or_, select
+
+from app.core.exceptions import CustomException
+from app.plugin.module_product.archive.model import ItemModel
+from app.plugin.module_product.archive.schema import ItemCreateSchema
+from app.plugin.module_product.capture.pool_model import CapturedProduct
+from app.plugin.module_product.capture.pool_service import categories, product_data
+from app.plugin.module_product.mapping.model import SourceModel
+
+
+class VariantEdit(BaseModel):
+    code: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=256)
+    cost: float | None = Field(ge=0, allow_inf_nan=False)
+    weight: float | None = Field(ge=0, allow_inf_nan=False)
+
+
+class ProductEdit(BaseModel):
+    title: str = Field(min_length=1, max_length=256)
+    variants: list[VariantEdit] = Field(min_length=1, max_length=1000)
+
+
+class ProductTransfer(BaseModel):
+    seller_cat_cid: int
+    sku_codes: list[str] = Field(min_length=1, max_length=100)
+
+
+def _number(value):
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _image(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value.startswith("//"):
+        value = f"https:{value}"
+    return value if value.startswith(("https://", "http://")) else None
+
+
+def _spec_image(sku, spec):
+    parts = [part.strip() for part in re.split("[>;]", spec.replace("&gt;", ">"))]
+    properties = sku.get("properties") or []
+    if len(parts) != len(properties):
+        return None
+    images = {
+        image
+        for part, prop in zip(parts, properties, strict=True)
+        for value in prop.get("values") or []
+        if any(str(value[key]).strip() == part for key in ("name", "label", "vid") if value.get(key) is not None)
+        if (image := _image(value.get("imageUrl")))
+    }
+    return next(iter(images)) if len(images) == 1 else None
+
+
+def _variants(row):
+    return (row.snapshot.get("sku") or {}).get("variants") or []
+
+
+def _weight(record):
+    weight = _number(record.get("weight_raw"))
+    unit = str(record.get("weight_unit") or "kg").strip().lower()
+    if not weight or unit not in {"kg", "g"}:
+        return None
+    return round(weight / 1000 if unit == "g" else weight, 3)
+
+
+def _tier_cost(snapshot):
+    costs = [_number(tier.get("price")) for tier in snapshot.get("price_tiers") or []]
+    return max((cost for cost in costs if cost), default=None)
+
+
+def _variant_view(sku, variant, tier_cost):
+    spec = variant.get("spec_key") or ""
+    cost = tier_cost if tier_cost is not None else _number(variant.get("price"))
+    return {
+        "code": variant["sku_code"],
+        "name": variant.get("library_name") or spec or "默认",
+        "cost": variant.get("library_cost", cost),
+        "weight": variant.get("library_weight", _weight(variant)),
+        "image": _spec_image(sku, spec),
+    }
+
+
+def _summary(row, linked):
+    pics = row.snapshot.get("images") or []
+    return {
+        **product_data(row),
+        "category_code": row.category_code,
+        "variant_count": len(_variants(row)),
+        "image": _image(pics[0]) if pics else None,
+        "linked": linked,
+    }
+
+
+async def list_products(db, *, keyword, category_id, page, page_size):
+    filters = [CapturedProduct.is_deleted.is_(False)]
+    if keyword:
+        filters.append(or_(
+            CapturedProduct.title.contains(keyword, autoescape=True),
+            CapturedProduct.code.icontains(keyword, autoescape=True),
+            CapturedProduct.source_id == keyword,
+        ))
+    if category_id is not None:
+        codes = [
+            cat["code"] for cat in await categories(db, include_path=True)
+            if any(node["id"] == category_id for node in cat["path"])
+        ]
+        filters.append(CapturedProduct.category_code.in_(codes))
+    query = select(CapturedProduct).where(*filters)
+    total = await db.scalar(select(func.count()).select_from(CapturedProduct).where(*filters))
+    rows = (await db.scalars(query.order_by(CapturedProduct.id.desc()).offset(
+        (page - 1) * page_size
+    ).limit(page_size))).all()
+    linked = set(await db.scalars(
+        select(SourceModel.product_id).join(ItemModel, ItemModel.sys_item_id == SourceModel.sys_item_id).where(
+            SourceModel.product_id.in_([row.source_id for row in rows]),
+            ItemModel.is_deleted.is_(False), ItemModel.status == 0, ItemModel.active_status == 1,
+        )
+    )) if rows else set()
+    return {"items": [_summary(row, row.source_id in linked) for row in rows], "total": total}
+
+
+async def get_product(db, identifier, *, lock=False):
+    query = select(CapturedProduct).where(
+        CapturedProduct.id == identifier, CapturedProduct.is_deleted.is_(False),
+    )
+    row = await db.scalar(query.with_for_update() if lock else query)
+    if row is None:
+        raise CustomException(msg="产品库商品不存在或已删除，请刷新列表")
+    return row
+
+
+async def detail(db, identifier):
+    row = await get_product(db, identifier)
+    sku = row.snapshot.get("sku") or {}
+    tier_cost = _tier_cost(row.snapshot)
+    return {
+        "title": row.title,
+        "variants": [_variant_view(sku, variant, tier_cost) for variant in _variants(row)],
+    }
+
+
+async def edit_product(db, identifier, data):
+    row = await get_product(db, identifier, lock=True)
+    stored = _variants(row)
+    edits = {variant.code: variant for variant in data.variants}
+    title = data.title.strip()
+    if not title or any(not variant.name.strip() for variant in data.variants):
+        raise CustomException(msg="商品名称和规格名称不能为空")
+    if len(edits) != len(data.variants) or edits.keys() != {variant["sku_code"] for variant in stored}:
+        raise CustomException(msg="产品库规格已变化，请刷新后再编辑")
+    updated = []
+    for variant in stored:
+        edit = edits[variant["sku_code"]]
+        updated.append({
+            **variant, "library_name": edit.name.strip(),
+            "library_cost": edit.cost, "library_weight": edit.weight,
+        })
+    row.title = title
+    row.snapshot = {**row.snapshot, "sku": {**row.snapshot["sku"], "variants": updated}}
+
+
+async def delete_product(db, identifier):
+    row = await get_product(db, identifier, lock=True)
+    row.is_deleted = True
+
+
+def transfer_data(row, selection):
+    sku = row.snapshot.get("sku") or {}
+    tier_cost = _tier_cost(row.snapshot)
+    variants = _variants(row)
+    codes = set(selection.sku_codes)
+    if len(codes) != len(selection.sku_codes) or not codes <= {variant["sku_code"] for variant in variants}:
+        raise CustomException(msg="所选规格重复或已失效，请刷新后重新选择")
+    selected = []
+    for variant in variants:
+        if variant["sku_code"] not in codes:
+            continue
+        view = _variant_view(sku, variant, tier_cost)
+        selected.append({
+            "properties_name": view["name"], "source_sku_id": str(variant.get("source_sku_id") or ""),
+            "source_spec_name": variant.get("spec_key") or "默认", "sku_pic_path": view["image"],
+            "purchase_price": view["cost"], "weight": view["weight"],
+        })
+    if len(row.title) > 128:
+        raise CustomException(msg="商品名称超过快麦的 128 个字符，请先在产品库缩短名称")
+    pics = row.snapshot.get("images") or []
+    costs = [variant["purchase_price"] for variant in selected if variant["purchase_price"] is not None]
+    try:
+        return ItemCreateSchema(
+            seller_cat_cid=selection.seller_cat_cid, title=row.title, source_url=row.source_url,
+            auto_mapping=False, pic_path=_image(pics[0]) if pics else None,
+            purchase_price=max(costs, default=None), weight=_weight(row.snapshot),
+            skus=selected,
+        )
+    except ValidationError as exc:
+        raise CustomException(msg="产品资料不符合快麦要求，请核对选择的规格和图片") from exc

@@ -152,7 +152,7 @@ async def listing_facts(auth, db, identifier, from_pool, sku_codes=None):
     formal = None
     if from_pool:
         pool = await db.get(CapturedProduct, identifier)
-        if pool is None:
+        if pool is None or pool.is_deleted:
             raise CustomException(msg="采集产品不存在")
         formal = await formal_product(auth, db, pool.source_id)
     if pool is not None and formal is None:
@@ -180,7 +180,8 @@ async def listing_facts(auth, db, identifier, from_pool, sku_codes=None):
                     recent = latest
             return {**row, "available_quantity_raw": recent.get("available_quantity_raw")}
 
-        rows = [(row["sku_code"], row.get("spec_key") or "默认", row.get("price"), refreshed(row), None)
+        rows = [(row["sku_code"], row.get("library_name") or row.get("spec_key") or "默认",
+                 row.get("library_cost", row.get("price")), refreshed(row), None)
                 for row in snapshot["sku"]["variants"]]
         extras = []
     else:

@@ -223,8 +223,13 @@ const CaptureSessionAPI = {
       method: "get",
     });
   },
-  saveToPool(data: { url: string; category_code?: string; task_id?: string }) {
-    return request<ApiResponse<{ id: number; code: string; from_pool: boolean }>>({
+  saveToPool(data: {
+    url: string;
+    category_code?: string;
+    task_id?: string;
+    retained_skus?: { source_sku_id: string; source_spec_name: string }[];
+  }) {
+    return request<ApiResponse<{ id: number; code: string; from_pool: boolean; reused?: boolean }>>({
       url: `${SESSION_API_PATH}/pool/products`,
       method: "post",
       data,

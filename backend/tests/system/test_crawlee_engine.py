@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.plugin.infra.crawler.engine import BrowserJobOptions, run_browser_job
+from app.plugin.infra.crawler.engine import BrowserJobOptions, browser_proxy_args, run_browser_job
 
 
 @pytest.fixture
@@ -140,6 +140,22 @@ async def test_explicit_browser_type_and_false_flags_preserved(runtime):
                           options=BrowserJobOptions(browser_type="webkit", is_mobile=False, has_touch=False))
     assert runtime.crawlers[0].options["browser_type"] == "webkit"
     assert runtime.crawlers[0].options["browser_new_context_options"]["is_mobile"] is False
+
+
+async def test_collector_ignores_inherited_proxy_settings(runtime, monkeypatch):
+    proxy_keys = ("HTTP_PROXY", "https_proxy", "ALL_PROXY", "DIANXIAOMI_BROWSER_PROXY")
+    for key in proxy_keys:
+        monkeypatch.setenv(key, "http://127.0.0.1:7890")
+    await run_browser_job(
+        "https://fixture.invalid/", AsyncMock(return_value=None),
+        options=BrowserJobOptions(launch_args=("--no-sandbox",)),
+    )
+    options = runtime.crawlers[0].options["browser_launch_options"]
+    assert options["args"] == ["--no-sandbox", "--no-proxy-server"]
+    assert not options["env"].keys() & set(proxy_keys)
+    assert browser_proxy_args("dianxiaomi") == ("--no-proxy-server",)
+    with pytest.raises(ValueError, match="仅支持直连"):
+        BrowserJobOptions(launch_args=("--proxy-server=http://fixture.invalid",))
 
 
 @pytest.mark.parametrize("values", [

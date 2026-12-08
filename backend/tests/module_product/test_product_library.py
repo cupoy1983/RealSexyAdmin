@@ -1,0 +1,98 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from app.core.exceptions import CustomException
+from app.plugin.module_product.archive import service as archive_service
+from app.plugin.module_product.archive.model import ItemModel, SellerCatModel
+from app.plugin.module_product.capture import pool_service
+from app.plugin.module_product.capture.pool_model import CapturedProduct
+from app.plugin.module_product.library import service
+from app.plugin.module_product.mapping.model import SourceModel
+from tests.conftest import _app
+
+
+def test_library_routes_discovered():
+    paths = _app.openapi()["paths"]
+    assert paths["/product/library/products"]["get"]["security"]
+    assert paths["/product/library/products/{identifier}"]["delete"]["security"]
+    assert paths["/product/library/products/{identifier}/transfer"]["post"]["security"]
+
+
+@pytest.mark.asyncio
+async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkeypatch):
+    engine = create_async_engine("sqlite+aiosqlite://")
+    source_url = "https://detail.1688.com/offer/12345.html"
+    snapshot = {
+        "source_id": "12345", "title": "测试商品", "images": ["https://example.com/main.jpg"],
+        "sku": {
+            "properties": [{"values": [{"name": "白", "imageUrl": "//example.com/white.jpg"}]}],
+            "variants": [
+                {"source_sku_id": "10", "spec_key": "白", "price": "1.2", "weight_raw": "100", "weight_unit": "g"},
+                {"source_sku_id": "20", "spec_key": "灰"},
+                {"source_sku_id": "30", "spec_key": "黑"},
+            ],
+        },
+    }
+    options = [{"code": "demo", "name": "测试类目", "path": [{"id": 1, "name": "上级"}, {"id": 2, "name": "测试类目"}]}]
+    monkeypatch.setattr(service, "categories", AsyncMock(return_value=options))
+    monkeypatch.setattr(pool_service, "categories", AsyncMock(return_value=options))
+    monkeypatch.setattr(pool_service, "formal_product", AsyncMock(return_value=None))
+    read_current = AsyncMock(return_value={"result": snapshot})
+    monkeypatch.setattr(pool_service, "current_product", read_current)
+    def published_item(*_, outer_id, title, **__):
+        return SimpleNamespace(id=12, sys_item_id=12, outer_id=outer_id, title=title)
+
+    publish = AsyncMock(side_effect=published_item)
+    monkeypatch.setattr(archive_service, "publish_new_item", publish)
+    try:
+        async with engine.begin() as connection:
+            for model in (CapturedProduct, SourceModel, ItemModel, SellerCatModel):
+                await connection.run_sync(model.__table__.create)
+        async with AsyncSession(engine) as db:
+            db.add_all([
+                ItemModel(sys_item_id=11, outer_id="DEMO011", title="存量商品"),
+                SellerCatModel(cid=42, parent_cid=0, name="快麦类目", code_prefix="DEMO"),
+            ])
+            saved = await pool_service.save_product(None, db, url=source_url, category_code="demo")
+            identifier = saved["id"]
+            listing = await service.list_products(db, keyword="DEMO", category_id=1, page=1, page_size=20)
+            assert listing["total"] == 1
+            assert listing["items"][0]["variant_count"] == 3
+            detail = await service.detail(db, identifier)
+            first, second, third = detail["variants"]
+            assert first["image"] == "https://example.com/white.jpg"
+            assert first["weight"] == 0.1
+            first["name"] = "白色"
+            first["cost"] = 2
+            await service.edit_product(db, identifier, service.ProductEdit(title="修改后标题", variants=[first, second, third]))
+            row = await service.get_product(db, identifier)
+            selection = service.ProductTransfer(seller_cat_cid=42, sku_codes=[third["code"], first["code"]])
+            data = service.transfer_data(row, selection)
+            assert data.source_url == source_url
+            assert data.title == "修改后标题"
+            assert data.auto_mapping is False
+            assert data.skus[0].source_sku_id == "10"
+            assert data.skus[0].source_spec_name == "白"
+            assert data.skus[0].properties_name == "白色"
+            assert data.skus[0].purchase_price == 2
+            assert data.skus[1].source_sku_id == "30"
+            assert data.skus[1].sku_pic_path is None
+            result = await archive_service.ProductArchiveService(None, db, None)._create(data)
+            assert result["outer_id"] == "DEMO012"
+            assert result["sku_outer_ids"] == ["DEMO012-01", "DEMO012-02"]
+            assert [sku["properties_name"] for sku in publish.call_args.kwargs["skus"]] == ["白色", "黑"]
+            with pytest.raises(CustomException, match="重复或已失效"):
+                service.transfer_data(row, service.ProductTransfer(seller_cat_cid=42, sku_codes=[first["code"]] * 2))
+            await service.delete_product(db, identifier)
+            assert (await service.list_products(db, keyword="", category_id=None, page=1, page_size=20))["total"] == 0
+            with pytest.raises(CustomException, match="已删除"):
+                await service.detail(db, identifier)
+            restored = await pool_service.save_product(None, db, url=source_url)
+            assert restored["code"] == saved["code"]
+            assert (await service.detail(db, identifier))["variants"][0]["code"] == first["code"]
+            read_current.assert_awaited_once()
+    finally:
+        await engine.dispose()

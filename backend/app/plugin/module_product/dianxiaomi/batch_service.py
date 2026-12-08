@@ -40,7 +40,7 @@ async def source_options(auth, db, keyword=""):
     for row in source_rows:
         if item := by_id.get(row.sys_item_id):
             options.append({"id": row.id, "title": item.title, "code": item.outer_id, "source_url": row.source_url})
-    statement = select(CapturedProduct)
+    statement = select(CapturedProduct).where(CapturedProduct.is_deleted.is_(False))
     if keyword.isdigit():
         statement = statement.where(CapturedProduct.source_id == keyword)
     elif keyword:
@@ -107,7 +107,9 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
     allowed = {item.sys_item_id for item in items}
     if len(rows) != len(source_ids) or any(row.sys_item_id not in allowed for row in rows):
         raise CustomException(msg="有商品不存在、已停用或不可访问，请刷新采集池")
-    pool_rows = (await db.scalars(select(CapturedProduct).where(CapturedProduct.id.in_(pool_ids)))).all() if pool_ids else []
+    pool_rows = (await db.scalars(select(CapturedProduct).where(
+        CapturedProduct.id.in_(pool_ids), CapturedProduct.is_deleted.is_(False),
+    ))).all() if pool_ids else []
     if len(pool_rows) != len(pool_ids):
         raise CustomException(msg="有采集产品不存在，请刷新采集池")
     for product in pool_rows:

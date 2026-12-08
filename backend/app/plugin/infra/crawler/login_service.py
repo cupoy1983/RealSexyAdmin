@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from .auth_session import AuthSessionStore
 from .access_signals import inspect_access
-from .engine import browser_proxy_args
+from .engine import browser_proxy_args, direct_browser_environment
 from .login_access import ENTRY_HTML, LoginAccess
 from .state import write_private_json
 from .session_health import SessionHealth
@@ -183,7 +183,9 @@ class LoginManager:
             from playwright.async_api import async_playwright
             try:
                 async with async_playwright() as runtime:
-                    browser = await runtime.chromium.launch(headless=False, args=list(browser_proxy_args(platform)))
+                    browser = await runtime.chromium.launch(
+                        headless=False, args=list(browser_proxy_args(platform)), env=direct_browser_environment(),
+                    )
                     try:
                         context = await browser.new_context(storage_state=saved, locale="zh-CN", viewport={"width": 1280, "height": 720})
                         site = self.sites[platform]
@@ -254,7 +256,7 @@ class LoginManager:
                     if not hasattr(self, "playwright"):
                         self.playwright = await async_playwright().start()
                     self.browser = await self.playwright.chromium.launch(
-                        headless=False, args=list(browser_proxy_args(platform))
+                        headless=False, args=list(browser_proxy_args(platform)), env=direct_browser_environment(),
                     )
                     self.context = await self.browser.new_context(locale="zh-CN", viewport={"width": 1280, "height": 720})
                     self.instrument(self.context)

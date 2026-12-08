@@ -1,29 +1,26 @@
-import re
+from collections import Counter
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.core.exceptions import CustomException
 from app.plugin.module_product.archive.crud import ItemCRUD
 from app.plugin.module_product.mapping.model import SourceModel
+from app.plugin.module_selection.category.model import CategoryModel
 
-from .config import capture_settings
 from .pool_model import CapturedProduct
 from .service import CaptureServiceUnavailable, canonical_offer_url, current_product, job_result
 
 
-async def categories(db):
-    schema = capture_settings().CAPTURE_SELECTION_SCHEMA
-    if schema and not re.fullmatch(r"[A-Za-z0-9_]+", schema):
-        raise CustomException(msg="选品类目数据库配置不正确")
-    table = f"`{schema}`.selection_category" if schema else "selection_category"
+async def categories(db, *, include_path=False):
     try:
-        rows = (await db.execute(text(
-            f"SELECT id, parent_id, code, name, status, is_deleted FROM {table}"
-        ))).mappings().all()
+        rows = (await db.execute(select(
+            CategoryModel.id, CategoryModel.parent_id, CategoryModel.code,
+            CategoryModel.name, CategoryModel.status,
+        ).where(CategoryModel.is_deleted.is_(False)))).mappings().all()
     except SQLAlchemyError as exc:
-        raise CustomException(msg="无法读取亚马逊选品类目，请检查选品类目数据库配置") from exc
-    by_id = {row["id"]: row for row in rows if not row["is_deleted"]}
+        raise CustomException(msg="无法读取 OA 的亚马逊选品类目，请检查选品模块数据库迁移") from exc
+    by_id = {row["id"]: row for row in rows}
     parent_ids = {row["parent_id"] for row in by_id.values()}
     options = []
     for row in by_id.values():
@@ -33,9 +30,11 @@ async def categories(db):
         current = row
         while current and current["status"] == 0 and current["id"] not in visited:
             visited.add(current["id"])
-            chain.append(current["name"])
+            chain.append(current)
             if current["parent_id"] is None:
-                options.append({"code": row["code"], "name": " / ".join(reversed(chain))})
+                path = [{"id": node["id"], "name": node["name"]} for node in reversed(chain)]
+                option = {"code": row["code"], "name": " / ".join(node["name"] for node in path)}
+                options.append({**option, "path": path} if include_path else option)
                 break
             current = by_id.get(current["parent_id"])
     return sorted(options, key=lambda option: option["name"])
@@ -61,18 +60,34 @@ async def formal_product(auth, db, source_id):
     return matches[0]
 
 
-async def save_product(auth, db, *, url, category_code=None, task_id=None):
+def _retain_variants(variants, selections):
+    def key(sku_id, name):
+        return ("id", str(sku_id)) if sku_id else ("name", name or "默认")
+
+    keys = [key(row.get("source_sku_id"), row.get("spec_key")) for row in variants]
+    selected = {key(row["source_sku_id"], row["source_spec_name"]) for row in selections}
+    counts = Counter(keys)
+    if not selected or len(selected) != len(selections) or any(counts[k] != 1 for k in selected):
+        raise CustomException(msg="所选规格已变化或无法唯一匹配，请重新采集后确认")
+    return [row for row, variant_key in zip(variants, keys, strict=True) if variant_key in selected]
+
+
+async def save_product(auth, db, *, url, category_code=None, task_id=None, retained_skus=None):
     canonical = canonical_offer_url(url)
     source_id = canonical.rsplit("/", 1)[1].removesuffix(".html")
     formal = await formal_product(auth, db, source_id)
     if formal:
         source, item = formal
-        return {"id": source.id, "code": item.outer_id, "title": item.title, "source_url": canonical,
+        data = {"id": source.id, "code": item.outer_id, "title": item.title, "source_url": canonical,
                 "from_pool": False}
+        return {**data, "reused": True} if retained_skus is not None else data
     existing = select(CapturedProduct).where(CapturedProduct.source_id == source_id)
     row = await db.scalar(existing)
     if row is not None:
-        return product_data(row)
+        if row.is_deleted:
+            row.is_deleted = False
+        data = product_data(row)
+        return {**data, "reused": True} if retained_skus is not None else data
     if not category_code or category_code not in {option["code"] for option in await categories(db)}:
         raise CustomException(msg="请选择已启用的亚马逊末级类目")
     try:
@@ -91,6 +106,8 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None):
     snapshot = dict(snapshot)
     sku = dict(snapshot.get("sku") or {})
     variants = sku.get("variants") or [{}]
+    if retained_skus is not None:
+        variants = _retain_variants(variants, retained_skus)
     sku["variants"] = [
         {**variant, "sku_code": f"{code}-{ordinal:02d}"}
         for ordinal, variant in enumerate(variants, start=1)
@@ -106,4 +123,7 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None):
         row = await db.scalar(existing.with_for_update())
         if row is None:
             raise CustomException(msg="同类目正在同时取号，请重试保存") from exc
+        row.is_deleted = False
+        if retained_skus is not None:
+            return {**product_data(row), "reused": True}
     return product_data(row)

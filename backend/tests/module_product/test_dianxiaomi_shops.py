@@ -97,27 +97,36 @@ async def test_batch_uses_current_store_names_without_mapping_table(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_capture_pool_assigns_stable_codes_without_creating_an_erp_item(monkeypatch):
+@pytest.mark.parametrize("filter_skus", [False, True])
+async def test_capture_pool_assigns_stable_codes_without_creating_an_erp_item(monkeypatch, filter_skus):
     engine = create_async_engine("sqlite+aiosqlite://")
     url = "https://detail.1688.com/offer/1.html"
     monkeypatch.setattr(pool_service, "formal_product", AsyncMock(return_value=None))
     monkeypatch.setattr(pool_service, "categories", AsyncMock(return_value=[{"code": "fixture", "name": "测试类目"}]))
     monkeypatch.setattr(pool_service, "current_product", AsyncMock(return_value={"result": {
         "source_id": "1", "title": "测试商品",
-        "sku": {"variants": [{"spec_key": "黑"}, {"spec_key": "白"}]},
+        "sku": {"variants": [{"source_sku_id": "100", "spec_key": "黑"}, {"spec_key": "白"}]},
     }}))
     try:
         async with engine.begin() as connection:
             await connection.run_sync(CapturedProduct.__table__.create)
         async with AsyncSession(engine) as db:
-            saved = await pool_service.save_product(None, db, url=url, category_code="fixture")
+            retained = [{"source_sku_id": "100", "source_spec_name": "黑"}] if filter_skus else None
+            saved = await pool_service.save_product(None, db, url=url, category_code="fixture", retained_skus=retained)
             assert saved["code"] == "collect-FIXTURE-0001"
             repeated = await pool_service.save_product(None, db, url=url + "?tracking=yes", category_code="fixture")
             assert repeated == saved
             product = await db.get(CapturedProduct, saved["id"])
-            assert [row["sku_code"] for row in product.snapshot["sku"]["variants"]] == [
-                "collect-FIXTURE-0001-01", "collect-FIXTURE-0001-02",
+            variants = product.snapshot["sku"]["variants"]
+            assert [row["spec_key"] for row in variants] == (["黑"] if filter_skus else ["黑", "白"])
+            assert [row["sku_code"] for row in variants] == [
+                f"collect-FIXTURE-0001-{ordinal:02d}" for ordinal in range(1, len(variants) + 1)
             ]
+            reused = await pool_service.save_product(None, db, url=url, retained_skus=[
+                {"source_sku_id": "", "source_spec_name": "白"},
+            ])
+            assert reused == {**saved, "reused": True}
+            assert product.snapshot["sku"]["variants"] == variants
     finally:
         await engine.dispose()
 
@@ -133,6 +142,15 @@ async def test_capture_pool_reuses_existing_formal_code_without_fetching_collect
     result = await pool_service.save_product(None, None, url=url)
     assert result == {"id": 10, "code": "FORMAL001", "title": "测试商品", "source_url": url, "from_pool": False}
     collect.assert_not_awaited()
+
+
+def test_pool_filters_by_unique_original_spec_name_when_sku_id_is_missing():
+    selected = [{"source_sku_id": "", "source_spec_name": "白"}]
+    assert pool_service._retain_variants([{"spec_key": "黑"}, {"spec_key": "白"}], selected) == [
+        {"spec_key": "白"}
+    ]
+    with pytest.raises(pool_service.CustomException, match="无法唯一匹配"):
+        pool_service._retain_variants([{"spec_key": "白"}, {"spec_key": "白"}], selected)
 
 
 def test_package_autofill_requires_source_evidence_and_explicit_units():

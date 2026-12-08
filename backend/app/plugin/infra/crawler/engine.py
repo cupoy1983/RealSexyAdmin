@@ -11,9 +11,15 @@ from typing import Any, Literal
 from uuid import uuid4
 
 
-def browser_proxy_args(platform: str) -> tuple[str, ...]:
-    proxy = os.getenv("DIANXIAOMI_BROWSER_PROXY", "").strip() if platform == "dianxiaomi" else ""
-    return (f"--proxy-server={proxy}",) if proxy else ()
+def browser_proxy_args(_platform: str) -> tuple[str, ...]:
+    return ("--no-proxy-server",)
+
+
+def direct_browser_environment() -> dict[str, str]:
+    return {
+        key: value for key, value in os.environ.items()
+        if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "dianxiaomi_browser_proxy"}
+    }
 
 
 @dataclass(frozen=True)
@@ -35,6 +41,9 @@ class BrowserJobOptions:
     extra_http_headers: dict[str, str] | None = field(default=None, repr=False)
 
     def __post_init__(self):
+        if any(arg.split("=", 1)[0] in {"--proxy-server", "--proxy-pac-url", "--proxy-auto-detect"}
+               for arg in self.launch_args):
+            raise ValueError("Collector 浏览器仅支持直连")
         if self.navigation_wait_until not in {'commit', 'domcontentloaded', 'load'}:
             raise ValueError('Invalid navigation wait condition')
         for value in (self.navigation_timeout_seconds, self.handler_timeout_seconds):
@@ -108,12 +117,18 @@ async def run_browser_job(url: str, handle, *, prepare=None, on_error=None, opti
         queue = await RequestQueue.open(name=f"crawler-job-{uuid4().hex}", configuration=configuration, storage_client=storage)
         primary_error = None
         try:
+            launch_args = options.launch_args
+            if options.browser_type == "chromium":
+                launch_args = tuple(dict.fromkeys((*launch_args, "--no-proxy-server")))
             crawler = PlaywrightCrawler(
                 configuration=configuration, event_manager=LocalEventManager(), storage_client=storage,
                 request_manager=queue,
                 concurrency_settings=ConcurrencySettings(min_concurrency=1, max_concurrency=1, desired_concurrency=1),
                 browser_type=options.browser_type, headless=options.headless, fingerprint_generator=None, use_incognito_pages=True,
-                browser_launch_options={"args": list(options.launch_args), **({"executable_path": options.executable} if options.executable else {})},
+                browser_launch_options={
+                    "args": list(launch_args), "env": direct_browser_environment(),
+                    **({"executable_path": options.executable} if options.executable else {}),
+                },
                 browser_new_context_options=_context_options(options),
                 goto_options={"wait_until": options.navigation_wait_until},
                 navigation_timeout=timedelta(seconds=options.navigation_timeout_seconds),

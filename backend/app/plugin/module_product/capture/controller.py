@@ -24,10 +24,16 @@ Auth = Annotated[AuthSchema, Security(AuthPermission(["module_product:capture:se
 Database = Annotated[AsyncSession, Depends(db_getter)]
 
 
+class RetainedSku(BaseModel):
+    source_sku_id: str = Field(default="", max_length=64)
+    source_spec_name: str = Field(min_length=1, max_length=500)
+
+
 class PoolSaveInput(BaseModel):
     url: str = Field(min_length=10, max_length=2048)
     category_code: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
     task_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    retained_skus: list[RetainedSku] | None = Field(default=None, min_length=1, max_length=1000)
 
 
 @SessionRouter.get("/pool/categories", response_model=ResponseSchema[list])

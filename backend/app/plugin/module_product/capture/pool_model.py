@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -18,3 +18,4 @@ class CapturedProduct(MappedBase):
     sequence: Mapped[int] = mapped_column(Integer)
     code: Mapped[str] = mapped_column(String(80), unique=True)
     snapshot: Mapped[dict] = mapped_column(JSON)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, server_default=text("0"), default=False)

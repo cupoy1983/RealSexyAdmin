@@ -3,7 +3,7 @@
   <ElDialog
     :model-value="modelValue"
     title="1688 采集会话"
-    width="580px"
+    width="min(680px, 94vw)"
     :close-on-click-modal="false"
     append-to-body
     @update:model-value="close"
@@ -115,10 +115,47 @@
         <template v-if="jobResult">
           <ElDivider content-position="left">保存采集产品</ElDivider>
           <ElForm label-width="115px" size="small">
-            <ElFormItem label="亚马逊类目">
+            <template v-if="canClaimToDianxiaomi">
+              <ElFormItem>
+                <ElCheckbox
+                  v-model="alsoClaim"
+                  :disabled="saveOptionsLocked"
+                  @change="loadClaimShops"
+                >
+                  同时认领到店小秘采集箱
+                </ElCheckbox>
+              </ElFormItem>
+              <ElFormItem v-if="alsoClaim" label="店小秘店铺">
+                <span v-if="shopsBusy">正在读取店铺…</span>
+                <span v-else-if="!claimShops.length">暂无可选店铺</span>
+                <ElCheckboxGroup
+                  v-else
+                  v-model="claimShopIds"
+                  :disabled="saveOptionsLocked"
+                  class="claim-shop-options"
+                >
+                  <ElCheckbox v-for="shop in claimShops" :key="shop.id" :value="shop.id">
+                    {{ shop.name }}
+                  </ElCheckbox>
+                </ElCheckboxGroup>
+              </ElFormItem>
+              <ElFormItem v-if="alsoClaim && canClaimToPending">
+                <ElCheckbox v-model="claimToPending" :disabled="saveOptionsLocked">
+                  保存到速卖通待发布
+                </ElCheckbox>
+              </ElFormItem>
+            </template>
+            <ElFormItem v-if="canPublishToKuaimai" label="保存位置">
+              <ElRadioGroup v-model="saveDestination" :disabled="saveOptionsLocked">
+                <ElRadio value="kuaimai">发布到快麦</ElRadio>
+                <ElRadio value="pool">采集产品库</ElRadio>
+              </ElRadioGroup>
+            </ElFormItem>
+            <ElFormItem v-if="saveDestination === 'pool'" label="亚马逊类目">
               <ElSelect
                 v-model="poolCategory"
                 filterable
+                :disabled="saveOptionsLocked"
                 placeholder="选择采集产品库类目"
                 @visible-change="loadPoolCategories"
               >
@@ -129,38 +166,6 @@
                   :value="cat.code"
                 />
               </ElSelect>
-            </ElFormItem>
-            <ElFormItem v-hasPerm="['module_product:dianxiaomi:claim']">
-              <ElCheckbox
-                v-model="alsoClaim"
-                :disabled="publishBusy || poolBusy || !!pendingClaim"
-                @change="loadClaimShops"
-              >
-                同时认领到店小秘采集箱
-              </ElCheckbox>
-              <ElSelect
-                v-if="alsoClaim"
-                v-model="claimShopIds"
-                multiple
-                filterable
-                :loading="shopsBusy"
-                :disabled="publishBusy || poolBusy || !!pendingClaim"
-                placeholder="选择跨境店铺"
-              >
-                <ElOption
-                  v-for="shop in claimShops"
-                  :key="shop.id"
-                  :label="shop.name"
-                  :value="shop.id"
-                />
-              </ElSelect>
-              <ElCheckbox
-                v-if="alsoClaim && canClaimToPending"
-                v-model="claimToPending"
-                :disabled="publishBusy || poolBusy || !!pendingClaim"
-              >
-                保存到速卖通待发布
-              </ElCheckbox>
             </ElFormItem>
           </ElForm>
           <div v-if="pendingClaim?.toPending && !pendingClaim.skuCodes" v-loading="claimBusy">
@@ -176,8 +181,8 @@
             </ElScrollbar>
             <ElEmpty v-if="!claimBusy && !claimVariants.length" description="暂无可选规格" />
           </div>
-          <ElDivider content-position="left">发布到快麦</ElDivider>
-          <ElForm label-width="76px" size="small">
+          <ElDivider v-if="saveDestination === 'kuaimai'" content-position="left">发布到快麦</ElDivider>
+          <ElForm v-if="saveDestination === 'kuaimai'" label-width="76px" size="small">
             <ElFormItem label="自动映射">
               <ElSwitch v-model="autoMapping" :disabled="publishBusy" />
               <span style="margin-left: 8px"
@@ -223,12 +228,18 @@
                 <span v-else>—</span>
               </template>
             </ElTableColumn>
-            <ElTableColumn label="规格名" min-width="170">
+            <ElTableColumn label="规格名" min-width="120">
               <template #default="{ row }">
-                <ElInput v-model="row.properties_name" size="small" />
+                <ElInput
+                  v-if="saveDestination === 'kuaimai'"
+                  v-model="row.properties_name"
+                  :disabled="saveOptionsLocked"
+                  size="small"
+                />
+                <span v-else>{{ row.source_spec_name }}</span>
               </template>
             </ElTableColumn>
-            <ElTableColumn label="成本价" width="130">
+            <ElTableColumn v-if="saveDestination === 'kuaimai'" label="成本价" width="130">
               <template #default="{ row }">
                 <ElInputNumber
                   v-model="row.purchase_price"
@@ -240,7 +251,7 @@
                 />
               </template>
             </ElTableColumn>
-            <ElTableColumn label="重量Kg" width="120">
+            <ElTableColumn v-if="saveDestination === 'kuaimai'" label="重量Kg" width="120">
               <template #default="{ row }">
                 <ElInputNumber
                   v-model="row.weight"
@@ -252,9 +263,17 @@
                 />
               </template>
             </ElTableColumn>
-            <ElTableColumn label="操作" width="76" align="center">
+            <ElTableColumn
+              label="操作"
+              width="68"
+              fixed="right"
+              align="center"
+              class-name="capture-sku-actions"
+            >
               <template #default="{ $index }">
-                <ElButton link type="danger" @click="removeSku($index)">删除</ElButton>
+                <ElButton link type="danger" :disabled="saveOptionsLocked" @click="removeSku($index)">
+                  删除
+                </ElButton>
               </template>
             </ElTableColumn>
           </ElTable>
@@ -276,10 +295,10 @@
         </ElButton>
         <ElButton @click="close(false)">关闭</ElButton>
         <ElButton
-          v-if="jobResult"
+          v-if="jobResult && saveDestination === 'pool'"
           type="primary"
           :loading="poolBusy"
-          :disabled="publishBusy || !!poolSaved"
+          :disabled="saveOptionsLocked"
           @click="handleSavePool"
         >
           {{ poolSaved ? `已保存 ${poolSaved}` : "保存到采集产品库" }}
@@ -296,10 +315,10 @@
             : "重试店小秘入队" }}
         </ElButton>
         <ElButton
-          v-if="jobResult"
-          v-hasPerm="['module_product:archive:create']"
+          v-if="jobResult && saveDestination === 'kuaimai' && canPublishToKuaimai"
+          type="primary"
           :loading="publishBusy"
-          :disabled="published || poolBusy"
+          :disabled="saveOptionsLocked"
           style="margin-left: auto"
           @click="handlePublish"
         >
@@ -325,6 +344,7 @@ import CaptureSessionAPI, {
 } from "@/api/module_product/capture";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { checkPerm } from "@/utils/checkPerm";
 
 defineOptions({ name: "CaptureSessionDialog" });
 
@@ -416,6 +436,9 @@ const poolBusy = ref(false);
 const poolCategory = ref("");
 const poolCategories = ref<{ code: string; name: string }[]>([]);
 const poolSaved = ref("");
+const canPublishToKuaimai = computed(() => checkPerm("module_product:archive:create"));
+const canClaimToDianxiaomi = computed(() => checkPerm("module_product:dianxiaomi:claim"));
+const saveDestination = ref<"kuaimai" | "pool">("pool");
 const alsoClaim = ref(false);
 const claimShopIds = ref<number[]>([]);
 const claimShops = ref<ClaimOptions["shops"]>([]);
@@ -441,6 +464,9 @@ watch(canClaimToPending, (enabled) => {
 });
 const autoMapping = ref(true);
 const published = ref(false);
+const saveOptionsLocked = computed(
+  () => publishBusy.value || poolBusy.value || published.value || !!poolSaved.value || !!pendingClaim.value
+);
 const publishForm = reactive<{
   seller_cat_cid?: number;
   title: string;
@@ -533,7 +559,7 @@ function fillPublish(result: CaptureJobResult) {
     const price = Number(variant.price);
     return {
       properties_name: variant.spec_key || "默认",
-      source_sku_id: variant.source_sku_id || "",
+      source_sku_id: String(variant.source_sku_id || ""),
       source_spec_name: variant.spec_key || "默认",
       sku_pic_path: captureSpecImage(result.sku, variant.spec_key || ""),
       purchase_price: maxTier ?? (Number.isFinite(price) && price > 0 ? price : undefined),
@@ -650,6 +676,7 @@ async function applySessionName() {
 }
 
 async function init() {
+  saveDestination.value = canPublishToKuaimai.value ? "kuaimai" : "pool";
   alsoClaim.value = false;
   claimToPending.value = false;
   claimVariants.value = [];
@@ -1110,6 +1137,11 @@ function handleRefresh() {
 
 /** 不要的规格直接从列表删掉：不提交、界面上也不再显示；删多了重新采集一次即可恢复。 */
 function removeSku(index: number) {
+  if (saveOptionsLocked.value) return;
+  if (publishSkus.value.length <= 1) {
+    ElMessage.warning("至少保留一条规格");
+    return;
+  }
   publishSkus.value.splice(index, 1);
 }
 
@@ -1127,10 +1159,13 @@ async function loadClaimShops() {
     claimShopIds.value = [];
     return;
   }
+  if (shopsBusy.value) return;
   shopsBusy.value = true;
   try {
     const options = (await DianxiaomiAPI.shops()).data.data;
     claimShops.value = options.shops;
+    const available = new Set(claimShops.value.map((shop) => shop.id));
+    claimShopIds.value = claimShopIds.value.filter((id) => available.has(id));
     if (options.shop_state === "needs_login") ElMessage.warning("请先在店小秘采集池登录");
   } catch {
     claimShops.value = [];
@@ -1141,7 +1176,7 @@ async function loadClaimShops() {
 
 function canSaveWithClaim() {
   if (pendingClaim.value) return false;
-  if (alsoClaim.value && (shopsBusy.value || !claimShopIds.value.length)) {
+  if (alsoClaim.value && canClaimToDianxiaomi.value && (shopsBusy.value || !claimShopIds.value.length)) {
     ElMessage.warning("请选择店小秘目标店铺");
     return false;
   }
@@ -1202,7 +1237,7 @@ async function confirmClaim() {
 }
 
 async function startClaim(id: number | undefined, pool: boolean) {
-  if (!alsoClaim.value) return;
+  if (!alsoClaim.value || !canClaimToDianxiaomi.value) return;
   if (!id) {
     ElMessage.warning("未能确定唯一的商品来源，请先核对快麦档案");
     return;
@@ -1216,18 +1251,28 @@ async function startClaim(id: number | undefined, pool: boolean) {
 }
 
 async function handleSavePool() {
-  if (poolBusy.value || poolSaved.value || !canSaveWithClaim()) return;
+  if (saveDestination.value !== "pool" || saveOptionsLocked.value || !canSaveWithClaim()) return;
+  const retainedSkus = publishSkus.value.map(({ source_sku_id, source_spec_name }) => ({
+    source_sku_id,
+    source_spec_name,
+  }));
+  if (!retainedSkus.length) {
+    ElMessage.warning("至少保留一条规格");
+    return;
+  }
   poolBusy.value = true;
   try {
-    const { id, code, from_pool } = (
+    const { id, code, from_pool, reused } = (
       await CaptureSessionAPI.saveToPool({
         url: resultUrl.value || jobUrl.value,
         category_code: poolCategory.value || undefined,
         task_id: job.value?.job_id || undefined,
+        retained_skus: retainedSkus,
       })
     ).data.data;
     poolSaved.value = code;
-    ElMessage.success(from_pool ? `已保存到采集产品库，编码 ${code}` : `已复用快麦编码 ${code}`);
+    if (reused) ElMessage.info(`已复用现有商品及规格，编码 ${code}`);
+    else ElMessage.success(from_pool ? `已保存到采集产品库，编码 ${code}` : `已复用快麦编码 ${code}`);
     await startClaim(id, from_pool);
   } catch {
     // 请求层显示保存失败原因。
@@ -1238,7 +1283,7 @@ async function handleSavePool() {
 
 /** 采集结果人工确认后，一次调商品档案的新增接口发布到快麦（不落草稿表）。 */
 async function handlePublish() {
-  if (published.value || publishBusy.value || !canSaveWithClaim()) return;
+  if (saveDestination.value !== "kuaimai" || !canPublishToKuaimai.value || saveOptionsLocked.value || !canSaveWithClaim()) return;
   const kept = publishSkus.value;
   if (!publishForm.seller_cat_cid) {
     ElMessage.warning("请选择末级类目");
@@ -1332,3 +1377,21 @@ onBeforeUnmount(() => {
   pollToken += 1;
 });
 </script>
+
+<style scoped>
+:deep(.capture-sku-actions .cell) {
+  padding-inline: 6px;
+  white-space: nowrap;
+  text-overflow: clip;
+}
+
+.claim-shop-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+
+.claim-shop-options :deep(.el-checkbox) {
+  margin-right: 0;
+}
+</style>
