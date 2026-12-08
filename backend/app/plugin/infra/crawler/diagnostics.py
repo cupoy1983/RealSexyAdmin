@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import time
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,6 +14,26 @@ from .state import write_private_bytes, write_private_json
 MAX_HTML_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MASK_SELECTOR = "input:not([type=hidden]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable],#nav-link-accountList"
+
+
+def exception_facts(error):
+    """Keep classifications, never exception messages or credential-bearing URLs."""
+    facts = {'exception_chain': [], 'network_code': None, 'browser_failure': None}
+    seen = set()
+    while isinstance(error, BaseException) and id(error) not in seen and len(seen) < 6:
+        seen.add(id(error))
+        facts['exception_chain'].append(type(error).__name__)
+        text = str(error)
+        match = re.search(r'\bnet::(ERR_[A-Z0-9_]{1,64})\b', text)
+        if match and facts['network_code'] is None:
+            facts['network_code'] = match[1]
+        lowered = text.lower()
+        if 'page crashed' in lowered:
+            facts['browser_failure'] = 'page_crashed'
+        elif 'target page, context or browser has been closed' in lowered and not facts['browser_failure']:
+            facts['browser_failure'] = 'browser_closed'
+        error = getattr(error, 'original_error', None) or error.__cause__ or error.__context__
+    return facts
 
 async def capture_page_files(browser, directory, metadata):
     if browser is None:
@@ -57,10 +78,10 @@ def write_manifest(directory):
     write_private_json(directory / 'manifest.json', {'format_version': 1, 'files': files})
 
 
-async def capture_diagnostic(browser, root, reason):
+async def capture_diagnostic(browser, root, reason, *, error=None):
     identifier = uuid4().hex
     directory = Path(root) / identifier
-    metadata = {'format_version': 1, 'reason': reason, 'observed_at': time.time(), 'capture_errors': []}
+    metadata = {'format_version': 1, 'reason': reason, 'observed_at': time.time(), 'capture_errors': [], **exception_facts(error)}
     try:
         directory.mkdir(parents=True, mode=0o700)
         write_private_json(directory / 'reason.json', metadata)

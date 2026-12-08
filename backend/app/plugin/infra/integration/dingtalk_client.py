@@ -54,6 +54,8 @@ _V2_TERMINATE_URL = f"{_DINGTALK_V2_API_BASE}/v1.0/hrm/processes/terminateAndHan
 # 企业内部应用机器人单聊：按钉钉 userId 发给员工本人，不经过任何群。
 _ROBOT_OTO_BATCH_SEND_URL = f"{_DINGTALK_V2_API_BASE}/v1.0/robot/oToMessages/batchSend"
 
+_ROBOT_GROUP_SEND_URL = f"{_DINGTALK_V2_API_BASE}/v1.0/robot/groupMessages/send"
+
 # 离职原因缓存 TTL：企业可自定义原因清单，但不至于每次删除都拉一次
 _DISMISSION_REASONS_CACHE_TTL = 86400
 
@@ -124,14 +126,14 @@ class DingtalkClient:
             expire=settings.DINGTALK_ACCESS_TOKEN_CACHE_TTL,
         )
 
-    async def _get_v2_access_token(self) -> str:
+    async def _get_v2_access_token(self, credentials: tuple[str, str] | None = None) -> str:
         """取新版域名（api.dingtalk.com）的 access_token，供智能人事接口使用。
 
         与老版 token 是两个不同的凭证、不能混用。**这里刻意不进 Redis 缓存**：
         为它加一条 RedisInitKeyConfig 枚举就要再动一次 `common/enums.py`，
         而离职是低频操作，现取的开销可以忽略。别"顺手优化"成缓存。
         """
-        app_key, app_secret = _require_credentials()
+        app_key, app_secret = credentials or _require_credentials()
         data = await request_json(
             "POST",
             _V2_TOKEN_URL,
@@ -168,6 +170,30 @@ class DingtalkClient:
         if invalid_users or limited_users:
             raise CustomException(msg=f"钉钉机器人消息未送达: 无效用户={invalid_users} 限流用户={limited_users}")
         return {"process_query_key": data.get("processQueryKey") or "", "userid": userid}
+
+    async def send_ro_text_to_group(
+        self, *, conversation_id: str, content: str, credentials: tuple[str, str] | None = None,
+    ) -> str:
+        """以企业内部应用机器人身份向指定钉钉群发送一条文本。"""
+        token = await self._get_v2_access_token(credentials)
+        robot_code = credentials[0] if credentials else settings.DINGTALK_APP_KEY
+        data = await request_json(
+            "POST",
+            _ROBOT_GROUP_SEND_URL,
+            "钉钉机器人群聊",
+            headers={"x-acs-dingtalk-access-token": token},
+            json={
+                "robotCode": robot_code,
+                "openConversationId": conversation_id,
+                "msgKey": "sampleText",
+                "msgParam": json.dumps({"content": content}, ensure_ascii=False),
+            },
+        )
+        _check_v2_error(data, "机器人群消息发送")
+        key = data.get("processQueryKey")
+        if not isinstance(key, str) or not key:
+            raise CustomException(msg="钉钉群消息返回的发送凭证不完整")
+        return key
 
     async def list_approval_instance_ids(
         self,

@@ -1,0 +1,131 @@
+import sys
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.plugin.module_selection.collection import assistance as module
+from app.plugin.module_selection.collection import service
+from app.plugin.module_selection.collection.assistance import HumanAssistance
+from app.plugin.module_selection.collection.runtime import CURRENT_ASSISTANCE
+from app.plugin.module_selection.research.assistance_schema import AssistanceFrame
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_delivery_timeout_requires_fresh_confirmed_postal_code(confirmed):
+    browser = SimpleNamespace(
+        configure_delivery=AsyncMock(side_effect=TimeoutError("fixture control timeout")),
+        evaluate=AsyncMock(side_effect=[
+            {"blocked": None, "delivery": "China"},
+            {"blocked": None, "delivery": "New York 10001" if confirmed else "China"},
+        ]),
+    )
+    # Production dispatch intentionally checks the browser's type for this method.
+    class Browser:
+        async def configure_delivery(self, postal_code):
+            await browser.configure_delivery(postal_code)
+
+        async def evaluate(self, expression):
+            return await browser.evaluate(expression)
+
+    callback = AsyncMock(return_value=True)
+    marker = CURRENT_ASSISTANCE.set(callback)
+    try:
+        if confirmed:
+            assert await service.verify_delivery(Browser(), "10001") == "New York 10001"
+        else:
+            with pytest.raises(service.CollectionBlocked) as error:
+                await service.verify_delivery(Browser(), "10001")
+            assert error.value.code == "delivery_unverified"
+    finally:
+        CURRENT_ASSISTANCE.reset(marker)
+    assert callback.await_args.kwargs == {"postal_code": "10001"}
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_operator_resume_cannot_accept_wrong_delivery(monkeypatch, confirmed):
+    page = AsyncMock()
+    page.locator = lambda selector: None
+    page.evaluate.return_value = {"width": 100, "height": 100}
+    page.screenshot.return_value = b"\xff\xd8\xff\xd9"
+    checks = [
+        {"blocked": None, "delivery": "China"},
+        {"blocked": None, "delivery": "New York 10001" if confirmed else "China"},
+        {"blocked": None, "delivery": "China"},
+    ]
+    browser = SimpleNamespace(page=page, verify_host=lambda url: None, evaluate=AsyncMock(side_effect=checks))
+    helper = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
+    commands = [{"id": "resume", "action": "resume"}]
+    if not confirmed:
+        commands.append({"id": "stop", "action": "stop"})
+    helper.exchange = AsyncMock(side_effect=[*commands, None])
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    assert await helper(browser, "delivery_unverified", postal_code="10001") is confirmed
+    assert helper.resolved is confirmed
+    page.mouse.click.assert_not_awaited()
+    assert helper.exchange.call_args_list[-1].args[0]["state"] == "closed"
+
+
+def test_delivery_frame_uses_existing_image_validation():
+    frame = AssistanceFrame(state="waiting", code="delivery_unverified", frame_id="a" * 32, image="/9j/2Q==")
+    assert frame.code == "delivery_unverified"
+
+
+@pytest.mark.parametrize("postal_code", [None, "10001"])
+async def test_verification_masks_promotional_header_without_hiding_delivery_controls(monkeypatch, postal_code):
+    capture = AsyncMock(return_value={"frame_id": "a" * 32, "image": "/9j/2Q==", "width": 100, "height": 100})
+    monkeypatch.setattr(module, "frame", capture)
+    browser = SimpleNamespace(page=object(), verify_host=lambda url: None,
+                              evaluate=AsyncMock(return_value={"blocked": "human_verification"}))
+    helper = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
+    helper.exchange = AsyncMock(side_effect=[{"id": "stop", "action": "stop"}, None])
+    assert await helper(browser, "human_verification", postal_code=postal_code) is False
+    selectors = capture.await_args.args[1].split(",")
+    assert ("#navbar" in selectors) is (postal_code is None)
+    assert "input[type=password]" in selectors and "#nav-link-accountList" in selectors
+
+
+@pytest.mark.parametrize("resolved", [True, False])
+async def test_delivery_reload_opens_challenge_assistance(monkeypatch, resolved):
+    from app.plugin.module_selection.collection.crawlee_engine import PlaywrightPageBrowser
+
+    class PageTimeout(TimeoutError):
+        pass
+
+    playwright_api = ModuleType("playwright.async_api")
+    playwright_api.TimeoutError = PageTimeout
+    monkeypatch.setitem(sys.modules, "playwright.async_api", playwright_api)
+
+    async def confirm(_, **kwargs):
+        if page.wait_for_function.await_count == 2:
+            raise PageTimeout("fixture needs reload")
+
+    control = SimpleNamespace(click=AsyncMock(), fill=AsyncMock(), count=AsyncMock(return_value=0))
+    page = SimpleNamespace(
+        url="https://www.amazon.com/",
+        locator=lambda _: SimpleNamespace(first=control),
+        wait_for_function=AsyncMock(side_effect=confirm),
+        wait_for_selector=AsyncMock(),
+        reload=AsyncMock(return_value=None),
+    )
+    browser = PlaywrightPageBrowser(page)
+    browser.evaluate = AsyncMock(side_effect=[
+        {"blocked": None, "delivery": "China"},
+        {"blocked": "human_verification"},
+        {"blocked": None, "delivery": "New York 10001"},
+        {"blocked": None, "delivery": "New York 10001"},
+    ])
+    monkeypatch.setattr(service, "capture_failure", AsyncMock())
+    callback = AsyncMock(return_value=resolved)
+    marker = CURRENT_ASSISTANCE.set(callback)
+    try:
+        if resolved:
+            assert await service.verify_delivery(browser, "10001") == "New York 10001"
+        else:
+            with pytest.raises(service.CollectionBlocked, match="人机验证"):
+                await service.verify_delivery(browser, "10001")
+    finally:
+        CURRENT_ASSISTANCE.reset(marker)
+    callback.assert_awaited_once_with(browser, "human_verification")
+    page.reload.assert_awaited_once()
+    assert page.wait_for_function.await_count == (3 if resolved else 2)

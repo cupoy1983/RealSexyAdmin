@@ -1,0 +1,17 @@
+[Unit]
+Description=Notify the selection DingTalk group of database backup failure
+
+[Service]
+Type=oneshot
+User=selection-db-backup
+Group=selection-db-backup
+WorkingDirectory=/opt/realsexy-selection/backend
+EnvironmentFile=/etc/selection-db-backup/notification.env
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/realsexy-selection/backend/logs
+TimeoutStartSec=45sec
+ExecStart=/opt/realsexy-selection/backend/.venv/bin/python -B -m app.plugin.module_selection.deploy.database_backup_alert /etc/selection-db-backup/dingtalk.private.json

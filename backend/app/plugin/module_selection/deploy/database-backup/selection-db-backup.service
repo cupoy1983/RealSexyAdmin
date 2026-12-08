@@ -1,0 +1,18 @@
+[Unit]
+Description=Back up the Armbian database to the Collector backup disk
+Wants=network-online.target
+After=network-online.target
+OnFailure=selection-db-backup-notify.service
+
+[Service]
+Type=oneshot
+User=selection-db-backup
+Group=selection-db-backup
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/selection-db-backup
+TimeoutStartSec=30min
+ExecStart=/usr/bin/python3 /opt/selection-db-backup/backup.py send /etc/selection-db-backup/sender.json

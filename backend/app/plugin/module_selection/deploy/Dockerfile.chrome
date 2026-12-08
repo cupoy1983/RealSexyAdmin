@@ -1,0 +1,10 @@
+# Use a tested, immutable Chrome source image from the same Linux distribution.
+ARG CHROME_SOURCE_IMAGE
+ARG COLLECTOR_BASE_IMAGE=selection-collector:local
+FROM ${CHROME_SOURCE_IMAGE} AS chrome
+FROM ${COLLECTOR_BASE_IMAGE}
+USER root
+COPY --from=chrome /opt/google/chrome /opt/google/chrome
+RUN python -c "import subprocess; p='/opt/google/chrome/chrome'; deps=subprocess.check_output(['ldd',p],text=True); assert 'not found' not in deps, deps; subprocess.run([p,'--version'],check=True)"
+USER collector
+CMD ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 -nolisten tcp", "python", "-m", "module_selection.collection.worker", "--browser", "/opt/google/chrome/chrome"]

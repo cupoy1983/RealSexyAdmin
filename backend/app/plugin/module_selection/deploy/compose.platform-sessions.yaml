@@ -1,0 +1,41 @@
+# One Collector deployment: business worker + shared platform-login component.
+# Load after compose.yaml. Secrets remain in an existing read-only private file.
+services:
+  collector:
+    environment:
+      SELECTION_AMAZON_SESSION_NAME: ${SELECTION_AMAZON_SESSION_NAME:-}
+      SELECTION_AUTH_DIR: /auth
+      COLLECTOR_SESSION_HEALTH_DIR: /session-health
+    volumes:
+      - ${LOGIN_SHARED_AUTH_DIR:?Set the shared private export directory}:/auth:ro
+      - session-health:/session-health:ro
+  browser-login:
+    image: ${LOGIN_IMAGE:?Set the tested native login image}
+    container_name: ${LOGIN_CONTAINER_NAME:-realsexy-collector-browser-login}
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${LOGIN_PORT:-18126}:8080"
+    environment:
+      LOGIN_BROWSER_MODE: native
+      LOGIN_API_URL: ${SELECTION_API_URL:?Set the common backend API root}
+      LOGIN_CREDENTIALS_FILE: /credentials/collector.json
+      LOGIN_STATE_DIR: /data/auth
+      COLLECTOR_SESSION_HEALTH_DIR: /session-health
+    volumes:
+      - ${LOGIN_CONFIG_DIR:?Set the platform config directory}:/config:ro
+      - ${LOGIN_DATA_DIR:?Set the private browser data directory}:/data
+      - ${LOGIN_SHARED_AUTH_DIR:?Set the shared private export directory}:/data/auth
+      - session-health:/session-health
+      - ${LOGIN_MACHINE_CREDENTIALS:?Set the private machine credentials file}:/credentials/collector.json:ro
+    shm_size: 256m
+    mem_limit: ${LOGIN_MEMORY_LIMIT:-2g}
+    memswap_limit: ${LOGIN_MEMORY_LIMIT:-2g}
+    cpus: ${LOGIN_CPUS:-2}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "2"}
+volumes:
+  session-health:

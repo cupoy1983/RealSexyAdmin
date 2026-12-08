@@ -1,0 +1,12 @@
+**
+!backend/
+!backend/app/
+!backend/app/plugin/
+!backend/app/plugin/module_selection/
+!backend/app/plugin/module_selection/__init__.py
+!backend/app/plugin/module_selection/collection/
+!backend/app/plugin/module_selection/collection/**
+!backend/app/plugin/module_selection/deploy/
+!backend/app/plugin/module_selection/deploy/requirements.txt
+**/__pycache__/
+**/*.pyc

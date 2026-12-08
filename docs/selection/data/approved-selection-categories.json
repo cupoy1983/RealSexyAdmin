@@ -1,0 +1,392 @@
+{
+  "confirmed_on": "2026-11-21",
+  "source": "user_curated",
+  "note": "按业务方最后确认的整合树导入，11 个大类直接作为根类目，保留既定归属；编码为本系统内部编码，不是平台类目编号。未代填平台搜索关键词。",
+  "tree": [
+    {
+      "code": "uc_contraception",
+      "name": "安全避孕",
+      "children": [
+        {
+          "code": "uc_female_contraception",
+          "name": "女用避孕",
+          "children": [
+            {
+              "code": "uc_spermicide",
+              "name": "杀精剂",
+              "children": []
+            },
+            {
+              "code": "uc_cervical_cap",
+              "name": "宫颈帽",
+              "children": []
+            },
+            {
+              "code": "uc_contraceptive_sponge",
+              "name": "避孕海绵",
+              "children": []
+            },
+            {
+              "code": "uc_contraceptive_film",
+              "name": "隐形避孕膜",
+              "children": []
+            }
+          ]
+        },
+        {
+          "code": "uc_condoms",
+          "name": "避孕套",
+          "children": []
+        }
+      ]
+    },
+    {
+      "code": "uc_supplies",
+      "name": "情趣用品",
+      "children": [
+        {
+          "code": "uc_edible_lingerie",
+          "name": "可食内衣",
+          "children": []
+        },
+        {
+          "code": "uc_perfume",
+          "name": "调情香水",
+          "children": []
+        },
+        {
+          "code": "uc_erection_massage",
+          "name": "辅助勃起按摩剂",
+          "children": []
+        },
+        {
+          "code": "uc_pleasure_liquid",
+          "name": "快感增强液",
+          "children": []
+        },
+        {
+          "code": "uc_lubricant",
+          "name": "润滑剂",
+          "children": []
+        },
+        {
+          "code": "uc_delay_liquid",
+          "name": "延时液",
+          "children": []
+        }
+      ]
+    },
+    {
+      "code": "uc_toys",
+      "name": "情趣玩具",
+      "children": [
+        {
+          "code": "uc_vr_ar",
+          "name": "VR/AR 性玩具",
+          "children": []
+        },
+        {
+          "code": "uc_adult_games",
+          "name": "成人游戏（骰子、扑克等）",
+          "children": []
+        }
+      ]
+    },
+    {
+      "code": "uc_male",
+      "name": "男用器具",
+      "children": [
+        {
+          "code": "uc_male_egg",
+          "name": "飞机蛋",
+          "children": []
+        },
+        {
+          "code": "uc_male_cup",
+          "name": "飞机杯",
+          "children": []
+        },
+        {
+          "code": "uc_male_mold",
+          "name": "名器倒模",
+          "children": []
+        },
+        {
+          "code": "uc_breast_replica",
+          "name": "仿真乳房",
+          "children": []
+        },
+        {
+          "code": "uc_dolls",
+          "name": "性玩偶",
+          "children": [
+            {
+              "code": "uc_inflatable_doll",
+              "name": "充气娃娃",
+              "children": []
+            },
+            {
+              "code": "uc_anime_doll",
+              "name": "二次元情趣手办/娃娃",
+              "children": []
+            },
+            {
+              "code": "uc_realistic_doll",
+              "name": "实体娃娃",
+              "children": []
+            }
+          ]
+        },
+        {
+          "code": "uc_penile_training",
+          "name": "阴茎锻炼器",
+          "children": [
+            {
+              "code": "uc_penile_pump",
+              "name": "阴茎泵",
+              "children": []
+            },
+            {
+              "code": "uc_glans_trainer",
+              "name": "龟头锻炼器",
+              "children": []
+            }
+          ]
+        },
+        {
+          "code": "uc_delay_ring",
+          "name": "延时套环",
+          "children": []
+        }
+      ]
+    },
+    {
+      "code": "uc_female",
+      "name": "女用器具",
+      "children": [
+        {
+          "code": "uc_dildo",
+          "name": "仿真阳具",
+          "children": []
+        },
+        {
+          "code": "uc_machine",
+          "name": "炮机",
+          "children": []
+        },
+        {
+          "code": "uc_love_egg",
+          "name": "情趣跳蛋",
+          "children": []
+        },
+        {
+          "code": "uc_breast_stimulation",
+          "name": "胸部挑逗",
+          "children": []
+        },
+        {
+          "code": "uc_clitoral_stimulation",
+          "name": "阴蒂刺激",
+          "children": []
+        },
+        {
+          "code": "uc_vibrator",
+          "name": "震动棒",
+          "children": []
+        }
+      ]
+    },
+    {
+      "code": "uc_wearables",
+      "name": "情趣穿戴",
+      "children": []
+    },
+    {
+      "code": "uc_leather_latex",
+      "name": "皮革和乳胶服装",
+      "children": [
+        {
+          "code": "uc_female_leather",
+          "name": "女士皮革和乳胶服",
+          "children": [
+            {
+              "code": "uc_female_leather_clothes",
+              "name": "衣裤",
+              "children": []
+            },
+            {
+              "code": "uc_female_leather_underwear",
+              "name": "内衣袜子",
+              "children": []
+            },
+            {
+              "code": "uc_latex_skirt",
+              "name": "胶裙",
+              "children": []
+            }
+          ]
+        },
+        {
+          "code": "uc_male_leather",
+          "name": "男士皮革和乳胶服",
+          "children": [
+            {
+              "code": "uc_male_leather_clothes",
+              "name": "衣裤",
+              "children": []
+            },
+            {
+              "code": "uc_male_leather_underwear",
+              "name": "内衣袜子",
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "uc_pelvic_kegel",
+      "name": "盆底肌&凯格尔训练",
+      "children": [
+        {
+          "code": "uc_pelvic_rehabilitation",
+          "name": "盆底肌康复",
+          "children": []
+        },
+        {
+          "code": "uc_kegel_exercise",
+          "name": "凯格尔运动",
+          "children": []
+        }
+      ]
+    },
+    {
+      "code": "uc_sm",
+      "name": "SM情趣用品",
+      "children": [
+        {
+          "code": "uc_sm_other",
+          "name": "其他",
+          "children": []
+        },
+        {
+          "code": "uc_speculum",
+          "name": "扩阴器",
+          "children": []
+        },
+        {
+          "code": "uc_gspot_anal",
+          "name": "G点后庭",
+          "children": []
+        },
+        {
+          "code": "uc_candles",
+          "name": "情趣蜡烛",
+          "children": []
+        },
+        {
+          "code": "uc_handcuffs",
+          "name": "手铐玩具",
+          "children": []
+        },
+        {
+          "code": "uc_enema",
+          "name": "灌洗用品",
+          "children": []
+        },
+        {
+          "code": "uc_blindfold",
+          "name": "情趣眼罩",
+          "children": []
+        },
+        {
+          "code": "uc_chastity",
+          "name": "贞操锁带",
+          "children": []
+        },
+        {
+          "code": "uc_urethral",
+          "name": "尿道用品",
+          "children": []
+        },
+        {
+          "code": "uc_gag",
+          "name": "情趣口塞",
+          "children": []
+        },
+        {
+          "code": "uc_spank",
+          "name": "情趣spank工具",
+          "children": [
+            {
+              "code": "uc_cane",
+              "name": "情趣手杖",
+              "children": []
+            },
+            {
+              "code": "uc_whip",
+              "name": "情趣皮鞭",
+              "children": []
+            },
+            {
+              "code": "uc_teasing_tools",
+              "name": "挑逗用具",
+              "children": []
+            }
+          ]
+        },
+        {
+          "code": "uc_restraints",
+          "name": "身体束缚",
+          "children": []
+        },
+        {
+          "code": "uc_sm_set",
+          "name": "SM套装",
+          "children": []
+        },
+        {
+          "code": "uc_crossdressing",
+          "name": "义乳/变装穿戴",
+          "children": []
+        }
+      ]
+    },
+    {
+      "code": "uc_furniture",
+      "name": "情趣家具",
+      "children": [
+        {
+          "code": "uc_furniture_other",
+          "name": "其他",
+          "children": []
+        },
+        {
+          "code": "uc_bedding",
+          "name": "情趣床品",
+          "children": []
+        },
+        {
+          "code": "uc_cushions",
+          "name": "情趣抱枕、靠垫",
+          "children": []
+        },
+        {
+          "code": "uc_swing",
+          "name": "情爱秋千",
+          "children": []
+        },
+        {
+          "code": "uc_hammock",
+          "name": "性爱吊床",
+          "children": []
+        }
+      ]
+    },
+    {
+      "code": "uc_jewelry",
+      "name": "情趣首饰",
+      "children": []
+    }
+  ]
+}

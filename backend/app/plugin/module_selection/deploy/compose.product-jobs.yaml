@@ -1,0 +1,30 @@
+# Same Collector project; the business backend submits links to the existing gateway.
+services:
+  product-jobs:
+    image: ${PRODUCT_JOBS_IMAGE:?Set the tested product-jobs image}
+    init: true
+    restart: unless-stopped
+    environment:
+      COLLECTOR_CLIENT_REGISTRY: /service-auth/clients.json
+      COLLECTOR_AUTH_DIR: /auth
+      COLLECTOR_SESSION_HEALTH_DIR: /session-health
+      COLLECTOR_SITES: /config/sites.json
+      CRAWLEE_MEMORY_MBYTES: "1536"
+    volumes:
+      - product-job-data:/data
+      - session-health:/session-health
+      - ${LOGIN_SHARED_AUTH_DIR:?Set shared platform authorization directory}:/auth:ro
+      - ${LOGIN_CONFIG_DIR:?Set platform config directory}:/config:ro
+      - ${PRODUCT_CLIENT_REGISTRY:?Set service client digest registry}:/service-auth/clients.json:ro
+    shm_size: 256m
+    mem_limit: ${PRODUCT_JOBS_MEMORY_LIMIT:-2g}
+    memswap_limit: ${PRODUCT_JOBS_MEMORY_LIMIT:-2g}
+    cpus: ${PRODUCT_JOBS_CPUS:-2}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "2"}
+volumes:
+  product-job-data:
+  session-health:

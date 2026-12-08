@@ -1,0 +1,9 @@
+# Development only: same private socket as the existing business worker.
+services:
+  browser-login:
+    environment:
+      LOGIN_DEV_SOCKET: /run/selection-dev/api.sock
+    group_add:
+      - "${LOGIN_RELAY_GID:?Set the development relay socket group}"
+    volumes:
+      - ${LOGIN_RELAY_DIR:?Set the development relay directory}:/run/selection-dev:ro

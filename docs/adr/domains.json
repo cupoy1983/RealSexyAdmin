@@ -49,6 +49,16 @@
       "code_dirs": [],
       "context": "docs/system/CONTEXT.md",
       "origin": "不属于任何业务域的决策（框架改动、跨域口径）也直接进 docs/adr/，号同样是全仓往下排"
+    },
+    "selection": {
+      "label": "选品",
+      "code_dirs": [
+        "backend/app/plugin/module_selection",
+        "backend/tests/module_selection",
+        "frontend/web/src/views/module_selection",
+        "frontend/web/src/api/module_selection"
+      ],
+      "context": "docs/selection/CONTEXT.md"
     }
   }
 }

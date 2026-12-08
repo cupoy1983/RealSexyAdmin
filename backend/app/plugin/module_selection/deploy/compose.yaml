@@ -1,0 +1,51 @@
+name: realsexy-selection-collector
+
+services:
+  collector:
+    build:
+      context: ../../../../..
+      dockerfile: backend/app/plugin/module_selection/deploy/Dockerfile
+    image: ${COLLECTOR_IMAGE:-selection-collector:local}
+    init: true
+    restart: unless-stopped
+    shm_size: ${COLLECTOR_SHM_SIZE:-256m}
+    security_opt:
+      - seccomp=./seccomp_profile.json
+    mem_limit: ${COLLECTOR_MEMORY_LIMIT:-1536m}
+    memswap_limit: ${COLLECTOR_MEMORY_LIMIT:-1536m}
+    cpus: ${COLLECTOR_CPUS:-1}
+    environment:
+      SELECTION_API_URL: ${SELECTION_API_URL:?Set the backend HTTPS API root}
+      SELECTION_CREDENTIALS_FILE: /data/private/credentials.json
+      SELECTION_BATCH_DIR: /data/batches
+      SELECTION_STATE_DIR: /data/private
+      SELECTION_DIAGNOSTIC_DIR: /data/diagnostics
+      SELECTION_ENGINE: crawlee
+      CRAWLEE_MEMORY_MBYTES: ${COLLECTOR_BROWSER_MEMORY_MB:-1152}
+    volumes:
+      - collector-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  backup:
+    image: ${COLLECTOR_IMAGE:-selection-collector:local}
+    init: true
+    restart: unless-stopped
+    profiles: [backup]
+    mem_limit: 512m
+    cpus: 0.5
+    command: [python, -m, module_selection.collection.backup_sync, --source, /data/batches, --destination, /backup, --state-dir, /data/private/backup]
+    volumes:
+      - collector-data:/data
+      - ${SELECTION_BACKUP_DIR:-./backups}:/backup
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  collector-data:

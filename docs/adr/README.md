@@ -52,5 +52,10 @@
 | ADR-0046 | 商品中心作为独立业务域，对接快麦 ERP 商品档案并采集 1688 | 已采纳（2026-11-21）；2026-11-22 就地修订决策 5 与后果段范围句、追加决策 9（同步根下拉数据源）、决策 10（类目顺序还原快麦）与决策 11（类目联动与 SKU 展开）；2026-11-24 就地修订决策 7（编码口径商品A8–A10）、决策 11 尾句与后果段范围句，追加决策 12（新增商品报文口径商品A11–A15，并就地补商品A16–A20 交互口径）；2026-11-25 就地修订决策 12 与后果段范围句，追加决策 13（1688 采集外置 collector 与新增图片写回／回读口径，商品A25–A29）、决策 14（平台采集会话接入与副图／类目事实澄清，商品A30–A41），编号不变；2026-11-26 按商品A30 收窄新增链路图片口径（不要辅图，只留主图与 SKU 图），并按商品A38／A40 改定采集弹框只做会话检测与 noVNC 登录、走 `infra` 的 `CollectorClient` 调 Collector 的 `/collector/v1/sessions/*`，晚间再追加决策 15（采集结果人工确认后发布，商品A42）。 | [0046-product-center-domain-and-kuaimai-integration.md](./0046-product-center-domain-and-kuaimai-integration.md) |
 | ADR-0047 | Alembic autogenerate 在 MySQL 下按纯表名匹配模型表 | 已采纳（2026-11-26）。改的是框架文件 `backend/app/alembic/env.py` 里 `include_name` | [0047-alembic-autogen-include-name-mysql.md](./0047-alembic-autogen-include-name-mysql.md) |
 | ADR-0048 | 1688 来源判重、已有关系恢复与采集发布后的自动映射 | 已采纳（2026-12-01，业务方逐项确认后修订初稿）。 | [0048-1688-mapping-via-kuaimai-cli.md](./0048-1688-mapping-via-kuaimai-cli.md) |
+| ADR-0051 | 选品采集执行端独立部署及可校验备份 | 已采纳（2026-11-19） | [0051-selection-collector-deployment-and-backup.md](./0051-selection-collector-deployment-and-backup.md) |
+| ADR-0052 | 选品采集同仓独立部署、Crawlee 引擎及待回传队列 | 已采纳（2026-11-21） | [0052-selection-crawlee-api-and-outbox.md](./0052-selection-crawlee-api-and-outbox.md) |
+| ADR-0053 | 采集批次采用同机外接硬盘备份及本地留存边界 | 已采纳（2026-11-21，清理策略与具体部署参数待确认） | [0053-selection-external-disk-backup.md](./0053-selection-external-disk-backup.md) |
+| ADR-0054 | 云端采集验证通过 SSH 反向隧道连接本机开发后台 | 已采纳（2026-11-21） | [0054-selection-development-ssh-tunnel.md](./0054-selection-development-ssh-tunnel.md) |
+| ADR-0055 | 独立采集端使用受限机器凭据自动领取任务 | 已采纳（2026-11-22） | [0055-selection-machine-credentials.md](./0055-selection-machine-credentials.md) |
 
 > 号段来源：电商 0019–0039 由旧电商号 0001–0021 各加 18 而来；内务 0001–0018 从兄弟 clone RealSexy-OA 合并进来，号未改；商品 本仓新建域（2026-11-21）：对接快麦 ERP 与 1688 采集，表前缀 epc_ 为 ecommerce_product_center 缩写，不表示归属电商域；全局 不属于任何业务域的决策（框架改动、跨域口径）也直接进 docs/adr/，号同样是全仓往下排。2026-11-12 统一化之前的电商号 = 现号减 18，读那之前的老句子时用。

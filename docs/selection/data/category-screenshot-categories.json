@@ -1,0 +1,5254 @@
+{
+  "schema_version": 1,
+  "capture_date": "2026-11-21",
+  "deduplication_rule": "平台 + 完整类目路径完全一致才合并。同平台不同父级同名保留；跨平台同名保留；不合并近义词。",
+  "evidence_rule": "同名、同路径若有完整截图，则采用 clear；截断来源仍保存在 evidence 中。原始出现记录在 occurrences 文件中追溯。",
+  "platform_note": "淘宝五张及 Temu 九张为用户明确指定来源；此前一批前两张暂按 1688、后十张暂按速卖通归属，待业务方核对。",
+  "text_note": "cropped 表示截图边缘截断，ellipsis 表示界面本身用省略号缩短名称；均需核对，不猜补全称。原始斜杠和 & 不拆分为层级，疑似平台翻译异常也保留原文。未出现的平台类目编号不补写。",
+  "categories": [
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "G点后庭",
+      "path": [
+        "G点后庭"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-02",
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 4,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-001",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-02-001",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-03-001",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-001",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "男用器具",
+      "path": [
+        "男用器具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-02",
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 4,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-002",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-02-002",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-03-002",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-002",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "女用器具",
+      "path": [
+        "女用器具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-02",
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 4,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-003",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-02-003",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-03-003",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-003",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣穿戴",
+      "path": [
+        "情趣穿戴"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-02",
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 4,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-004",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-02-004",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-03-004",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-004",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣家具",
+      "path": [
+        "情趣家具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-02",
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 4,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-005",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-02-005",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-03-005",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-005",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣内衣",
+      "path": [
+        "情趣内衣"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-02",
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 4,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-006",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-02-006",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-03-006",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-006",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣用品",
+      "path": [
+        "情趣用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-02",
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 4,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-007",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-02-007",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-03-007",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-007",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "润滑剂",
+      "path": [
+        "润滑剂"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-02",
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 4,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-008",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-02-008",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-03-008",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-008",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "义乳/变装穿戴",
+      "path": [
+        "义乳/变装穿戴"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-02",
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 4,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-009",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-02-009",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-03-009",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-009",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "简单便携",
+      "path": [
+        "男用器具",
+        "简单便携"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-010",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-04-001",
+          "screenshot": "TB-04",
+          "source_file": "codex-clipboard-c2fbafa4-49b4-4f6a-ae25-c41654a578cf.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "男用软胶/软胶杯",
+      "path": [
+        "男用器具",
+        "男用软胶/软胶杯"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-011",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-04-002",
+          "screenshot": "TB-04",
+          "source_file": "codex-clipboard-c2fbafa4-49b4-4f6a-ae25-c41654a578cf.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "男用吮吸杯/震动杯",
+      "path": [
+        "男用器具",
+        "男用吮吸杯/震动杯"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-012",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-04-003",
+          "screenshot": "TB-04",
+          "source_file": "codex-clipboard-c2fbafa4-49b4-4f6a-ae25-c41654a578cf.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "性玩偶",
+      "path": [
+        "男用器具",
+        "性玩偶"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-013",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-04-004",
+          "screenshot": "TB-04",
+          "source_file": "codex-clipboard-c2fbafa4-49b4-4f6a-ae25-c41654a578cf.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "阴茎训练器",
+      "path": [
+        "男用器具",
+        "阴茎训练器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-014",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-04-005",
+          "screenshot": "TB-04",
+          "source_file": "codex-clipboard-c2fbafa4-49b4-4f6a-ae25-c41654a578cf.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "阴臀倒模",
+      "path": [
+        "男用器具",
+        "阴臀倒模"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-01",
+        "TB-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-01-015",
+          "screenshot": "TB-01",
+          "source_file": "codex-clipboard-2187a721-ebdb-47a6-89de-57e335c6700c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-04-006",
+          "screenshot": "TB-04",
+          "source_file": "codex-clipboard-c2fbafa4-49b4-4f6a-ae25-c41654a578cf.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "仿真阳具自慰棒",
+      "path": [
+        "女用器具",
+        "仿真阳具自慰棒"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-02-010",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "炮机",
+      "path": [
+        "女用器具",
+        "炮机"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-02-011",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣跳蛋",
+      "path": [
+        "女用器具",
+        "情趣跳蛋"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-02-012",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣胸部用品",
+      "path": [
+        "女用器具",
+        "情趣胸部用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-02-013",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "缩阴球/凯格尔训练器",
+      "path": [
+        "女用器具",
+        "缩阴球/凯格尔训练器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-02-014",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "无电仿真阳具",
+      "path": [
+        "女用器具",
+        "无电仿真阳具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-02-015",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "阴蒂刺激",
+      "path": [
+        "女用器具",
+        "阴蒂刺激"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-02-016",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "震动棒",
+      "path": [
+        "女用器具",
+        "震动棒"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-02-017",
+          "screenshot": "TB-02",
+          "source_file": "codex-clipboard-183ede21-7044-4114-94aa-11b31a91dc14.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "调情香水",
+      "path": [
+        "情趣用品",
+        "调情香水"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-03-010",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-010",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "辅助勃起按摩剂",
+      "path": [
+        "情趣用品",
+        "辅助勃起按摩剂"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-03-011",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-011",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "快感增强液",
+      "path": [
+        "情趣用品",
+        "快感增强液"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-03-012",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-012",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "另类玩具",
+      "path": [
+        "情趣用品",
+        "另类玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-03-013",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-013",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "套环",
+      "path": [
+        "情趣用品",
+        "套环"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-03-014",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-014",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "外用延时剂",
+      "path": [
+        "情趣用品",
+        "外用延时剂"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-03",
+        "TB-05"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TB-03-015",
+          "screenshot": "TB-03",
+          "source_file": "codex-clipboard-d0aa0d49-4453-4606-bab2-23839141a61d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TB-05-015",
+          "screenshot": "TB-05",
+          "source_file": "codex-clipboard-a3eb5f2f-61a0-47e6-ad5a-009f0d3d6bec.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "充气娃娃",
+      "path": [
+        "男用器具",
+        "性玩偶",
+        "充气娃娃"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-04-007",
+          "screenshot": "TB-04",
+          "source_file": "codex-clipboard-c2fbafa4-49b4-4f6a-ae25-c41654a578cf.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "二次元情趣手办/娃娃",
+      "path": [
+        "男用器具",
+        "性玩偶",
+        "二次元情趣手办/娃娃"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-04-008",
+          "screenshot": "TB-04",
+          "source_file": "codex-clipboard-c2fbafa4-49b4-4f6a-ae25-c41654a578cf.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "taobao",
+      "platform_assignment": "user_confirmed",
+      "name": "实体娃娃",
+      "path": [
+        "男用器具",
+        "性玩偶",
+        "实体娃娃"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TB-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TB-04-009",
+          "screenshot": "TB-04",
+          "source_file": "codex-clipboard-c2fbafa4-49b4-4f6a-ae25-c41654a578cf.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "计生用品",
+      "path": [
+        "计生用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01",
+        "B2-02"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-001",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "B2-02-001",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "情趣用品",
+      "path": [
+        "情趣用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01",
+        "B2-02"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-002",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "B2-02-002",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "男用器具",
+      "path": [
+        "男用器具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01",
+        "B2-02"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-003",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "B2-02-003",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "女用器具",
+      "path": [
+        "女用器具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01",
+        "B2-02"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-004",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "B2-02-004",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "飞机蛋",
+      "path": [
+        "男用器具",
+        "飞机蛋"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-005",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "延时喷剂",
+      "path": [
+        "男用器具",
+        "延时喷剂"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-006",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "飞机杯",
+      "path": [
+        "男用器具",
+        "飞机杯"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-007",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "名器倒模",
+      "path": [
+        "男用器具",
+        "名器倒模"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-008",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "充气娃娃",
+      "path": [
+        "男用器具",
+        "充气娃娃"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-009",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "实体娃娃",
+      "path": [
+        "男用器具",
+        "实体娃娃"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-010",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "前列腺按摩器",
+      "path": [
+        "男用器具",
+        "前列腺按摩器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-011",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "震动环/夹",
+      "path": [
+        "男用器具",
+        "震动环/夹"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-01-012",
+          "screenshot": "B2-01",
+          "source_file": "codex-clipboard-d8f9135f-3658-4af0-a5a8-6d9e72bc0664.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "情趣跳蛋",
+      "path": [
+        "女用器具",
+        "情趣跳蛋"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-02-005",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "缩阴用品",
+      "path": [
+        "女用器具",
+        "缩阴用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-02-006",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "其他女用",
+      "path": [
+        "女用器具",
+        "其他女用"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-02-007",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "震动棒",
+      "path": [
+        "女用器具",
+        "震动棒"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-02-008",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "仿真阳具",
+      "path": [
+        "女用器具",
+        "仿真阳具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-02-009",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "女用穿戴",
+      "path": [
+        "女用器具",
+        "女用穿戴"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-02-010",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "丰乳挑逗",
+      "path": [
+        "女用器具",
+        "丰乳挑逗"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-02-011",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "1688",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "后庭用品",
+      "path": [
+        "女用器具",
+        "后庭用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "B2-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "B2-02-012",
+          "screenshot": "B2-02",
+          "source_file": "codex-clipboard-95fb0c6a-b9d2-46b5-9e08-0f80094beadb.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "安全/避孕",
+      "path": [
+        "安全/避孕"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-03",
+        "AE-04",
+        "AE-05",
+        "AE-06",
+        "AE-07",
+        "AE-08",
+        "AE-09",
+        "AE-10",
+        "AE-11",
+        "AE-12"
+      ],
+      "occurrence_count": 10,
+      "evidence": [
+        {
+          "occurrence_id": "AE-03-001",
+          "screenshot": "AE-03",
+          "source_file": "codex-clipboard-387d4a89-0f21-4907-8f88-96965a573230.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-04-001",
+          "screenshot": "AE-04",
+          "source_file": "codex-clipboard-f3e75918-7b02-4cb0-8f2f-1f127a75893d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-05-001",
+          "screenshot": "AE-05",
+          "source_file": "codex-clipboard-24182bfe-e34b-432e-ba01-c85d90599e3c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-06-001",
+          "screenshot": "AE-06",
+          "source_file": "codex-clipboard-e8d80a42-4b3f-49be-8450-902ec8b226a6.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-07-001",
+          "screenshot": "AE-07",
+          "source_file": "codex-clipboard-e8ca33f7-94f1-49ee-a117-92f99172084d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-08-001",
+          "screenshot": "AE-08",
+          "source_file": "codex-clipboard-ca20da21-00ad-4ee5-87a3-557a68b46487.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-09-001",
+          "screenshot": "AE-09",
+          "source_file": "codex-clipboard-fbc61ae5-693b-424f-aab9-259066ade7d9.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-10-001",
+          "screenshot": "AE-10",
+          "source_file": "codex-clipboard-364676e7-fb1f-4dfa-9e34-74650415f4d2.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-11-001",
+          "screenshot": "AE-11",
+          "source_file": "codex-clipboard-48ef9440-6a48-4308-b6aa-d322b9a097e0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-12-001",
+          "screenshot": "AE-12",
+          "source_file": "codex-clipboard-925e7ba2-842d-40b0-8eb2-490e05c0cec8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "性玩具",
+      "path": [
+        "性玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-03",
+        "AE-04",
+        "AE-05",
+        "AE-06",
+        "AE-07",
+        "AE-08",
+        "AE-09",
+        "AE-10",
+        "AE-11",
+        "AE-12"
+      ],
+      "occurrence_count": 10,
+      "evidence": [
+        {
+          "occurrence_id": "AE-03-002",
+          "screenshot": "AE-03",
+          "source_file": "codex-clipboard-387d4a89-0f21-4907-8f88-96965a573230.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-04-002",
+          "screenshot": "AE-04",
+          "source_file": "codex-clipboard-f3e75918-7b02-4cb0-8f2f-1f127a75893d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-05-002",
+          "screenshot": "AE-05",
+          "source_file": "codex-clipboard-24182bfe-e34b-432e-ba01-c85d90599e3c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-06-002",
+          "screenshot": "AE-06",
+          "source_file": "codex-clipboard-e8d80a42-4b3f-49be-8450-902ec8b226a6.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-07-002",
+          "screenshot": "AE-07",
+          "source_file": "codex-clipboard-e8ca33f7-94f1-49ee-a117-92f99172084d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-08-002",
+          "screenshot": "AE-08",
+          "source_file": "codex-clipboard-ca20da21-00ad-4ee5-87a3-557a68b46487.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-09-002",
+          "screenshot": "AE-09",
+          "source_file": "codex-clipboard-fbc61ae5-693b-424f-aab9-259066ade7d9.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-10-002",
+          "screenshot": "AE-10",
+          "source_file": "codex-clipboard-364676e7-fb1f-4dfa-9e34-74650415f4d2.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-11-002",
+          "screenshot": "AE-11",
+          "source_file": "codex-clipboard-48ef9440-6a48-4308-b6aa-d322b9a097e0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-12-002",
+          "screenshot": "AE-12",
+          "source_file": "codex-clipboard-925e7ba2-842d-40b0-8eb2-490e05c0cec8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "新奇玩具",
+      "path": [
+        "新奇玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-03",
+        "AE-04",
+        "AE-05",
+        "AE-06",
+        "AE-07",
+        "AE-08",
+        "AE-09",
+        "AE-10",
+        "AE-11",
+        "AE-12"
+      ],
+      "occurrence_count": 10,
+      "evidence": [
+        {
+          "occurrence_id": "AE-03-003",
+          "screenshot": "AE-03",
+          "source_file": "codex-clipboard-387d4a89-0f21-4907-8f88-96965a573230.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-04-003",
+          "screenshot": "AE-04",
+          "source_file": "codex-clipboard-f3e75918-7b02-4cb0-8f2f-1f127a75893d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-05-003",
+          "screenshot": "AE-05",
+          "source_file": "codex-clipboard-24182bfe-e34b-432e-ba01-c85d90599e3c.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-06-003",
+          "screenshot": "AE-06",
+          "source_file": "codex-clipboard-e8d80a42-4b3f-49be-8450-902ec8b226a6.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-07-003",
+          "screenshot": "AE-07",
+          "source_file": "codex-clipboard-e8ca33f7-94f1-49ee-a117-92f99172084d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-08-003",
+          "screenshot": "AE-08",
+          "source_file": "codex-clipboard-ca20da21-00ad-4ee5-87a3-557a68b46487.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-09-003",
+          "screenshot": "AE-09",
+          "source_file": "codex-clipboard-fbc61ae5-693b-424f-aab9-259066ade7d9.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-10-003",
+          "screenshot": "AE-10",
+          "source_file": "codex-clipboard-364676e7-fb1f-4dfa-9e34-74650415f4d2.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-11-003",
+          "screenshot": "AE-11",
+          "source_file": "codex-clipboard-48ef9440-6a48-4308-b6aa-d322b9a097e0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "AE-12-003",
+          "screenshot": "AE-12",
+          "source_file": "codex-clipboard-925e7ba2-842d-40b0-8eb2-490e05c0cec8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "润滑剂",
+      "path": [
+        "安全/避孕",
+        "润滑剂"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-03"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-03-004",
+          "screenshot": "AE-03",
+          "source_file": "codex-clipboard-387d4a89-0f21-4907-8f88-96965a573230.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "女性私处护理（器械类）",
+      "path": [
+        "安全/避孕",
+        "女性私处护理（器械类）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-03"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-03-005",
+          "screenshot": "AE-03",
+          "source_file": "codex-clipboard-387d4a89-0f21-4907-8f88-96965a573230.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "性爱秋千",
+      "path": [
+        "新奇玩具",
+        "性爱秋千"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-04-004",
+          "screenshot": "AE-04",
+          "source_file": "codex-clipboard-f3e75918-7b02-4cb0-8f2f-1f127a75893d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "情趣尿道锁",
+      "path": [
+        "新奇玩具",
+        "情趣尿道锁"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-04-005",
+          "screenshot": "AE-04",
+          "source_file": "codex-clipboard-f3e75918-7b02-4cb0-8f2f-1f127a75893d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "延时产品",
+      "path": [
+        "新奇玩具",
+        "延时产品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-04-006",
+          "screenshot": "AE-04",
+          "source_file": "codex-clipboard-f3e75918-7b02-4cb0-8f2f-1f127a75893d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "仿真乳房",
+      "path": [
+        "新奇玩具",
+        "仿真乳房"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-04-007",
+          "screenshot": "AE-04",
+          "source_file": "codex-clipboard-f3e75918-7b02-4cb0-8f2f-1f127a75893d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "性爱吊床",
+      "path": [
+        "新奇玩具",
+        "性爱吊床"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-04-008",
+          "screenshot": "AE-04",
+          "source_file": "codex-clipboard-f3e75918-7b02-4cb0-8f2f-1f127a75893d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "调情香水",
+      "path": [
+        "新奇玩具",
+        "调情香水"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-04",
+        "AE-05"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "AE-04-009",
+          "screenshot": "AE-04",
+          "source_file": "codex-clipboard-f3e75918-7b02-4cb0-8f2f-1f127a75893d.png",
+          "text_status": "cropped"
+        },
+        {
+          "occurrence_id": "AE-05-004",
+          "screenshot": "AE-05",
+          "source_file": "codex-clipboard-24182bfe-e34b-432e-ba01-c85d90599e3c.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "抽插炮机",
+      "path": [
+        "新奇玩具",
+        "抽插炮机"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-05-005",
+          "screenshot": "AE-05",
+          "source_file": "codex-clipboard-24182bfe-e34b-432e-ba01-c85d90599e3c.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "性交家具",
+      "path": [
+        "新奇玩具",
+        "性交家具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-05-006",
+          "screenshot": "AE-05",
+          "source_file": "codex-clipboard-24182bfe-e34b-432e-ba01-c85d90599e3c.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "导管",
+      "path": [
+        "新奇玩具",
+        "导管"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-05-007",
+          "screenshot": "AE-05",
+          "source_file": "codex-clipboard-24182bfe-e34b-432e-ba01-c85d90599e3c.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "成人游戏（骰子、扑克等）",
+      "path": [
+        "新奇玩具",
+        "成人游戏（骰子、扑克等）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-05-008",
+          "screenshot": "AE-05",
+          "source_file": "codex-clipboard-24182bfe-e34b-432e-ba01-c85d90599e3c.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "医疗玩具",
+      "path": [
+        "新奇玩具",
+        "医疗玩具"
+      ],
+      "text_status": "cropped",
+      "screenshots": [
+        "AE-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-05-009",
+          "screenshot": "AE-05",
+          "source_file": "codex-clipboard-24182bfe-e34b-432e-ba01-c85d90599e3c.png",
+          "text_status": "cropped"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "手铐玩具",
+      "path": [
+        "新奇玩具",
+        "手铐玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-06"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-06-004",
+          "screenshot": "AE-06",
+          "source_file": "codex-clipboard-e8d80a42-4b3f-49be-8450-902ec8b226a6.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "贞操锁（女用）",
+      "path": [
+        "新奇玩具",
+        "贞操锁（女用）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-06"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-06-005",
+          "screenshot": "AE-06",
+          "source_file": "codex-clipboard-e8d80a42-4b3f-49be-8450-902ec8b226a6.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "调情皮鞭",
+      "path": [
+        "新奇玩具",
+        "调情皮鞭"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-06"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-06-006",
+          "screenshot": "AE-06",
+          "source_file": "codex-clipboard-e8d80a42-4b3f-49be-8450-902ec8b226a6.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "性爱绑带",
+      "path": [
+        "新奇玩具",
+        "性爱绑带"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-06"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-06-007",
+          "screenshot": "AE-06",
+          "source_file": "codex-clipboard-e8d80a42-4b3f-49be-8450-902ec8b226a6.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "贞操锁（男用）",
+      "path": [
+        "新奇玩具",
+        "贞操锁（男用）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-06"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-06-008",
+          "screenshot": "AE-06",
+          "source_file": "codex-clipboard-e8d80a42-4b3f-49be-8450-902ec8b226a6.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "后庭拉珠",
+      "path": [
+        "性玩具",
+        "后庭拉珠"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-07-004",
+          "screenshot": "AE-07",
+          "source_file": "codex-clipboard-e8ca33f7-94f1-49ee-a117-92f99172084d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "马眼棒",
+      "path": [
+        "性玩具",
+        "马眼棒"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-07-005",
+          "screenshot": "AE-07",
+          "source_file": "codex-clipboard-e8ca33f7-94f1-49ee-a117-92f99172084d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "阴茎泵",
+      "path": [
+        "性玩具",
+        "阴茎泵"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-07-006",
+          "screenshot": "AE-07",
+          "source_file": "codex-clipboard-e8ca33f7-94f1-49ee-a117-92f99172084d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "缩阴球",
+      "path": [
+        "性玩具",
+        "缩阴球"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-07-007",
+          "screenshot": "AE-07",
+          "source_file": "codex-clipboard-e8ca33f7-94f1-49ee-a117-92f99172084d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "肛塞",
+      "path": [
+        "性玩具",
+        "肛塞"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-07-008",
+          "screenshot": "AE-07",
+          "source_file": "codex-clipboard-e8ca33f7-94f1-49ee-a117-92f99172084d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "龟头锻炼器",
+      "path": [
+        "性玩具",
+        "龟头锻炼器"
+      ],
+      "text_status": "cropped",
+      "screenshots": [
+        "AE-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-07-009",
+          "screenshot": "AE-07",
+          "source_file": "codex-clipboard-e8ca33f7-94f1-49ee-a117-92f99172084d.png",
+          "text_status": "cropped"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "半身娃娃",
+      "path": [
+        "性玩具",
+        "半身娃娃"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-08"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-08-004",
+          "screenshot": "AE-08",
+          "source_file": "codex-clipboard-ca20da21-00ad-4ee5-87a3-557a68b46487.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "丰乳挑逗",
+      "path": [
+        "性玩具",
+        "丰乳挑逗"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-08"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-08-005",
+          "screenshot": "AE-08",
+          "source_file": "codex-clipboard-ca20da21-00ad-4ee5-87a3-557a68b46487.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "配件",
+      "path": [
+        "性玩具",
+        "配件"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-08"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-08-006",
+          "screenshot": "AE-08",
+          "source_file": "codex-clipboard-ca20da21-00ad-4ee5-87a3-557a68b46487.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "阴蒂刺激",
+      "path": [
+        "性玩具",
+        "阴蒂刺激"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-08"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-08-007",
+          "screenshot": "AE-08",
+          "source_file": "codex-clipboard-ca20da21-00ad-4ee5-87a3-557a68b46487.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "锁精环",
+      "path": [
+        "性玩具",
+        "锁精环"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-08"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-08-008",
+          "screenshot": "AE-08",
+          "source_file": "codex-clipboard-ca20da21-00ad-4ee5-87a3-557a68b46487.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "自慰软胶",
+      "path": [
+        "性玩具",
+        "自慰软胶"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-08",
+        "AE-09"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "AE-08-009",
+          "screenshot": "AE-08",
+          "source_file": "codex-clipboard-ca20da21-00ad-4ee5-87a3-557a68b46487.png",
+          "text_status": "cropped"
+        },
+        {
+          "occurrence_id": "AE-09-004",
+          "screenshot": "AE-09",
+          "source_file": "codex-clipboard-fbc61ae5-693b-424f-aab9-259066ade7d9.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "吸吹玩具",
+      "path": [
+        "性玩具",
+        "吸吹玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-09"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-09-005",
+          "screenshot": "AE-09",
+          "source_file": "codex-clipboard-fbc61ae5-693b-424f-aab9-259066ade7d9.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "双峰玩具",
+      "path": [
+        "性玩具",
+        "双峰玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-09"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-09-006",
+          "screenshot": "AE-09",
+          "source_file": "codex-clipboard-fbc61ae5-693b-424f-aab9-259066ade7d9.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "扩阴器",
+      "path": [
+        "性玩具",
+        "扩阴器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-09"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-09-007",
+          "screenshot": "AE-09",
+          "source_file": "codex-clipboard-fbc61ae5-693b-424f-aab9-259066ade7d9.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "扩肛器",
+      "path": [
+        "性玩具",
+        "扩肛器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-09"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-09-008",
+          "screenshot": "AE-09",
+          "source_file": "codex-clipboard-fbc61ae5-693b-424f-aab9-259066ade7d9.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "飞机杯",
+      "path": [
+        "性玩具",
+        "飞机杯"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-09"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-09-009",
+          "screenshot": "AE-09",
+          "source_file": "codex-clipboard-fbc61ae5-693b-424f-aab9-259066ade7d9.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "震动器",
+      "path": [
+        "性玩具",
+        "震动器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-10"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-10-004",
+          "screenshot": "AE-10",
+          "source_file": "codex-clipboard-364676e7-fb1f-4dfa-9e34-74650415f4d2.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "倒模/名器",
+      "path": [
+        "性玩具",
+        "倒模/名器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-10"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-10-005",
+          "screenshot": "AE-10",
+          "source_file": "codex-clipboard-364676e7-fb1f-4dfa-9e34-74650415f4d2.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "后庭玩具",
+      "path": [
+        "性玩具",
+        "后庭玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-10"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-10-006",
+          "screenshot": "AE-10",
+          "source_file": "codex-clipboard-364676e7-fb1f-4dfa-9e34-74650415f4d2.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "人造阴茎",
+      "path": [
+        "性玩具",
+        "人造阴茎"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-10"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-10-007",
+          "screenshot": "AE-10",
+          "source_file": "codex-clipboard-364676e7-fb1f-4dfa-9e34-74650415f4d2.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "阴茎增大",
+      "path": [
+        "性玩具",
+        "阴茎增大"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-10"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-10-008",
+          "screenshot": "AE-10",
+          "source_file": "codex-clipboard-364676e7-fb1f-4dfa-9e34-74650415f4d2.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "阴茎环",
+      "path": [
+        "性玩具",
+        "阴茎环"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-10",
+        "AE-11"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "AE-10-009",
+          "screenshot": "AE-10",
+          "source_file": "codex-clipboard-364676e7-fb1f-4dfa-9e34-74650415f4d2.png",
+          "text_status": "cropped"
+        },
+        {
+          "occurrence_id": "AE-11-004",
+          "screenshot": "AE-11",
+          "source_file": "codex-clipboard-48ef9440-6a48-4308-b6aa-d322b9a097e0.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "性玩偶",
+      "path": [
+        "性玩具",
+        "性玩偶"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-11"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-11-005",
+          "screenshot": "AE-11",
+          "source_file": "codex-clipboard-48ef9440-6a48-4308-b6aa-d322b9a097e0.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "充气娃娃",
+      "path": [
+        "性玩具",
+        "充气娃娃"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-11"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-11-006",
+          "screenshot": "AE-11",
+          "source_file": "codex-clipboard-48ef9440-6a48-4308-b6aa-d322b9a097e0.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "VR/AR 性玩具",
+      "path": [
+        "性玩具",
+        "VR/AR 性玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-11"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-11-007",
+          "screenshot": "AE-11",
+          "source_file": "codex-clipboard-48ef9440-6a48-4308-b6aa-d322b9a097e0.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "前列腺按摩器",
+      "path": [
+        "性玩具",
+        "前列腺按摩器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-11"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-11-008",
+          "screenshot": "AE-11",
+          "source_file": "codex-clipboard-48ef9440-6a48-4308-b6aa-d322b9a097e0.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "持久产品",
+      "path": [
+        "性玩具",
+        "持久产品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-11",
+        "AE-12"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "AE-11-009",
+          "screenshot": "AE-11",
+          "source_file": "codex-clipboard-48ef9440-6a48-4308-b6aa-d322b9a097e0.png",
+          "text_status": "cropped"
+        },
+        {
+          "occurrence_id": "AE-12-004",
+          "screenshot": "AE-12",
+          "source_file": "codex-clipboard-925e7ba2-842d-40b0-8eb2-490e05c0cec8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "实体娃娃",
+      "path": [
+        "性玩具",
+        "实体娃娃"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-12"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-12-005",
+          "screenshot": "AE-12",
+          "source_file": "codex-clipboard-925e7ba2-842d-40b0-8eb2-490e05c0cec8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "跳蛋",
+      "path": [
+        "性玩具",
+        "跳蛋"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-12"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-12-006",
+          "screenshot": "AE-12",
+          "source_file": "codex-clipboard-925e7ba2-842d-40b0-8eb2-490e05c0cec8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "情趣蜡烛",
+      "path": [
+        "性玩具",
+        "情趣蜡烛"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-12"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-12-007",
+          "screenshot": "AE-12",
+          "source_file": "codex-clipboard-925e7ba2-842d-40b0-8eb2-490e05c0cec8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "aliexpress",
+      "platform_assignment": "inferred_from_batch_order_pending_confirmation",
+      "name": "性玩套装",
+      "path": [
+        "性玩具",
+        "性玩套装"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "AE-12"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "AE-12-008",
+          "screenshot": "AE-12",
+          "source_file": "codex-clipboard-925e7ba2-842d-40b0-8eb2-490e05c0cec8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "安全避孕",
+      "path": [
+        "安全避孕"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-02",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 9,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-001",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-02-001",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-001",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-001",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-001",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-001",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-001",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-001",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-001",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "感官愉悦用品",
+      "path": [
+        "感官愉悦用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-02",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 9,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-002",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-02-002",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-002",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-002",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-002",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-002",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-002",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-002",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-002",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "性趣增强用品",
+      "path": [
+        "性趣增强用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-02",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 9,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-003",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-02-003",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-003",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-003",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-003",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-003",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-003",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-003",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-003",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "成人情趣玩具和游戏",
+      "path": [
+        "成人情趣玩具和游戏"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-02",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 9,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-004",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-02-004",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-004",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-004",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-004",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-004",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-004",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-004",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-004",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "SM情趣用品",
+      "path": [
+        "SM情趣用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-02",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 9,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-005",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-02-005",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-005",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-005",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-005",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-005",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-005",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-005",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-005",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣家具",
+      "path": [
+        "情趣家具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-02",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 9,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-006",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-02-006",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-006",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-006",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-006",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-006",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-006",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-006",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-006",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣首饰",
+      "path": [
+        "情趣首饰"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-02",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 9,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-007",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-02-007",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-007",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-007",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-007",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-007",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-007",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-007",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-007",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "新奇情趣游戏",
+      "path": [
+        "新奇情趣游戏"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-02",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 9,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-008",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-02-008",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-008",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-008",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-008",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-008",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-008",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-008",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-008",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "皮革和乳胶服装",
+      "path": [
+        "皮革和乳胶服装"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-02",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 9,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-009",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-02-009",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-009",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-009",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-009",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-009",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-009",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-009",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-009",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "盆底肌&凯格尔锻炼辅助",
+      "path": [
+        "盆底肌&凯格尔锻炼辅助"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01",
+        "TM-03",
+        "TM-04",
+        "TM-05",
+        "TM-06",
+        "TM-07",
+        "TM-08",
+        "TM-09"
+      ],
+      "occurrence_count": 8,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-010",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-03-010",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-010",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-05-010",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-06-010",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-07-010",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-010",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-09-010",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "其他（感官愉悦用品）",
+      "path": [
+        "感官愉悦用品",
+        "其他（感官愉悦用品）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-011",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "女士洗液",
+      "path": [
+        "感官愉悦用品",
+        "女士洗液"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-012",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "可食内衣",
+      "path": [
+        "感官愉悦用品",
+        "可食内衣"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-013",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣按摩",
+      "path": [
+        "感官愉悦用品",
+        "情趣按摩"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-014",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣按摩油和乳液",
+      "path": [
+        "感官愉悦用品",
+        "情趣按摩",
+        "情趣按摩油和乳液"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-015",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣按摩套件",
+      "path": [
+        "感官愉悦用品",
+        "情趣按摩",
+        "情趣按摩套件"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-016",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣按摩乳液",
+      "path": [
+        "感官愉悦用品",
+        "情趣按摩",
+        "情趣按摩油和乳液",
+        "情趣按摩乳液"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-017",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣按摩凝胶",
+      "path": [
+        "感官愉悦用品",
+        "情趣按摩",
+        "情趣按摩油和乳液",
+        "情趣按摩凝胶"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-018",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣按摩油",
+      "path": [
+        "感官愉悦用品",
+        "情趣按摩",
+        "情趣按摩油和乳液",
+        "情趣按摩油"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-01"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-01-019",
+          "screenshot": "TM-01",
+          "source_file": "codex-clipboard-599b69d9-99e9-49ad-892c-11a10fab3d2d.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "女新生儿控制产品",
+      "path": [
+        "安全避孕",
+        "女新生儿控制产品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-02-010",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "其他（安全避孕）",
+      "path": [
+        "安全避孕",
+        "其他（安全避孕）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-02-011",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "润滑液",
+      "path": [
+        "安全避孕",
+        "润滑液"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-02-012",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "避孕套",
+      "path": [
+        "安全避孕",
+        "避孕套"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-02-013",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "杀精剂",
+      "path": [
+        "安全避孕",
+        "女新生儿控制产品",
+        "杀精剂"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-02-014",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "宫颈帽",
+      "path": [
+        "安全避孕",
+        "女新生儿控制产品",
+        "宫颈帽"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-02-015",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "避孕海绵",
+      "path": [
+        "安全避孕",
+        "女新生儿控制产品",
+        "避孕海绵"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-02-016",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "隐形避孕膜",
+      "path": [
+        "安全避孕",
+        "女新生儿控制产品",
+        "隐形避孕膜"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-02"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-02-017",
+          "screenshot": "TM-02",
+          "source_file": "codex-clipboard-81d8943e-602b-4e96-b4f7-49803ed9852b.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "其他（成人情趣玩具和游戏）",
+      "path": [
+        "成人情趣玩具和游戏",
+        "其他（成人情趣玩具和游戏）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-011",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-011",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣游戏用具",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣游戏用具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-012",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-012",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣玩具",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-013",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-013",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "后庭玩具",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "后庭玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-014",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "其他（情趣玩具）",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "其他（情趣玩具）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-015",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "震动按摩棒",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "震动按摩棒"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-016",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "仿真阳具",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "仿真阳具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-017",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-014",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣玩具 - 导尿管和尿...",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "情趣玩具 - 导尿管和尿..."
+      ],
+      "text_status": "ellipsis",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-018",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "ellipsis"
+        },
+        {
+          "occurrence_id": "TM-04-015",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "ellipsis"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "灌洗用品",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "灌洗用品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-019",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-016",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣玩具 - 机械和设备",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "情趣玩具 - 机械和设备"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-020",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-017",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "阴茎耐力锻炼器",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "阴茎耐力锻炼器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-021",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-018",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "延时套环",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "延时套环"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-022",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-019",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "仿真成人娃娃",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "仿真成人娃娃"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-03",
+        "TM-04"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-03-023",
+          "screenshot": "TM-03",
+          "source_file": "codex-clipboard-3f987667-d52c-407a-bdd3-1b0859c169c0.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-04-020",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "双峰玩具",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "双峰玩具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-04-021",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣玩具套装",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "情趣玩具套装"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-04-022",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "男性自慰器",
+      "path": [
+        "成人情趣玩具和游戏",
+        "情趣玩具",
+        "男性自慰器"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-04"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-04-023",
+          "screenshot": "TM-04",
+          "source_file": "codex-clipboard-0daa91dc-5277-4277-9c21-79c67cf7cfc4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "其他（SM情趣用品）",
+      "path": [
+        "SM情趣用品",
+        "其他（SM情趣用品）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-011",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣眼罩",
+      "path": [
+        "SM情趣用品",
+        "情趣眼罩"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-012",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "贞操锁带",
+      "path": [
+        "SM情趣用品",
+        "贞操锁带"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-013",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣口塞",
+      "path": [
+        "SM情趣用品",
+        "情趣口塞"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-014",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣spank工具",
+      "path": [
+        "SM情趣用品",
+        "情趣spank工具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-015",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "身体束缚",
+      "path": [
+        "SM情趣用品",
+        "身体束缚"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-016",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "SM套装",
+      "path": [
+        "SM情趣用品",
+        "SM套装"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-017",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣手拍",
+      "path": [
+        "SM情趣用品",
+        "情趣spank工具",
+        "情趣手拍"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-018",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣手杖",
+      "path": [
+        "SM情趣用品",
+        "情趣spank工具",
+        "情趣手杖"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-019",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣皮鞭",
+      "path": [
+        "SM情趣用品",
+        "情趣spank工具",
+        "情趣皮鞭"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-020",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "挑逗用具",
+      "path": [
+        "SM情趣用品",
+        "情趣spank工具",
+        "挑逗用具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-021",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣玩具 - SM 鞭子",
+      "path": [
+        "SM情趣用品",
+        "情趣spank工具",
+        "情趣玩具 - SM 鞭子"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-022",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣马鞭",
+      "path": [
+        "SM情趣用品",
+        "情趣spank工具",
+        "情趣马鞭"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-05"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-05-023",
+          "screenshot": "TM-05",
+          "source_file": "codex-clipboard-0b8bb1f2-2604-4c57-a0fd-acc22e8a58a4.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "其他（情趣家具）",
+      "path": [
+        "情趣家具",
+        "其他（情趣家具）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-06"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-06-011",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣床品",
+      "path": [
+        "情趣家具",
+        "情趣床品"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-06"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-06-012",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情趣抱枕、靠垫",
+      "path": [
+        "情趣家具",
+        "情趣抱枕、靠垫"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-06"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-06-013",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "情爱秋千",
+      "path": [
+        "情趣家具",
+        "情爱秋千"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-06"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-06-014",
+          "screenshot": "TM-06",
+          "source_file": "codex-clipboard-3b2269ba-c44a-42ca-ad33-a2f8fa859cf8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "女士皮革和乳胶服",
+      "path": [
+        "皮革和乳胶服装",
+        "女士皮革和乳胶服"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07",
+        "TM-08"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-011",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-011",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "男士皮革和乳胶服",
+      "path": [
+        "皮革和乳胶服装",
+        "男士皮革和乳胶服"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07",
+        "TM-08"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-012",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-012",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "其他（皮革和乳胶服装）",
+      "path": [
+        "皮革和乳胶服装",
+        "其他（皮革和乳胶服装）"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07",
+        "TM-08"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-013",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-013",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "皮革和乳 胶服装清洁护理",
+      "path": [
+        "皮革和乳胶服装",
+        "皮革和乳 胶服装清洁护理"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07",
+        "TM-08"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-014",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-014",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "皮革和乳胶服装配件",
+      "path": [
+        "皮革和乳胶服装",
+        "皮革和乳胶服装配件"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07",
+        "TM-08"
+      ],
+      "occurrence_count": 2,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-015",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        },
+        {
+          "occurrence_id": "TM-08-015",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "女士皮革和乳胶套装",
+      "path": [
+        "皮革和乳胶服装",
+        "女士皮革和乳胶服",
+        "女士皮革和乳胶套装"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-016",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "女装皮革和乳胶内衣",
+      "path": [
+        "皮革和乳胶服装",
+        "女士皮革和乳胶服",
+        "女装皮革和乳胶内衣"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-017",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "皮革和乳胶塑身和紧身胸衣",
+      "path": [
+        "皮革和乳胶服装",
+        "女士皮革和乳胶服",
+        "皮革和乳胶塑身和紧身胸衣"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-018",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "皮革和乳 胶护腿",
+      "path": [
+        "皮革和乳胶服装",
+        "女士皮革和乳胶服",
+        "皮革和乳 胶护腿"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-019",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "皮革和乳胶文胸",
+      "path": [
+        "皮革和乳胶服装",
+        "女士皮革和乳胶服",
+        "皮革和乳胶文胸"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-020",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "皮革和乳胶袜子",
+      "path": [
+        "皮革和乳胶服装",
+        "女士皮革和乳胶服",
+        "皮革和乳胶袜子"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-021",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "皮革和乳胶裙",
+      "path": [
+        "皮革和乳胶服装",
+        "女士皮革和乳胶服",
+        "皮革和乳胶裙"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-022",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "皮革和乳胶连衣裙",
+      "path": [
+        "皮革和乳胶服装",
+        "女士皮革和乳胶服",
+        "皮革和乳胶连衣裙"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-07"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-07-023",
+          "screenshot": "TM-07",
+          "source_file": "codex-clipboard-2d2680ab-807d-4e7e-9fe6-f2e9b3df00b8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "男士皮革和乳胶内衣",
+      "path": [
+        "皮革和乳胶服装",
+        "男士皮革和乳胶服",
+        "男士皮革和乳胶内衣"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-08"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-08-016",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "男士皮革和乳 胶衬衫",
+      "path": [
+        "皮革和乳胶服装",
+        "男士皮革和乳胶服",
+        "男士皮革和乳 胶衬衫"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-08"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-08-017",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "男士皮革和乳胶袜",
+      "path": [
+        "皮革和乳胶服装",
+        "男士皮革和乳胶服",
+        "男士皮革和乳胶袜"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-08"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-08-018",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "男士皮革和乳胶长裤",
+      "path": [
+        "皮革和乳胶服装",
+        "男士皮革和乳胶服",
+        "男士皮革和乳胶长裤"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-08"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-08-019",
+          "screenshot": "TM-08",
+          "source_file": "codex-clipboard-15017f1f-8eca-44db-8273-fb7e10b7d5f8.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "盆底肌康复训练仪",
+      "path": [
+        "盆底肌&凯格尔锻炼辅助",
+        "盆底肌康复训练仪"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-09"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-09-011",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    },
+    {
+      "platform": "temu",
+      "platform_assignment": "user_confirmed",
+      "name": "凯格尔运动辅助工具",
+      "path": [
+        "盆底肌&凯格尔锻炼辅助",
+        "凯格尔运动辅助工具"
+      ],
+      "text_status": "clear",
+      "screenshots": [
+        "TM-09"
+      ],
+      "occurrence_count": 1,
+      "evidence": [
+        {
+          "occurrence_id": "TM-09-012",
+          "screenshot": "TM-09",
+          "source_file": "codex-clipboard-202ef73e-75aa-482e-be5d-f7977d6fad9f.png",
+          "text_status": "clear"
+        }
+      ]
+    }
+  ]
+}

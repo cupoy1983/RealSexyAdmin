@@ -1,0 +1,12 @@
+{
+  "1688": {
+    "name": "1688（登录适配待实网验收）",
+    "url": "https://www.1688.com/",
+    "domains": ["1688.com", "www.1688.com", "login.1688.com", "detail.1688.com", "work.1688.com", "m.1688.com", "taobao.com", "www.taobao.com", "login.taobao.com", "passport.1688.com"],
+    "success_hosts": ["www.1688.com", "work.1688.com"],
+    "login_hosts": ["login.1688.com", "login.taobao.com", "passport.1688.com"],
+    "challenge_selectors": ["#nc_1_wrapper", ".nc-container", "#baxia-dialog-content"],
+    "success_selectors": ["a[href*='login.1688.com/member/logout']", "a[href*='login.1688.com/member/signout']"],
+    "ttl_seconds": 21600
+  }
+}

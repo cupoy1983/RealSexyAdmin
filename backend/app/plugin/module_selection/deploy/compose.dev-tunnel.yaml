@@ -1,0 +1,18 @@
+# Explicit development override; never include this file in production deployment.
+services:
+  collector:
+    environment:
+      SELECTION_API_URL: http://selection-dev-relay:18003/api/v1
+      SELECTION_DEV_TUNNEL: "1"
+      SELECTION_DEV_SOCKET: /run/selection-dev/api.sock
+    group_add:
+      - "${SELECTION_RELAY_GID:?Set the socket owner group}"
+    volumes:
+      - type: bind
+        source: ${SELECTION_RELAY_DIR:?Set the private development socket directory}
+        target: /run/selection-dev
+        read_only: true
+      - type: bind
+        source: ../collection
+        target: /opt/collector/module_selection/collection
+        read_only: true
