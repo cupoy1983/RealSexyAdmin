@@ -142,7 +142,7 @@
                   <ElTableColumn label="规格图" width="90">
                     <template #default="{ row: sku }">
                       <ElImage
-                        v-if="sku.sku_pic_path"
+                        v-if="hasArchiveImage(sku.sku_pic_path)"
                         :src="sku.sku_pic_path"
                         referrerpolicy="no-referrer"
                         fit="cover"
@@ -167,14 +167,14 @@
           <ElTableColumn label="主图" width="80" align="center">
             <template #default="{ row }">
               <ElImage
-                v-if="row.pic_path"
+                v-if="hasArchiveImage(row.pic_path)"
                 :src="row.pic_path"
                 referrerpolicy="no-referrer"
                 fit="contain"
                 style="width: 48px; height: 48px; vertical-align: middle; cursor: zoom-in"
                 @click.stop="openSkuPic(row.pic_path, '商品主图')"
               />
-              <span v-else style="color: var(--el-text-color-secondary)">—</span>
+              <span v-else style="color: var(--el-text-color-secondary)">无主图</span>
             </template>
           </ElTableColumn>
           <ElTableColumn prop="outer_id" label="商家编码" min-width="150" show-overflow-tooltip />
@@ -782,6 +782,14 @@ function handleRowClick(row: ArchiveItem) {
 }
 
 /** 复用独立预览弹窗，避免图片被表格层叠遮挡。 */
+function hasArchiveImage(url?: string) {
+  return (
+    !!url &&
+    /^(https?:\/\/|\/\/)/i.test(url) &&
+    !/\/resources\/css\/build\/images\/no_pic\.png(?:[?#]|$)/i.test(url)
+  );
+}
+
 function openSkuPic(url?: string, title = "规格图") {
   if (!url) return;
   picUrl.value = url;
