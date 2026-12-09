@@ -113,6 +113,7 @@ const emit = defineEmits<{ changed: [] }>();
 type TagSearchForm = {
   tag_name?: string;
   status?: number;
+  business_type?: string;
   created_id?: number;
   updated_id?: number;
   created_time?: string[];
@@ -122,6 +123,7 @@ type TagSearchForm = {
 const searchForm = ref<TagSearchForm>({
   tag_name: undefined,
   status: undefined,
+  business_type: undefined,
   created_id: undefined,
   updated_id: undefined,
   created_time: undefined,
@@ -137,6 +139,11 @@ const STATUS_OPTIONS = [
   { label: "停用", value: 1 },
 ] as const;
 
+const BUSINESS_TYPE_OPTIONS = [
+  { label: "自营", value: "自营" },
+  { label: "仓储代发", value: "仓储代发" },
+] as const;
+
 const tagSearchItems = computed<SearchFormItem[]>(() => [
   {
     label: "负责人名称",
@@ -144,6 +151,13 @@ const tagSearchItems = computed<SearchFormItem[]>(() => [
     type: "input",
     placeholder: "请输入负责人名称",
     clearable: true,
+    span: 6,
+  },
+  {
+    label: "经营类型",
+    key: "business_type",
+    type: "select",
+    props: { placeholder: "请选择经营类型", options: BUSINESS_TYPE_OPTIONS, clearable: true },
     span: 6,
   },
   {
@@ -185,6 +199,21 @@ const {
       { type: "globalIndex", width: 56, label: "序号" },
       { prop: "tag_name", label: "负责人名称", minWidth: 120, showOverflowTooltip: true },
       {
+        prop: "business_type",
+        label: "经营类型",
+        width: 110,
+        status: {
+          自营: { type: "success", text: "自营" },
+          仓储代发: { type: "info", text: "仓储代发" },
+        },
+      },
+      {
+        prop: "is_system",
+        label: "系统",
+        width: 80,
+        formatter: (row: TagTable) => (row.is_system ? "归集tag" : "—"),
+      },
+      {
         prop: "status",
         label: "状态",
         width: 88,
@@ -214,6 +243,7 @@ function buildTagReplaceParams(p: TagSearchForm): Record<string, unknown> {
   return {
     tag_name: p.tag_name,
     status: p.status,
+    business_type: p.business_type,
     created_id: p.created_id,
     updated_id: p.updated_id,
     created_time:
@@ -233,6 +263,7 @@ async function onResetSearch() {
   searchForm.value = {
     tag_name: undefined,
     status: undefined,
+    business_type: undefined,
     created_id: undefined,
     updated_id: undefined,
     created_time: undefined,
@@ -246,6 +277,21 @@ const detailFormData = ref<TagTable>({});
 const tagDetailItems: import("@/components/display/fa-descriptions/index.vue").DescriptionsItem[] =
   [
     { label: "负责人名称", prop: "tag_name" },
+    {
+      label: "经营类型",
+      prop: "business_type",
+      tag: {
+        map: {
+          自营: { type: "success", text: "自营" },
+          仓储代发: { type: "info", text: "仓储代发" },
+        },
+      },
+    },
+    {
+      label: "系统归集tag",
+      prop: "is_system",
+      tag: { map: { true: { type: "warning", text: "是" }, false: { type: "info", text: "否" } } },
+    },
     {
       label: "状态",
       prop: "status",
@@ -261,6 +307,7 @@ const formData = ref<TagForm>({
   tag_name: undefined,
   description: undefined,
   status: 0,
+  business_type: undefined,
 });
 
 const initialFormData: TagForm = {
@@ -268,6 +315,7 @@ const initialFormData: TagForm = {
   tag_name: undefined,
   description: undefined,
   status: 0,
+  business_type: undefined,
 };
 
 const { dialogVisible } = useCrudDialog();
@@ -289,6 +337,7 @@ const rules = reactive({
     { required: true, message: "请输入负责人名称", trigger: "blur" },
     noSpaceRule("负责人名称"),
   ],
+  business_type: [{ required: true, message: "请选择经营类型", trigger: "change" }],
   status: [{ required: true, message: "请选择状态", trigger: "blur" }],
 });
 
@@ -332,6 +381,17 @@ const tagDialogFormItems = computed<FormItem[]>(() => [
     type: "input",
     span: 24,
     props: { placeholder: "请输入负责人名称", maxlength: 64 },
+  },
+  {
+    label: "经营类型",
+    key: "business_type",
+    type: "select",
+    span: 24,
+    props: {
+      placeholder: "请选择经营类型（必选）",
+      options: BUSINESS_TYPE_OPTIONS,
+      class: "w-full",
+    },
   },
   {
     key: "status",
@@ -378,6 +438,7 @@ function buildTagRowActions(row: TagTable): TableOperationAction[] {
       artType: "edit",
       icon: "ri:edit-2-line",
       perm: "module_ecommerce:tag:update",
+      disabled: !!row.is_system,
       run: () => {
         if (row.id != null) void handleOpenDialog("update", row.id);
       },
@@ -388,6 +449,7 @@ function buildTagRowActions(row: TagTable): TableOperationAction[] {
       artType: "delete",
       icon: "ri:delete-bin-4-line",
       perm: "module_ecommerce:tag:delete",
+      disabled: !!row.is_system,
       run: () => {
         if (row.id != null) deleteTagRow(row.id, row.tag_name ?? "");
       },

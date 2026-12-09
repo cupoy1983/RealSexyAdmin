@@ -1,7 +1,15 @@
-from sqlalchemy import ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.base_model import MappedBase, ModelMixin, UserMixin
+
+# 经营类型（2026-11-21 AW 轮）：必选两值，中文值有先例 order_detail.order_type。
+BUSINESS_TYPE_SELF = "自营"
+BUSINESS_TYPE_DROPSHIP = "仓储代发"
+BUSINESS_TYPES = (BUSINESS_TYPE_SELF, BUSINESS_TYPE_DROPSHIP)
+
+# 自营归集 tag 的固定 uuid：跨环境幂等 get-or-create 的判据（不靠名字）。
+SYSTEM_SELF_TAG_UUID = "ec-system-self-tag"
 
 
 class StoreModel(ModelMixin, UserMixin):
@@ -32,6 +40,8 @@ class TagModel(ModelMixin, UserMixin):
     tag_name: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True, comment="负责人名称")
     description: Mapped[str | None] = mapped_column(Text, default=None, nullable=True, comment="备注")
     status: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="状态(0:正常 1:停用)")
+    business_type: Mapped[str] = mapped_column(String(16), nullable=False, comment="经营类型(自营/仓储代发)，必选；存量回填自营（2026-11-21 AW 轮）")
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, comment="是否系统归集tag(自营)：受保护不可删/改名/停用/改类型，判据非名字")
 
     stores: Mapped[list["StoreModel"]] = relationship(
         "StoreModel", secondary="ecommerce_store_tag", back_populates="tags",

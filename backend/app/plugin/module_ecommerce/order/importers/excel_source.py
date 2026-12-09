@@ -70,6 +70,7 @@ H_SYSTEM_ORDER_NO = "系统订单号"
 H_PLATFORM_ORDER_NO = "平台订单号"
 H_ORDER_TYPE = "订单类型"
 H_STORE_NAME = "店铺全称"
+H_STORE_SHORT_NAME = "店铺简称"
 H_PLATFORM = "店铺平台"
 H_SHOP_CODE = "店铺编码"
 H_WAREHOUSE = "仓库名称"
@@ -306,6 +307,7 @@ class ExcelOrderDataSource(OrderDataSource):
                     raise CustomException(
                         msg=f"第{i}行: 店铺全称不能为空（快麦店铺id {shop_code}），整份不落库"
                     )
+                store_name = _to_str_or_none(row.get(H_STORE_SHORT_NAME)) or store_name
                 platform = _to_str_or_none(row.get(H_PLATFORM))
                 if not platform:
                     raise CustomException(

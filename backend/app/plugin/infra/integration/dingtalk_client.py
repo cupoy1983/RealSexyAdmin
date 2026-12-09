@@ -195,6 +195,33 @@ class DingtalkClient:
             raise CustomException(msg="钉钉群消息返回的发送凭证不完整")
         return key
 
+    async def get_approval_template_code(self, name: str) -> str:
+        data = await request_json(
+            "POST", f"{_DINGTALK_API_BASE}/topapi/process/get_by_name", "钉钉",
+            params={"access_token": await self._get_access_token()},
+            json={"name": name},
+        )
+        _check_dingtalk_error(data, "查找审批模板")
+        code = data.get("process_code")
+        if not code:
+            raise CustomException(msg=f"未找到钉钉审批模板：{name}")
+        return str(code)
+
+    async def read_approval_for_sync(self, instance_id: str) -> dict[str, Any] | None:
+        data = await request_json(
+            "POST", _APPROVAL_INSTANCE_DETAIL_URL, "钉钉",
+            params={"access_token": await self._get_access_token()},
+            json={"process_instance_id": instance_id},
+        )
+        # 只有钉钉明确报告实例不存在或已删除，才移除本地记录。
+        if data.get("errmsg") in {"审批实例不存在", "审批实例已删除", "流程实例不存在"}:
+            return None
+        _check_dingtalk_error(data, "同步审批详情")
+        detail = data.get("process_instance")
+        if not isinstance(detail, dict):
+            raise CustomException(msg="钉钉审批实例详情返回数据格式异常")
+        return detail
+
     async def list_approval_instance_ids(
         self,
         *,

@@ -20,11 +20,11 @@
 backend/tests/
 ├── conftest.py  test_main.py  test_migrations.py   # 框架自带，两边都别改
 ├── system/                                         # A 类：框架/跨域回归（内务那份 test_user_auth_regressions.py 在此）
-├── module_ecommerce/                               # A 类：电商的干净环境回归（还没建，将来从 live 搬上来）
+├── module_ecommerce/                               # A 类：电商的干净环境回归（AW 轮已建：成本子模块六组）
 ├── module_internal/                                # A 类：内务的干净环境回归（10 份，已入库）
 └── live/
     ├── README.md                                   ← 本文件，两边的共同索引
-    ├── ecommerce/                                  # B 类：电商轮次脚本（现 18 份）
+    ├── ecommerce/                                  # B 类：电商轮次脚本（现 19 份）
     └── internal/                                   # B 类：内务轮次脚本（现 0 份，目录待建）
 ```
 
@@ -59,7 +59,7 @@ uv run python tests/live/ecommerce/verify_ab_round.py \
 - **不许写死存量快照**：断言"本轮没污染存量"要**开头自取基线、结尾对拍**，不许写 `== 1744` 这类数字。锁死快照的脚本会随数据变化自己变红（AE 轮教训，`order_update_v1v9.py` 就是这么作废的）。
 - **有 `DELETE FROM` 不等于删数据**：下面标 ⚠ 的那几个删的是**自己刚插的临时行**，仍在事务内，跑完库里不留东西。
 
-## 清单：`ecommerce/`（18 份，按口径分组）
+## 清单：`ecommerce/`（19 份，按口径分组）
 
 **① 数值尺子（ADR-0039「读文件即量化」，方向写死四舍五入）**
 
@@ -108,6 +108,12 @@ uv run python tests/live/ecommerce/verify_ab_round.py \
 | 脚本 | 钉住的口径 | 前置 |
 |---|---|---|
 | `verify_ap_round.py` | 编码 `0` 是快麦给「出库单」留的固定值；非 0 走词表；查无此行与 `0.00` / `NULL` 三种成本态分别处理 | 自带夹具，结尾另开会话证明真档案没动 |
+
+**⑦ 成本子模块（AW / 间接成本录入 + 分期 + 分摊）**
+
+| 脚本 | 钉住的口径 | 前置 |
+|---|---|---|
+| `verify_cost_round.py` | 金额闸（负/0/超 2 位拒）；分摊 Σ=总额、余数归收入最大店、固定落单行全额；分期 100÷3 余数归末期；create 即触发重摊、连跑幂等；归属闸（代发不可选）；系统归集 tag 自动绑定/级联/保护（真 MySQL） | ⚓ 锚本机批次 `order-2026-09`，provider 只读现算各店销售额（§5.4 公式）；自带字典/探针夹具，结尾八表行数对拍基线 |
 
 ## 2026-11-10 盘点结论
 

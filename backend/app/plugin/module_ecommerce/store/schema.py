@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.base_schema import BaseQueryParam, BaseSchema, UserByQueryParam, UserBySchema
@@ -10,6 +12,8 @@ class TagSimpleSchema(BaseModel):
 
     id: int = Field(description="负责人ID")
     tag_name: str = Field(description="负责人名称")
+    business_type: str = Field(description="经营类型(自营/仓储代发)")
+    is_system: bool = Field(description="是否系统归集tag")
 
 
 # ── 店铺(Store) ──────────────────────────────────────────────────────────
@@ -79,6 +83,7 @@ class TagCreateSchema(BaseModel):
     tag_name: str = Field(..., min_length=1, max_length=64, description="负责人名称")
     description: str | None = Field(default=None, max_length=255, description="备注")
     status: int = Field(default=0, ge=0, le=1, description="状态(0:正常 1:停用)")
+    business_type: Literal["自营", "仓储代发"] = Field(..., description="经营类型（必选）")
 
 
 class TagUpdateSchema(BaseModel):
@@ -87,6 +92,7 @@ class TagUpdateSchema(BaseModel):
     tag_name: str | None = Field(default=None, min_length=1, max_length=64, description="负责人名称")
     description: str | None = Field(default=None, max_length=255, description="备注")
     status: int | None = Field(default=None, ge=0, le=1, description="状态(0:正常 1:停用)")
+    business_type: Literal["自营", "仓储代发"] | None = Field(default=None, description="经营类型")
 
 
 class TagOutSchema(TagCreateSchema, BaseSchema, UserBySchema):
@@ -94,9 +100,12 @@ class TagOutSchema(TagCreateSchema, BaseSchema, UserBySchema):
 
     model_config = ConfigDict(from_attributes=True)
 
+    is_system: bool = Field(description="是否系统归集tag(自营)：受保护不可删/改名/停用/改类型")
+
 
 class TagQueryParam(BaseQueryParam, UserByQueryParam):
     """负责人(tag)查询参数"""
 
     tag_name: str | None = Field(None, description="负责人名称", json_schema_extra={"q": "like"})
     status: int | None = Field(None, description="状态", json_schema_extra={"q": "eq"})
+    business_type: str | None = Field(None, description="经营类型", json_schema_extra={"q": "eq"})

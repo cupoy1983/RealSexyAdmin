@@ -220,14 +220,40 @@ const STATUS_OPTIONS = [
 
 // ─── 负责人(tag) 下拉选项（新建/编辑共用） ───
 const tagOptions = ref<{ label: string; value: number }[]>([]);
+// 前端预检混绑用：id → 经营类型/是否系统归集 tag（后端 _normalize_tags 才是权威）
+const tagMetaMap = ref<Record<number, { business_type?: string; is_system?: boolean }>>({});
 
 async function loadTagOptions() {
+  // 框架分页参数 page_size 上限 100（app/core/base_schema.py PaginationQueryParam）
   const res = await TagAPI.listTag({ page_no: 1, page_size: 100 });
   const items = res.data.data?.items ?? [];
   tagOptions.value = items
     .filter((t) => t.id != null)
     .map((t) => ({ label: t.tag_name ?? "", value: t.id! }));
+  tagMetaMap.value = Object.fromEntries(
+    items
+      .filter((t) => t.id != null)
+      .map((t) => [t.id!, { business_type: t.business_type, is_system: t.is_system }])
+  );
 }
+
+/** 一家店不能同时绑自营负责人和代发负责人（系统归集 tag 豁免）；后端权威，这里先拦一道。 */
+const noMixedBindingRule: FormItemRule = {
+  validator: (_rule: unknown, value: unknown, callback: (error?: Error) => void) => {
+    const ids = Array.isArray(value) ? (value as number[]) : [];
+    const types = new Set(
+      ids
+        .map((id) => tagMetaMap.value[id])
+        .filter((m) => m && !m.is_system)
+        .map((m) => m!.business_type)
+    );
+    if (types.has("自营") && types.has("仓储代发")) {
+      return callback(new Error("不能同时绑定自营负责人和代发负责人，请先解绑其中一类"));
+    }
+    return callback();
+  },
+  trigger: "change",
+};
 
 const storeSearchItems = computed<SearchFormItem[]>(() => [
   {
@@ -397,7 +423,7 @@ const initialFormData: StoreForm & { tag_ids?: number[] } = {
 
 const { dialogVisible } = useCrudDialog();
 
-/** 手填的标识字段一律不许含空格（§16 A5/B3）：带空格的快麦店铺id，订单导入那边是 trim 过的，
+/** 快麦店铺id 和所属平台不许含空格（§16 A5/B3）：带空格的快麦店铺id，订单导入那边是 trim 过的，
  *  永远认不出这一条，自动建档会给同一家店再开一个门牌；纯空格更等于没填。后端也 trim 兜底。 */
 const noSpaceRule = (label: string): FormItemRule => ({
   validator: (_rule: unknown, value: unknown, callback: (error?: Error) => void) => {
@@ -415,14 +441,14 @@ const rules = reactive({
     noSpaceRule("快麦店铺id"),
   ],
   store_name: [
-    { required: true, message: "请输入店铺名称", trigger: "blur" },
-    noSpaceRule("店铺名称"),
+    { required: true, whitespace: true, message: "请输入店铺名称", trigger: "blur" },
   ],
   platform: [
     { required: true, message: "请输入所属平台", trigger: "blur" },
     noSpaceRule("所属平台"),
   ],
   status: [{ required: true, message: "请选择状态", trigger: "blur" }],
+  tag_ids: [noMixedBindingRule],
 });
 
 const dataFormRef = ref<InstanceType<typeof FaForm> | null>(null);

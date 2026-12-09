@@ -8,7 +8,14 @@ from app.core.exceptions import CustomException
 from app.utils.common_util import search_to_dict
 
 from .crud import StoreCRUD, TagCRUD
-from .model import StoreModel, StoreTagModel, TagModel
+from .model import (
+    BUSINESS_TYPE_DROPSHIP,
+    BUSINESS_TYPE_SELF,
+    SYSTEM_SELF_TAG_UUID,
+    StoreModel,
+    StoreTagModel,
+    TagModel,
+)
 from .schema import (
     StoreCreateSchema,
     StoreOutSchema,
@@ -52,6 +59,31 @@ _PLACEHOLDER_STORE_NAMES: frozenset[str] = frozenset({"-", "--", "/", "0", "无"
 OUTBOUND_SHOP_CODE: str = "0"
 
 
+async def ensure_self_tag(auth: AuthSchema, db: AsyncSession) -> TagModel:
+    """取自营归集 tag（系统 tag），没有就按固定 uuid 建一条（A 类库无迁移种子时的兜底）。
+
+    判据是 is_system 列、不是名字；固定 uuid 保证跨环境幂等 get-or-create（与迁移种子同 uuid）。
+    """
+    obj = (
+        await db.execute(
+            select(TagModel).where(TagModel.is_system.is_(True), TagModel.is_deleted.is_(False))
+        )
+    ).scalars().first()
+    if obj:
+        return obj
+    obj = TagModel(
+        tag_name="自营",
+        description="系统归集 tag：全部自营店的分摊归集单位，受保护不可删/改名/停用/改类型",
+        status=0,
+        business_type=BUSINESS_TYPE_SELF,
+        is_system=True,
+        uuid=SYSTEM_SELF_TAG_UUID,
+    )
+    db.add(obj)
+    await db.flush()
+    return obj
+
+
 class StoreService:
     """店铺管理模块服务层"""
 
@@ -91,6 +123,22 @@ class StoreService:
             missing = sorted(set(tag_ids) - {t.id for t in tags})
             raise CustomException(msg=f"负责人(tag)不存在: {missing}")
         return list(tags)
+
+    async def _normalize_tags(self, tags: list[TagModel]) -> list[TagModel]:
+        """绑定级联（2026-11-21 AW 轮）：禁混绑 + 自营店自动加绑/摘除归集 tag。
+
+        个人负责人里同时含自营与代发 → 拒（归集 tag 豁免）；含≥1 自营个人负责人 → 自动加绑系统归集 tag；
+        一个自营个人负责人都没有 → 剔除归集 tag。与个人负责人共存（一店多 tag）。
+        """
+        personal = [t for t in tags if not t.is_system]
+        self_tags = [t for t in personal if t.business_type == BUSINESS_TYPE_SELF]
+        drop_tags = [t for t in personal if t.business_type == BUSINESS_TYPE_DROPSHIP]
+        if self_tags and drop_tags:
+            raise CustomException(msg="一家店不能同时绑定自营负责人和代发负责人，请先解绑其中一类")
+        result = list(personal)
+        if self_tags:
+            result.append(await ensure_self_tag(self.auth, self.db))
+        return result
 
     async def ensure_store(self, *, kuaimai_shop_id: str, store_name: str, platform: str) -> StoreModel:
         """订单导入时按快麦店铺id自动建档：存在则更新名称/平台，不存在则新建（ADR-0024）。
@@ -136,7 +184,7 @@ class StoreService:
         if exist_obj:
             raise CustomException(msg=f"创建失败，快麦店铺id {kuaimai_shop_id} 已被其它店铺使用，请勿重复建档")
 
-        tags = await self._resolve_tags(data.tag_ids)
+        tags = await self._normalize_tags(await self._resolve_tags(data.tag_ids))
 
         create_data = data.model_dump(exclude={"tag_ids"})
         create_data |= {"kuaimai_shop_id": kuaimai_shop_id, "store_name": store_name, "platform": platform}
@@ -170,7 +218,7 @@ class StoreService:
             await StoreCRUD(self.auth, self.db).update(id=id, data=update_data)
 
         if data.tag_ids is not None:
-            tags = await self._resolve_tags(data.tag_ids)
+            tags = await self._normalize_tags(await self._resolve_tags(data.tag_ids))
             await StoreCRUD(self.auth, self.db).set_store_tags_crud(store_obj=obj, tag_objs=tags)
 
         obj = await StoreCRUD(self.auth, self.db).get(id=id, preload=["tags"])
@@ -179,7 +227,7 @@ class StoreService:
     async def batch_set_tags(self, ids: list[int], tag_ids: list[int]) -> None:
         """批量把选中店铺的负责人(tag)整体替换为 tag_ids。"""
         stores = await self._load_stores_or_raise(ids)
-        tags = await self._resolve_tags(tag_ids)
+        tags = await self._normalize_tags(await self._resolve_tags(tag_ids))
         for store in stores:
             await StoreCRUD(self.auth, self.db).set_store_tags_crud(store_obj=store, tag_objs=tags)
 
@@ -255,6 +303,8 @@ class TagService:
 
     async def create(self, data: TagCreateSchema) -> TagOutSchema:
         tag_name = _trim_required(data.tag_name, "负责人名称")
+        if tag_name == "自营":
+            raise CustomException(msg="「自营」是系统归集 tag 的保留名，不能手工新建")
         await self._assert_tag_name_free(tag_name)
         obj = await TagCRUD(self.auth, self.db).create(data=data.model_copy(update={"tag_name": tag_name}))
         return TagOutSchema.model_validate(obj)
@@ -264,13 +314,56 @@ class TagService:
         if not obj:
             raise CustomException(msg="更新失败，该负责人不存在")
         update_data = data.model_dump(exclude_unset=True, exclude={"id"})
+        if obj.is_system:
+            forbidden = {"tag_name", "business_type", "status"} & set(update_data)
+            if forbidden:
+                raise CustomException(msg="系统归集 tag「自营」受保护，不可改名/改类型/停用，只能改备注")
         if "tag_name" in update_data:
             tag_name = _trim_required(update_data["tag_name"], "负责人名称")
+            if tag_name == "自营" and not obj.is_system:
+                raise CustomException(msg="「自营」是系统归集 tag 的保留名，不能占用")
             update_data["tag_name"] = tag_name
             if tag_name != obj.tag_name:
                 await self._assert_tag_name_free(tag_name, exclude_id=id)
+        new_type = update_data.get("business_type", obj.business_type)
+        type_changed = new_type != obj.business_type
+        if type_changed:
+            await self._check_type_change_conflicts(obj, new_type)
         obj = await TagCRUD(self.auth, self.db).update(id=id, data=update_data)
+        if type_changed:
+            await self._rebalance_tag_stores(obj)
         return TagOutSchema.model_validate(obj)
+
+    async def _stores_bound_to(self, tag_id: int) -> list[StoreModel]:
+        store_ids = (
+            await self.db.execute(select(StoreTagModel.store_id).where(StoreTagModel.tag_id == tag_id))
+        ).scalars().all()
+        if not store_ids:
+            return []
+        return list(await StoreCRUD(self.auth, self.db).get_list(
+            search={"id": ("in", list(store_ids))}, preload=["tags"],
+        ))
+
+    async def _check_type_change_conflicts(self, tag: TagModel, new_type: str) -> None:
+        """改经营类型前预检：若会让某店同时绑自营与代发个人负责人则拒变更并列冲突店（仿 Z12）。"""
+        conflicts: list[str] = []
+        for store in await self._stores_bound_to(tag.id):
+            types = {t.business_type for t in store.tags if not t.is_system and t.id != tag.id}
+            types.add(new_type)
+            if BUSINESS_TYPE_SELF in types and BUSINESS_TYPE_DROPSHIP in types:
+                conflicts.append(store.store_name)
+        if conflicts:
+            shown = "、".join(conflicts[:5]) + ("…" if len(conflicts) > 5 else "")
+            raise CustomException(
+                msg=f"改经营类型会让以下店铺同时绑自营与代发负责人，请先解绑：{shown}（{len(conflicts)} 家）"
+            )
+
+    async def _rebalance_tag_stores(self, tag: TagModel) -> None:
+        """类型变更后遍历其下店铺重跑绑定级联：自营→代发摘归集 tag、代发→自营加归集 tag。"""
+        store_service = StoreService(self.auth, self.db)
+        for store in await self._stores_bound_to(tag.id):
+            normalized = await store_service._normalize_tags(list(store.tags))
+            await StoreCRUD(self.auth, self.db).set_store_tags_crud(store_obj=store, tag_objs=normalized)
 
     async def delete(self, ids: list[int]) -> None:
         if not ids:
@@ -280,6 +373,8 @@ class TagService:
         for id_ in ids:
             if id_ not in obj_map:
                 raise CustomException(msg="删除失败，该负责人不存在")
+        if any(o.is_system for o in objs):
+            raise CustomException(msg="系统归集 tag「自营」受保护，不可删除")
         # 仍被店铺挂着就不允许删（§15.5 Z12）。级联解绑看着省事，实际等于把这些店当月悄悄变成
         # 「无负责人」，而结算门禁对无负责人是静默挡住——人会去查利润代码，不会想到是这里少了一个tag。
         rows = (

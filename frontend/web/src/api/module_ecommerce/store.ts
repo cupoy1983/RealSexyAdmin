@@ -6,6 +6,8 @@ const TAG_API_PATH = "/ecommerce/tag";
 export interface TagSimple {
   id?: number;
   tag_name?: string;
+  business_type?: string;
+  is_system?: boolean;
 }
 
 // ── 店铺(Store) ──────────────────────────────────────────────────────────
@@ -103,18 +105,22 @@ export default StoreAPI;
 export interface TagPageQuery extends PageQuery, UserByQueryParams {
   tag_name?: string;
   status?: number;
+  business_type?: string;
 }
 
 export interface TagTable extends BaseType {
   tag_name?: string;
   description?: string;
   status?: number;
+  business_type?: string;
+  is_system?: boolean;
 }
 
 export interface TagForm extends BaseFormType {
   tag_name?: string;
   description?: string;
   status?: number;
+  business_type?: string;
 }
 
 export const TagAPI = {
