@@ -6,8 +6,18 @@ from pathlib import Path
 
 
 def upgrade_page(text):
+    text, deferred = re.subn(
+        r'(<iframe\b[^>]*?\s)src=(["\'])(/viewer/vnc\.html\?[^"\']+)\2',
+        r'\1data-viewer-src=\2\3\2',
+        text, count=1,
+    )
+    if not deferred and not re.search(r'<iframe\b[^>]*\sdata-viewer-src=', text):
+        raise ValueError('Login viewer layout is not recognized; manual upgrade required')
     if 'const collectorWindowHeaders=' in text:
-        return text
+        return (text.replace("collectorViewer.getAttribute('src')", "collectorViewer.getAttribute('data-viewer-src')")
+                .replace('if(current!==collectorShownWindow||!current){', 'if(current!==collectorShownWindow){')
+                .replace("}else collectorViewer.src='about:blank';\n    if(collectorShownWindow&&!current)collectorEndWindow();",
+                         '}else collectorEndWindow();'))
     marker = 'function render(state){'
     refresh = "async function refresh(){try{const r=await fetch('/control/status',{cache:'no-store'});"
     if marker not in text or refresh not in text:
@@ -18,7 +28,7 @@ let collectorStarting=false;
 let collectorWindowId=sessionStorage.getItem('collector_window_id');
 const collectorWindowHeaders=()=>({'X-Collector-Window':collectorWindowId||''});
 const collectorViewer=document.querySelector('iframe');
-const collectorViewerUrl=collectorViewer.getAttribute('src');
+const collectorViewerUrl=collectorViewer.getAttribute('data-viewer-src');
 function collectorEndWindow(){
   collectorWindowFinished=true;collectorViewer.src='about:blank';
   for(const b of document.querySelectorAll('button'))b.disabled=true;
@@ -29,13 +39,12 @@ function collectorSyncViewer(state){
     if(!collectorStarting||collectorShownWindow){collectorEndWindow();return false}
     collectorWindowId=current;sessionStorage.setItem('collector_window_id',current);
   }
-  if(current!==collectorShownWindow||!current){
+  if(current!==collectorShownWindow){
     if(current){
       const url=new URL(collectorViewerUrl,location.origin);
       url.searchParams.set('path','viewer/websockify?window='+current);
       collectorViewer.src=url.pathname+url.search;
-    }else collectorViewer.src='about:blank';
-    if(collectorShownWindow&&!current)collectorEndWindow();
+    }else collectorEndWindow();
     collectorShownWindow=current;
   }
   return true;

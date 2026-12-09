@@ -1,5 +1,7 @@
 # Crawlee 独立采集端部署
 
+Armbian 后台与 Collector 执行端的通信和出站请求，统一遵守[网络直连约定](../../backend/app/plugin/infra/crawler/INTEGRATION.md#网络直连约定)。部署验收包括容器平台层的实际出网。
+
 ## 范围
 
 采集端与后台同仓维护，分别部署，通过 HTTPS API 通信。采集镜像只包含 `module_selection.collection`、所需的 `infra/crawler` 共享机制与锁定的采集依赖，不加载后台应用工厂、FastAPI、数据库或 Redis。当前仅开放 Amazon 美国站，其他站点适配、供应商和 AI 分析不在本轮实现范围。

@@ -1,8 +1,9 @@
+import socket
 from unittest.mock import AsyncMock
 
 import pytest
 
-from app.plugin.infra.crawler.native_login import NativeLoginManager
+from app.plugin.infra.crawler.native_login import NativeLoginManager, clear_stale_profile_locks
 
 
 def manager(tmp_path):
@@ -17,6 +18,55 @@ def test_native_profiles_are_isolated_and_validated(tmp_path):
     assert a != b and a.is_dir() and b.is_dir()
     with pytest.raises(ValueError):
         login.profile("shop", "../a")
+
+
+@pytest.fixture
+def profile_locks(tmp_path):
+    login = manager(tmp_path)
+    profile = login.profile("shop", "a")
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    lock = profile / "SingletonLock"
+    try:
+        lock.symlink_to("previous-container-1234")
+        (profile / "SingletonSocket").symlink_to("/tmp/previous-chrome/SingletonSocket")
+        (profile / "SingletonCookie").symlink_to("previous-cookie")
+    except OSError as error:
+        pytest.skip(f"Symbolic links are unavailable: {error}")
+    return login, profile, proc, lock
+
+
+def test_native_clears_only_stale_profile_symlinks(profile_locks):
+    _, profile, proc, _ = profile_locks
+    (profile / "Preferences").write_text("keep", encoding="utf-8")
+    clear_stale_profile_locks(profile, proc=proc)
+    assert not list(profile.glob("Singleton*"))
+    assert (profile / "Preferences").read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("owner", ["lock_pid", "profile_argument"])
+def test_native_preserves_profile_locks_of_active_process(profile_locks, owner):
+    _, profile, proc, lock = profile_locks
+    process = proc / "1234"
+    process.mkdir()
+    if owner == "lock_pid":
+        lock.unlink()
+        lock.symlink_to(f"{socket.gethostname()}-1234")
+    else:
+        (process / "cmdline").write_bytes(f"chrome\0--user-data-dir\0{profile}\0".encode())
+    with pytest.raises(RuntimeError, match="仍有运行中的进程"):
+        clear_stale_profile_locks(profile, proc=proc)
+    assert len(list(profile.glob("Singleton*"))) == 3
+
+
+def test_native_never_deletes_ordinary_lock_file(profile_locks):
+    _, profile, proc, lock = profile_locks
+    lock.unlink()
+    lock.write_text("unexpected", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="无法确认"):
+        clear_stale_profile_locks(profile, proc=proc)
+    assert not lock.is_symlink() and lock.read_text(encoding="utf-8") == "unexpected"
+    assert len(list(profile.glob("Singleton*"))) == 3
 
 
 async def test_native_revoke_removes_export_and_quarantines_only_own_profile(tmp_path):

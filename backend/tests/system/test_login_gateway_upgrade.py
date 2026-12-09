@@ -48,6 +48,38 @@ def test_page_upgrade_preserves_chinese_and_does_not_duplicate():
         upgrade_page('<html>unknown layout</html>')
 
 
+def test_guarded_page_upgrade_defers_original_iframe_navigation():
+    current = (ROOT / 'index.html').read_text(encoding='utf-8')
+    original = current.replace('data-viewer-src="/viewer/', 'src="/viewer/').replace(
+        "collectorViewer.getAttribute('data-viewer-src')", "collectorViewer.getAttribute('src')")
+    assert upgrade_page(original) == current
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='Node is required for login-page JavaScript execution')
+def test_viewer_navigates_once_and_only_after_authorized_window():
+    script = r"""
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const html=fs.readFileSync(process.argv[1],'utf8');
+const iframe=html.match(/<iframe\b[^>]*>/)[0];
+assert.doesNotMatch(iframe,/\ssrc=/);
+const url=iframe.match(/\sdata-viewer-src="([^"]+)"/)[1].replaceAll('&amp;','&');
+const writes=[];
+const viewer={getAttribute(name){assert.equal(name,'data-viewer-src');return url},set src(value){writes.push(value)}};
+const context={URL,location:{origin:'https://fixture.invalid'},
+ document:{querySelector:()=>viewer,querySelectorAll:()=>[]},
+ sessionStorage:{getItem:()=> 'granted',setItem:()=>{}}};
+vm.createContext(context);
+vm.runInContext(html.slice(html.indexOf('let collectorWindowFinished='),html.indexOf('function render(state)')),context);
+const sync=window_id=>context.collectorSyncViewer({active:window_id?{window_id}:null});
+sync(null);sync(null);assert.deepEqual(writes,[]);
+sync('granted');sync('granted');assert.equal(writes.length,1);
+assert.equal(new URL(writes[0],context.location.origin).searchParams.get('path'),'viewer/websockify?window=granted');
+sync(null);sync(null);assert.equal(writes[1],'about:blank');assert.equal(writes.length,2);
+"""
+    subprocess.run([shutil.which('node'), '-e', script, str(ROOT / 'index.html')],
+                   check=True, capture_output=True, text=True, timeout=10)
+
+
 @pytest.mark.skipif(shutil.which('node') is None, reason='Node is required for login-page JavaScript execution')
 def test_late_refresh_during_start_does_not_revoke_the_new_page():
     script = r"""

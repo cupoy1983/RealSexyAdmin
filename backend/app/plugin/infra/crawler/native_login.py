@@ -3,6 +3,7 @@
 import asyncio
 import os
 import re
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -12,6 +13,53 @@ from .login_service import LoginManager
 from .diagnostics import capture_diagnostic
 from .engine import browser_proxy_args, direct_browser_environment
 from .state import write_private_json
+
+
+def clear_stale_profile_locks(profile, *, proc=Path("/proc")):
+    paths = [profile / name for name in ("SingletonSocket", "SingletonCookie", "SingletonLock")]
+    links = {}
+    for path in paths:
+        try:
+            links[path] = path.readlink()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise RuntimeError("无法确认专用浏览器配置目录的锁状态") from error
+    if not links:
+        return
+
+    lock = links.get(profile / "SingletonLock")
+    if lock is not None:
+        hostname, separator, pid = str(lock).rpartition("-")
+        if not hostname or not separator or not pid.isascii() or not pid.isdecimal():
+            raise RuntimeError("无法识别专用浏览器配置目录的锁")
+        if hostname == socket.gethostname() and (proc / pid).exists():
+            raise RuntimeError("专用浏览器配置目录仍有运行中的进程")
+
+    profile = profile.resolve()
+    for process in proc.iterdir():
+        if not process.name.isdecimal():
+            continue
+        try:
+            args = os.fsdecode((process / "cmdline").read_bytes()).split("\0")
+            for arg, following in zip(args, args[1:]):
+                if arg == "--user-data-dir":
+                    directory = Path(following)
+                elif arg.startswith("--user-data-dir="):
+                    directory = Path(arg.partition("=")[2])
+                else:
+                    continue
+                if not directory.is_absolute():
+                    directory = (process / "cwd").readlink() / directory
+                if directory.resolve() == profile:
+                    raise RuntimeError("专用浏览器配置目录仍有运行中的进程")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+
+    if any(not path.is_symlink() or path.readlink() != link for path, link in links.items()):
+        raise RuntimeError("专用浏览器配置目录的锁已发生变化")
+    for path in links:
+        path.unlink()
 
 
 class NativeLoginManager(LoginManager):
@@ -56,6 +104,7 @@ class NativeLoginManager(LoginManager):
         executable = Path(os.environ.get("LOGIN_CHROME_EXECUTABLE", "/opt/google/chrome/chrome"))
         if not executable.is_file():
             raise RuntimeError("稳定版 Chrome 未安装")
+        clear_stale_profile_locks(profile)
         try:
             self.native = subprocess.Popen([
                 str(executable), "--no-sandbox", "--no-first-run",

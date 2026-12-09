@@ -1,5 +1,16 @@
 # 给商品中心 agent：Collector 对接修复清单
 
+## 本次修复和运维入口
+
+| 事项 | 当前行为与验收 |
+| --- | --- |
+| Chrome 遗留锁 | 启动前检查目标 profile。发现占用、锁变化或异常文件即停止启动；确认是遗留的三个符号链接后才清理。已用 Linux 实际进程验证占用时保留、退出后清理。 |
+| noVNC 重复加载 | 首次渲染不加载查看器，收到有效窗口标识后加载一次，同一窗口的轮询不重载。已通过页面行为回归，并在 WSL 实际登录和扫码保存时验证入口。 |
+| Armbian 与 Collector 直连 | 默认全部走正常网络路由。代理例外由业务方明确指定，容器出网必须实测。见[网络直连约定](../../backend/app/plugin/infra/crawler/INTEGRATION.md#网络直连约定)。 |
+| Windows 本机 Collector | 登录和采集执行器运行在 Ubuntu WSL，Windows 仍用原回环入口。见[启动、回退和历史清理](#本机-collector-迁入-ubuntu-wsl)。 |
+
+## 商品中心接入
+
 只修改商品中心业务；Collector 窗口授权隔离由采集侧处理，双方完成后联合验收。
 
 Collector 的标签页窗口标识由其入口和登录页面内部维护；商品中心继续调用现有 access／operation／entry 接口，不需要自己传 `X-Collector-Window` 或直接控制 noVNC。请不要另造窗口授权协议。
@@ -27,3 +38,36 @@ Collector 的标签页窗口标识由其入口和登录页面内部维护；商�
 4. 打开被覆盖的旧任务：展示已有最新结果，不创建额外任务；跨会话替代同样成立。
 5. 新任务与重放任务出现登录／验证异常时，均只读刷新实际会话状态，不强制打开浏览器；处理后明确再试可执行新一轮。
 6. 人工保存后原弹框自动刷新；切换账号不串登录状态；生产 HTTPS 入口和 WebSocket 可用；旧窗口授权不能进入新窗口。
+
+## 生产登录入口与黑屏排查
+
+- **申请入口报「采集服务执行失败」**。在 Collector 登录容器里确认目标会话是否有活动 Chrome 进程。容器重建后，持久化 Chrome 配置目录可能留下 `SingletonLock`、`SingletonSocket`、`SingletonCookie`。核实这三项属于目标会话、为符号链接且无活动进程持有后，才清理；保留配置目录和已保存的登录态。发布验收应实际申请一次入口，检查 Chrome 是否启动。
+- **入口兑换成功后出现 `404`**。核查验收请求实际命中的服务器。生产后端可能把同一域名定向到内网 Collector，公网浏览器的 `/collector-login/` 由 OpenResty 转发。2026-12-09 的验收把该路径发给了内网入口，产生了 `404`；用户从生产页面进入时，公网日志确认 `/entry`、`/access/exchange` 和 `/collector-login/` 均返回 `200`。验收应使用真实公网解析或显式指定已核实的公网地址，继续校验证书，并用 OpenResty 访问日志确认实际命中。票据、Cookie 和含令牌的 URL 不写入日志或交付记录。
+- **登录页可开，noVNC 黑屏并一直加载**。同时核对 `/viewer/` 静态资源和 WebSocket。2026-12-09 的 `/viewer/core/decoders/tight.js` 因上游提前断开返回 `502`，模块未加载，画面无法初始化。强制刷新后该脚本返回 `200`、WebSocket 返回 `101`，用户随后扫码并校验保存。若重现，按故障时刻对应 OpenResty 与 Collector 上游日志，确认失败的是静态资源、WebSocket 还是浏览器进程，再处理根因。强制刷新只用于恢复单次故障，不能代替稳定性验收。
+
+登录修复的验收覆盖以下几项。
+
+1. 在隔离的 Linux profile 里验证。浏览器进程仍使用该目录时，启动被拒绝，三个链接都保留；进程退出后清理遗留链接，保留 profile 中的普通文件。
+2. 打开授权登录页，检查取得有效窗口标识前没有 noVNC 页面请求。取得标识后只请求一次查看器页面，状态轮询不会重载。窗口结束后查看器清空。
+3. 使用独立的开发验收会话，由使用者扫码并点「校验并保存」。后台确认会话有效后提交一条新采集，核对任务 ID、终态、图片与规格，保持验收结果在采集阶段。
+
+### Windows 本机与生产登录结果不一致
+
+先在 Windows 宿主机、本机登录容器和商品执行器内，用禁用显式代理的 HTTP／HTTPS 请求对照检查 1688 及扫码回跳域。2026-12-09 的复测中，Windows 和独立 Ubuntu WSL 能直连，本机 Docker Desktop 下的两个容器都出现 TLS 握手断开；普通 HTTP 响应明确显示 Docker Desktop 的容器代理仍指向没有监听的回环端口。检查容器进程的代理环境变量只能排除应用层代理，还须核对 Docker Desktop 的独立容器代理及其出网策略。
+
+本机清理与网络恢复分别验收。清理历史测试产物、旧日志、重复标签后，保留当前开发 Compose、上一版镜像、构建所需的基础镜像与 Chrome 安装包，以及授权、profile、采集结果等数据。若既有 Docker Desktop 代理要供其他项目使用，继续保留其配置；在独立 Linux 环境安装并迁移 Collector 属于另一次运行环境变更。切换后重新验证登录、扫码保存与真实采集。
+
+### 本机 Collector 迁入 Ubuntu WSL
+
+2026-12-09 已将本机登录和商品采集两个容器迁入现有 Ubuntu WSL，由独立 Podman 和 systemd 管理。Windows 商品中心继续访问原本机回环地址 `127.0.0.1:18136`，原有 OA 后端凭据路径继续使用。容器不继承代理，两个镜像均在 WSL 容器网络中实测直连 1688 和扫码回跳域。Docker Desktop 仍运行其他本机服务。
+
+- WSL 私有数据位于 `~/.local/share/realsexy-collector-wsl/`，其中 `config/` 为只读配置源，`data/` 保存授权、浏览器配置和任务。切换前停止旧容器并校验复制内容的摘要，核对两个 SQLite 库。迁入后仅将网关的容器内 DNS 改为 WSL 专用网络的解析地址。
+- WSL 服务为 `realsexy-collector-wsl-login.service` 和 `realsexy-collector-wsl-jobs.service`。Windows 会话中使用本地私有目录 `.agent/wsl-collector-migration/start.ps1` 启动专用驻留进程，避免最后一个 WSL 客户端退出后收起扫码窗口。Windows 重启后需要运行该启动脚本。本次迁移不改系统开机任务。
+- 旧 Docker Desktop 的两个停用容器已移除。保留原数据目录、配置、运行镜像，以及一份 `.agent/dx-collector-dev/rollback.override.yaml`。已核对回退 Compose 与旧容器的镜像、绑定目录及应用配置。若要回退，先保全 WSL 迁移后新增的授权和任务记录，暂停 Collector 的 WSL 自启，停止两个 WSL 服务和专用驻留进程，确认回环端口空闲，再用下列命令重建旧容器。该回退会重新使用 Docker Desktop 出网，需重新确认 1688 可达。
+- 验收已确认公网平台直连、本机登录入口、原生浏览器启动以及独立验收会话扫码保存。按业务方确认跳过真实采集，采集执行器通过原地址的已授权能力查询。
+
+```powershell
+docker compose -f .agent/dx-collector-dev/compose.yaml -f .agent/dx-collector-dev/rollback.override.yaml up -d --no-build --pull never browser-login product-jobs
+```
+
+本机历史资源按「当前 WSL 实例加一套 Docker Desktop 回退材料」保留。已清理 24 个临时测试目录、18 份历史日志、临时登录镜像构建目录、镜像传输归档、两个停用容器及三个重复标签。Docker Desktop 仍依赖的基础镜像及本机原数据保留。清理后回查两个 WSL 服务在运行，验收会话已保存且有效。
