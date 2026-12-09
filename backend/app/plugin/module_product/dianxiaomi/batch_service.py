@@ -79,7 +79,7 @@ async def eligible_shops(auth, db):
 
 
 async def matched_shops(local_shops):
-    catalog = await _collector_call("核对店小秘店铺", lambda client: client.request("GET", "dianxiaomi/shops"))
+    catalog = await _collector_call("核对店小秘店铺", lambda client: client.request("GET", "dianxiaomi/shops", timeout=30))
 
     def key(shop):
         return shop["platform"], shop["name"].strip().casefold()

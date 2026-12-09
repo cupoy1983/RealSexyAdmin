@@ -67,6 +67,7 @@ export default {
     return request<ApiResponse<ClaimOptions>>({
       url: `${workflow}/options`,
       method: "get",
+      timeout: 35000,
       params: { keyword },
     });
   },
@@ -74,6 +75,7 @@ export default {
     return request<ApiResponse<Omit<ClaimOptions, "sources">>>({
       url: `${workflow}/shops`,
       method: "get",
+      timeout: 35000,
     });
   },
   listingVariants(id: number, from_pool: boolean) {
@@ -103,7 +105,7 @@ export default {
       url: `${workflow}/jobs`,
       method: "post",
       data: { source_ids, pool_ids, store_ids, request_key, to_pending, sku_selections },
-      ...(to_pending ? { timeout: 360000 } : {}),
+      timeout: to_pending ? 360000 : 35000,
     });
   },
   queue() {

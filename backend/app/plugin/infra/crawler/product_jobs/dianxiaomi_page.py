@@ -12,7 +12,7 @@ from app.plugin.module_product.dianxiaomi_workflow import (
 )
 
 from ..auth_session import AuthSessionStore
-from ..engine import BrowserJobOptions, browser_proxy_args, run_browser_job
+from ..engine import BrowserJobOptions, browser_proxy_args, direct_browser_environment, run_browser_job
 from ..login_service import DEVICE
 from .ali1688 import CollectionFailure
 
@@ -39,34 +39,43 @@ def session_store(auth_dir):
 
 
 async def list_claim_shops(state, *, executable):
-    async def read_page(page, path):
-        await DianxiaomiPages(page, {})._go(path)
+    from playwright.async_api import async_playwright
+
+    async def read_page(context, path):
+        page = await context.new_page()
+        await page.goto(ORIGIN + path, wait_until="commit", timeout=8000)
         tags = page.locator(SHOP_TAGS).filter(visible=True)
-        await tags.filter(has_text=re.compile(r"^\s*全部\s*$")).first.wait_for(timeout=5000)
+        try:
+            await tags.filter(has_text=re.compile(r"^\s*全部\s*$")).first.wait_for(timeout=14000)
+        except Exception:
+            DianxiaomiPages(page, {})._require_location(path)
+            raise
+        DianxiaomiPages(page, {})._require_location(path)
         names = [name.strip() for name in await tags.all_inner_texts()]
         return [name for name in names if name and name != "全部"]
 
-    async def read(context):
-        coupang = await context.page.context.new_page()
-        platforms = list(DRAFTS)
-        groups = await asyncio.gather(
-            *(read_page(page, DRAFTS[platform][1]) for page, platform in zip((context.page, coupang), platforms)),
-            return_exceptions=True,
+    platforms = list(DRAFTS)
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(
+            executable_path=executable, headless=True, timeout=7000,
+            args=["--no-sandbox", *browser_proxy_args("dianxiaomi")], env=direct_browser_environment(),
         )
-        if all(isinstance(group, Exception) for group in groups):
-            raise groups[0]
-        return {
-            "shops": [{"platform": platform, "name": name}
-                      for platform, group in zip(platforms, groups) if isinstance(group, list)
-                      for name in group],
-            "unavailable_platforms": [platform for platform, group in zip(platforms, groups) if isinstance(group, Exception)],
-        }
-
-    return await run_browser_job(ORIGIN + CAPTURE_PATH, read, options=BrowserJobOptions(
-        executable=executable, storage_state=state, locale="zh-CN",
-        launch_args=("--no-sandbox", *browser_proxy_args("dianxiaomi")),
-        navigation_timeout_seconds=8, handler_timeout_seconds=10,
-    ))
+        try:
+            context = await browser.new_context(storage_state=state, locale="zh-CN")
+            groups = await asyncio.gather(
+                *(read_page(context, DRAFTS[platform][1]) for platform in platforms),
+                return_exceptions=True,
+            )
+        finally:
+            await browser.close()
+    if all(isinstance(group, Exception) for group in groups):
+        raise groups[0]
+    return {
+        "shops": [{"platform": platform, "name": name}
+                  for platform, group in zip(platforms, groups) if isinstance(group, list)
+                  for name in group],
+        "unavailable_platforms": [platform for platform, group in zip(platforms, groups) if isinstance(group, Exception)],
+    }
 
 
 class DianxiaomiPages:
@@ -76,6 +85,9 @@ class DianxiaomiPages:
 
     async def _go(self, path):
         await self.page.goto(ORIGIN + path, wait_until="domcontentloaded")
+        self._require_location(path)
+
+    def _require_location(self, path):
         address = urlsplit(self.page.url)
         if address.scheme != "https" or address.hostname not in DOMAINS or address.path != path:
             raise CollectionFailure("needs_login", "login_required")

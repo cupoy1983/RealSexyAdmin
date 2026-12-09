@@ -163,7 +163,7 @@ async def test_listing_selection_filters_skus_and_their_property_images(monkeypa
             ]}],
         },
     }
-    pool = SimpleNamespace(source_id="12345", source_url=FIRST, title="Example", snapshot=snapshot)
+    pool = SimpleNamespace(source_id="12345", source_url=FIRST, title="Example", snapshot=snapshot, is_deleted=False)
     monkeypatch.setattr(listing_service, "formal_product", AsyncMock(return_value=None))
     monkeypatch.setattr(listing_service, "listing_source_snapshot", AsyncMock(return_value=snapshot))
     db = SimpleNamespace(get=AsyncMock(return_value=pool))

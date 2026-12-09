@@ -1,10 +1,12 @@
+import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.exceptions import CustomException
+from app.plugin.infra.crawler.product_jobs import dianxiaomi_page
 from app.modules.system.user.model import UserModel
 from app.plugin.module_ecommerce.store.model import StoreModel
 from app.plugin.module_ecommerce.store.service import StoreService
@@ -24,6 +26,44 @@ def test_workflow_routes_replace_shop_mapping_routes():
     assert paths["/product/dianxiaomi/workflow/options"]["get"]["security"]
     assert paths["/product/dianxiaomi/workflow/session"]["get"]["security"]
     assert paths["/product/dianxiaomi/workflow/login"]["post"]["security"]
+
+
+async def test_shop_catalog_opens_draft_pages_and_allows_delayed_store_tags(monkeypatch):
+    def page_for(platform):
+        path = dianxiaomi_page.DRAFTS[platform][1]
+        url = dianxiaomi_page.ORIGIN + path
+        tags = Mock()
+        tags.filter.return_value = tags
+        tags.all_inner_texts = AsyncMock(return_value=["全部", f"{platform} 测试店"])
+
+        async def wait_for(*, timeout):
+            assert timeout >= 11000
+
+        tags.first.wait_for = AsyncMock(side_effect=wait_for)
+        return SimpleNamespace(url=url, locator=Mock(return_value=tags), goto=AsyncMock())
+
+    aliexpress = page_for("aliexpress_full")
+    coupang = page_for("coupang")
+    context = SimpleNamespace(new_page=AsyncMock(side_effect=[aliexpress, coupang]))
+    browser = SimpleNamespace(new_context=AsyncMock(return_value=context), close=AsyncMock())
+    launch = AsyncMock(return_value=browser)
+    playwright = MagicMock()
+    playwright.__aenter__.return_value = SimpleNamespace(chromium=SimpleNamespace(launch=launch))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", SimpleNamespace(async_playwright=lambda: playwright))
+    result = await dianxiaomi_page.list_claim_shops({}, executable="chrome")
+
+    assert launch.call_args.kwargs["headless"]
+    browser.new_context.assert_awaited_once_with(storage_state={}, locale="zh-CN")
+    browser.close.assert_awaited_once()
+    aliexpress.goto.assert_awaited_once_with(aliexpress.url, wait_until="commit", timeout=8000)
+    coupang.goto.assert_awaited_once_with(coupang.url, wait_until="commit", timeout=8000)
+    assert result == {
+        "shops": [
+            {"platform": "aliexpress_full", "name": "aliexpress_full 测试店"},
+            {"platform": "coupang", "name": "coupang 测试店"},
+        ],
+        "unavailable_platforms": [],
+    }
 
 
 @pytest.mark.parametrize("state", ["not_logged_in", "valid"])

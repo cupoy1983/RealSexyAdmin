@@ -18,6 +18,9 @@ from .lifecycle import clean_files
 from .dianxiaomi_queue import ClaimQueue
 
 
+SHOP_CATALOG_TIMEOUT_SECONDS = 25
+
+
 class JobRunner:
     def __init__(self, store, adapter, *, gate=None, timeout=120, results_dir=None, diagnostics_dir=None):
         self.store, self.adapter, self.gate, self.timeout = store, adapter, gate, timeout
@@ -83,7 +86,7 @@ class ClaimShopCatalog:
             if self.cache and self.cache[0] == version and self.cache[1] > time.monotonic():
                 return self.cache[2]
             try:
-                result = {"state": "ready", **await asyncio.wait_for(self.read(state), timeout=12)}
+                result = {"state": "ready", **await asyncio.wait_for(self.read(state), timeout=SHOP_CATALOG_TIMEOUT_SECONDS)}
             except CollectionFailure:
                 return {"state": "needs_login", "shops": []}
             except Exception:
@@ -123,7 +126,7 @@ async def main():
         def claim_shops():
             future = asyncio.run_coroutine_threadsafe(catalog.get(), loop)
             try:
-                return future.result(timeout=13)
+                return future.result(timeout=SHOP_CATALOG_TIMEOUT_SECONDS + 2)
             except TimeoutError:
                 future.cancel()
                 raise JobError(503, "shop_catalog_timeout") from None
