@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 
 from sqlalchemy import func, select
@@ -10,6 +11,30 @@ from app.plugin.module_selection.category.model import CategoryModel
 
 from .pool_model import CapturedProduct
 from .service import CaptureServiceUnavailable, canonical_offer_url, current_product, job_result
+
+
+def capture_image(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value.startswith("//"):
+        value = f"https:{value}"
+    return value if value.startswith(("https://", "http://")) else None
+
+
+def capture_spec_image(sku, spec):
+    parts = [part.strip() for part in re.split("[>;]", spec.replace("&gt;", ">"))]
+    properties = sku.get("properties") or []
+    if len(parts) != len(properties):
+        return None
+    images = {
+        image
+        for part, prop in zip(parts, properties, strict=True)
+        for value in prop.get("values") or []
+        if any(str(value[key]).strip() == part for key in ("name", "label", "vid") if value.get(key) is not None)
+        if (image := capture_image(value.get("imageUrl")))
+    }
+    return next(iter(images)) if len(images) == 1 else None
 
 
 async def categories(db, *, include_path=False):

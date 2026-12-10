@@ -2,11 +2,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Security
 from pydantic import BaseModel, Field
+from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema
-from app.core.dependencies import AuthPermission, db_getter
+from app.core.dependencies import AuthPermission, db_getter, redis_getter
 from app.core.router_class import OperationLogRoute
 
 from . import batch_service, listing
@@ -15,6 +16,7 @@ from . import batch_service, listing
 # 沿用授权标识，已有管理员和运营配置在入口更名后继续生效。
 LoginAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:dianxiaomi:shop_manage"]))]
 Database = Annotated[AsyncSession, Depends(db_getter)]
+Cache = Annotated[Redis, Depends(redis_getter)]
 ClaimAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:dianxiaomi:claim"]))]
 ClaimRouter = APIRouter(prefix="/dianxiaomi/workflow", tags=["店小秘工作流"], route_class=OperationLogRoute)
 LoginRouter = APIRouter(prefix="/dianxiaomi/workflow/login", tags=["店小秘会话"])
@@ -52,10 +54,10 @@ async def options_controller(auth: ClaimAuth, db: Database, keyword: Annotated[s
 
 
 @ClaimRouter.post("/jobs", response_model=ResponseSchema[dict])
-async def submit_controller(auth: ClaimAuth, db: Database, data: BatchInput):
+async def submit_controller(auth: ClaimAuth, db: Database, redis: Cache, data: BatchInput):
     return SuccessResponse(data=await batch_service.submit_batch(
         auth, db, data.source_ids, data.store_ids, data.request_key, data.pool_ids,
-        to_pending=data.to_pending, sku_selections=data.sku_selections,
+        to_pending=data.to_pending, sku_selections=data.sku_selections, redis=redis,
     ))
 
 
@@ -77,8 +79,8 @@ class PrepareListingInput(BaseModel):
 
 
 @ClaimRouter.post("/aliexpress/prepare", response_model=ResponseSchema[dict])
-async def prepare_listing_controller(auth: ClaimAuth, db: Database, data: PrepareListingInput):
-    return SuccessResponse(data=await listing.prepare(auth, db, data.id, data.from_pool, data.sku_codes))
+async def prepare_listing_controller(auth: ClaimAuth, db: Database, redis: Cache, data: PrepareListingInput):
+    return SuccessResponse(data=await listing.prepare(auth, db, data.id, data.from_pool, data.sku_codes, redis=redis))
 
 
 @ClaimRouter.get("/aliexpress/variants", response_model=ResponseSchema[list])

@@ -116,7 +116,16 @@
       </ElDescriptionsItem>
       <ElDescriptionsItem label="AI 筛图">
         <div v-for="image in listing.images" :key="image.number">
-          <a :href="image.url" target="_blank" rel="noopener noreferrer">图片 {{ image.number }}</a>
+          <ElImage
+            v-if="image.translated_jpeg"
+            :src="`data:image/jpeg;base64,${image.translated_jpeg}`"
+            :preview-src-list="[`data:image/jpeg;base64,${image.translated_jpeg}`, image.url]"
+            preview-teleported
+            class="source-image"
+            fit="contain"
+            :alt="`图片 ${image.number} 英文版`"
+          />
+          <a :href="image.url" target="_blank" rel="noopener noreferrer">原图 {{ image.number }}</a>
           · {{ image.usable ? "可用" : "待核对" }} · {{ image.reason }}
         </div>
         <span v-if="!listing.images.length">缺少可检查的图片</span>

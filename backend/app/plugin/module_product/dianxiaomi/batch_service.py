@@ -96,7 +96,7 @@ async def matched_shops(local_shops):
     return matched, catalog["state"], catalog.get("unavailable_platforms", [])
 
 
-async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=(), *, to_pending=False, sku_selections=None):
+async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=(), *, to_pending=False, sku_selections=None, redis=None):
     source_ids = list(dict.fromkeys(source_ids))
     pool_ids = list(dict.fromkeys(pool_ids))
     if not 1 <= len(source_ids) + len(pool_ids) <= 30:
@@ -144,12 +144,12 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
         source_refs = {by_pool[id_]: (id_, True) for id_ in pool_ids}
         source_refs.update({by_source[id_]: (id_, False) for id_ in source_ids})
         if sku_selections is None:
-            prepared = await listing.prepare_batch(auth, db, source_refs)
+            prepared = await listing.prepare_batch(auth, db, source_refs, redis=redis)
         else:
             selections = {(row.id, row.from_pool): row.sku_codes for row in sku_selections}
             if len(selections) != len(sku_selections) or set(selections) != set(source_refs.values()):
                 raise CustomException(msg="请为每件商品确认刊登 SKU，同一来源链接请只选择一次")
-            prepared = await listing.prepare_batch(auth, db, source_refs, selections)
+            prepared = await listing.prepare_batch(auth, db, source_refs, selections, redis=redis)
         payload["listings"] = {url: prepared[url] for url in payload["source_urls"]}
     limit = 256 * 1024 if to_pending else 8192
     if len(json.dumps(payload, ensure_ascii=False).encode()) > limit:

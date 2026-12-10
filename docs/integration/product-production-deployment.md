@@ -15,7 +15,11 @@ Armbian 和 Collector 的部署与运行默认直连。服务出站、容器实�
 7. 验收版本、健康检查、菜单、快麦只读调用、Collector 能力与会话状态，以及授权后的实际 noVNC 窗口和 WebSocket。匿名 `401／403` 只证明权限保护正常，不能替代功能验收。
 8. 留存旧镜像、前端入口、环境文件和覆盖配置。应用回滚恢复对应版本；数据库按兼容性与恢复演练结论处理，不能自动 downgrade 或覆盖生产新增数据。DNS 回滚只用于换云场景。
 
-系统 AI 对话和店小秘刊登主模型共用 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。店小秘刊登可额外配置 `OPENAI_FALLBACK_BASE_URL`、`OPENAI_FALLBACK_MODEL` 和 `OPENAI_FALLBACK_API_KEY`，仅在主模型明确返回额度或金额上限错误时使用。使用 `gpt-6-luna` 时，聊天工厂会为带工具的 Chat Completions 请求设定 `reasoning_effort=none`。部署验收用本环境账户在聊天框开启新对话并检查流式回复。历史会话保存在当前 OA 数据库的 `agno_sessions` 表，消息在 `runs` 字段。
+系统 AI 对话和店小秘刊登主模型共用 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。店小秘刊登可额外配置 `OPENAI_FALLBACK_BASE_URL`、`OPENAI_FALLBACK_MODEL` 和 `OPENAI_FALLBACK_API_KEY`，在主模型连接失败或超时且重试仍失败，或主模型明确返回额度或金额上限错误时使用。使用 `gpt-6-luna` 时，聊天工厂会为带工具的 Chat Completions 请求设定 `reasoning_effort=none`。部署验收用本环境账户在聊天框开启新对话并检查流式回复。历史会话保存在当前 OA 数据库的 `agno_sessions` 表，消息在 `runs` 字段。
+
+需要为商品刊登的 OpenAI 请求使用独立出口时，在 OA 后端的 `backend/env/.env.prod` 中设置 `OPENAI_PROXY_URL=http://proxy.example:7890`，换成后端容器可达的实际 HTTP 或 HTTPS 代理地址。留空时该请求直连。配置生效需要重启 OA 后端，系统 AI 对话、备用模型及 Collector 的网络配置各自独立。
+
+配置 `OPENAI_FALLBACK_DINGTALK_CONVERSATION_ID` 后，每次切换到备用模型前向指定群发送通知。后续单个刊登请求仍优先尝试主模型。图片处理由 OA 生成，Collector 写入并回查待发布，OA 后端、商品执行器和前端须使用同一发布版本。
 
 ## 本轮范围与已知环境
 

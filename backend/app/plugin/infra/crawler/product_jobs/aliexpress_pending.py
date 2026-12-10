@@ -1,20 +1,25 @@
 """速卖通全托管刊登编辑和待发布回查。"""
 
 import asyncio
+import base64
 import re
 from contextlib import suppress
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
-from playwright.async_api import Error as BrowserError, expect
+import httpx
+from playwright.async_api import Error as BrowserError
+from playwright.async_api import expect
 
 from app.plugin.module_product.dianxiaomi_workflow import (
-    ListingIncomplete, ListingIssue, PageResultUnknown, PendingListing,
+    ListingIncomplete,
+    ListingIssue,
+    PageResultUnknown,
+    PendingListing,
 )
 
 from .dianxiaomi_page import DOMAINS, MAIN_ROWS, DianxiaomiPages
 from .jit_warehouse import choose_jit_warehouse
-
 
 PENDING_PATH = "/web/smtChoice/offline"
 EDIT_PATH = "/web/smtChoice/edit"
@@ -47,12 +52,12 @@ class AliexpressPendingPages(DianxiaomiPages):
             record = await self._find_claim(source_url, shop, PENDING_PATH)
             if not record or expected is None:
                 return record
-            listing, category, customs, compliance, warehouses = expected
+            listing, category, customs, compliance, warehouses, saved_images = expected
             editor = await self.open_editor(source_url, shop, record)
             try:
                 form = ListingForm(editor)
                 await form.verify_identity(self.draft_names[shop], source_url)
-                await form.verify_saved(listing, customs, compliance, warehouses)
+                await form.verify_saved(listing, customs, compliance, warehouses, saved_images)
                 selection = form.category_selection()
                 try:
                     await expect(selection).to_have_text(category, timeout=8000)
@@ -101,7 +106,7 @@ class AliexpressPendingPages(DianxiaomiPages):
             await form.verify_identity(self.draft_names[shop], source_url)
             customs, compliance = await form.fill(listing)
             category = (await form.category_selection().inner_text()).strip()
-            self.pending_fields[source_url, shop] = (listing, category, customs, compliance, form.stock_warehouses)
+            self.pending_fields[source_url, shop] = (listing, category, customs, compliance, form.stock_warehouses, form.saved_images)
             await form.save(button)
         except ListingIncomplete:
             self.pending_fields.pop((source_url, shop), None)
@@ -117,6 +122,7 @@ class AliexpressPendingPages(DianxiaomiPages):
 class ListingForm:
     def __init__(self, page):
         self.stock_warehouses = {}
+        self.saved_images = {}
         self.page = page
         self.options = page.locator(".ant-select-item-option-content:visible")
 
@@ -215,11 +221,27 @@ class ListingForm:
                 if await self.field(label).count():
                     await self.choose(label, listing.material)
         await self.clear_custom_attributes()
-        await self.fill_variants(listing.variants, listing.shipping_origin)
+        sku_images = {image.url: image for image in listing.images} if listing.localized_images else {}
+        await self.fill_variants(listing.variants, listing.shipping_origin, sku_images)
         body = self.description()
         await body.fill(listing.description)
+        if listing.localized_images:
+            urls = [image.display_url for image in listing.images]
+            await body.evaluate("""(body, urls) => {
+                for (const url of urls) {
+                    const paragraph = body.ownerDocument.createElement('p');
+                    const image = body.ownerDocument.createElement('img');
+                    image.src = url;
+                    paragraph.append(image);
+                    body.append(paragraph);
+                }
+                body.dispatchEvent(new Event('input', {bubbles: true}));
+            }""", urls)
+            self.saved_images["description"] = urls
         await body.press("Tab")
         white_url = await self.fill_primary(listing.images)
+        if listing.localized_images:
+            self.saved_images["primary"] = white_url
         await self.fill_marketing(white_url)
         customs = await self.fill_customs(listing.material)
         return customs, await self.fill_compliance()
@@ -231,7 +253,7 @@ class ListingForm:
         await self.page.get_by_text("删除全部", exact=True).filter(visible=True).first.click()
         await self.page.get_by_role("dialog").filter(visible=True).get_by_role("button", name=CONFIRM).click()
 
-    async def fill_variants(self, variants, shipping_origin):
+    async def fill_variants(self, variants, shipping_origin, sku_images=None):
         headings = self.page.get_by_text("供货价(CNY)", exact=True)
         if not await headings.count():
             raise ListingIncomplete(ListingIssue(field="供货价币种", message="需提供店铺币种的核算规则"))
@@ -281,6 +303,9 @@ class ListingForm:
             await sku_row.locator("input[name=price]").fill(f"{variant.supply_price_cny:.2f}")
             if await names.count() == len(variants):
                 await names.nth(index).fill(variant.name.replace(" ", "-"))
+            if sku_images and variant.image:
+                issue = ListingIssue(field="规格图", sku=variant.sku_code, message="未能在店小秘确认该规格的图片上传")
+                self.saved_images.setdefault("variants", {})[variant.sku_code] = await self.upload_image(sku_row, sku_images[variant.image], issue)
             self.stock_warehouses[variant.sku_code] = await self.fill_stock(
                 sku_row.locator("td").nth(stock_column), variant, shipping_origin=shipping_origin,
             )
@@ -356,6 +381,45 @@ class ListingForm:
         await dialog.get_by_text("全部SKU", exact=True).filter(visible=True).click()
         await dialog.get_by_role("button", name=CONFIRM).click()
 
+    async def image_previews(self, scope):
+        return await scope.locator("img:visible").evaluate_all("images => images.map(img => img.currentSrc || img.src)")
+
+    async def upload_image(self, scope, image, issue):
+        file_input = scope.locator('input[type="file"]')
+        if await file_input.count() != 1:
+            raise ListingIncomplete(issue)
+        before = set(await self.image_previews(scope))
+        try:
+            if image.translated_jpeg:
+                content = base64.b64decode(image.translated_jpeg, validate=True)
+                extension, mime = "jpg", "image/jpeg"
+            else:
+                target = urlsplit(image.url)
+                host = target.hostname or ""
+                if (host != "alicdn.com" and not host.endswith(".alicdn.com")) or target.port not in (None, 443):
+                    raise ListingIncomplete(issue)
+                async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
+                    async with client.stream("GET", image.url) as response:
+                        response.raise_for_status()
+                        mime = response.headers.get("content-type", "").split(";")[0]
+                        extension = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(mime)
+                        if not extension:
+                            raise ListingIncomplete(issue)
+                        content = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            content.extend(chunk)
+                            if len(content) > 5_000_000:
+                                raise ListingIncomplete(issue)
+            await file_input.set_input_files({"name": f"listing.{extension}", "mimeType": mime, "buffer": bytes(content)})
+            for _ in range(30):
+                added = [url for url in await self.image_previews(scope) if url.startswith("https://") and url not in before]
+                if len(added) == 1:
+                    return added[0]
+                await asyncio.sleep(0.3)
+        except (BrowserError, ValueError, httpx.HTTPError) as exc:
+            raise ListingIncomplete(issue) from exc
+        raise ListingIncomplete(issue)
+
     async def fill_primary(self, images):
         field = self.field("产品图片")
         inputs = field.locator("input[type=checkbox]")
@@ -368,19 +432,33 @@ class ListingForm:
           }
           return '';
         })""")
-        white = {image_key(image.url) for image in images if image.white_background} - {""}
+        originals = [image for image in images if image.white_background and not image.translated_jpeg]
+        white = {image_key(image.url) for image in originals} - {""}
         if not urls:
             # 待发布编辑器直接显示已保存的图片，不显示采集箱的「选用」复选框。
             saved = await field.locator("img:visible").evaluate_all("images => images.map(img => img.currentSrc || img.src)")
             if len(saved) == 1 and image_key(saved[0]) in white:
-                return next(image.url for image in images if image_key(image.url) == image_key(saved[0]))
+                return next(image.url for image in originals if image_key(image.url) == image_key(saved[0]))
         index = next((i for i, url in enumerate(urls) if image_key(url) in white), None)
+        if index is None:
+            translated = next((image for image in images if image.white_background and image.translated_jpeg), None)
+            if translated:
+                issue = ListingIssue(field="英文白底主图", message="未能在店小秘确认英文图片上传并设为首图")
+                if urls and len(urls) != await labels.count():
+                    raise ListingIncomplete(issue)
+                for i, checkbox in enumerate(await inputs.all()):
+                    if await checkbox.is_checked():
+                        await labels.nth(i).click()
+                uploaded = await self.upload_image(field, translated, issue)
+                if (await self.image_previews(field))[:1] == [uploaded]:
+                    return uploaded
+                raise ListingIncomplete(issue)
         if index is None or len(urls) != await labels.count():
             raise ListingIncomplete(ListingIssue(field="白底主图", message="采集箱内未找到与 AI 筛图一致的白底图，请核对图片"))
         for i, checkbox in enumerate(await inputs.all()):
             if await checkbox.is_checked() != (i == index):
                 await labels.nth(i).click()
-        return next(image.url for image in images if image_key(image.url) == image_key(urls[index]))
+        return next(image.url for image in originals if image_key(image.url) == image_key(urls[index]))
 
     def marketing_slot(self, label):
         return self.field("营销图片").locator(".market-img-item").filter(has_text=re.compile(label)).first
@@ -529,12 +607,19 @@ class ListingForm:
             raise ListingIncomplete(*issues)
         return chosen
 
-    async def verify_saved(self, listing, customs_values, compliance, warehouses=None):
+    async def verify_saved(self, listing, customs_values, compliance, warehouses=None, saved_images=None):
         issues = []
         body = self.description()
         await body.wait_for()
         if " ".join((await body.inner_text()).split()) != " ".join(listing.description.split()):
             issues.append(ListingIssue(field="PC端描述", message="重新打开待发布后与生成文案不一致"))
+        if saved_images:
+            urls = await body.locator("img").evaluate_all("images => images.map(img => img.getAttribute('src'))")
+            if urls != saved_images.get("description"):
+                issues.append(ListingIssue(field="详情图", message="待发布内的详情图与提交内容不一致"))
+            primary = await self.image_previews(self.field("产品图片"))
+            if not primary or image_key(primary[0]) != image_key(saved_images["primary"]):
+                issues.append(ListingIssue(field="主图", message="待发布内的首图与提交内容不一致"))
         table = self.page.get_by_text("供货价(CNY)", exact=True).first.locator("xpath=ancestor::table[1]")
         rows = table.locator("tbody tr").filter(has=self.page.locator("input[name=variationSku]"))
         expected_codes = {variant.sku_code for variant in listing.variants}
@@ -548,6 +633,11 @@ class ListingForm:
         column = await self.stock_column(table)
         cells = {code: rows.nth(index).locator("td").nth(column) for index, code in enumerate(codes)}
         for variant in listing.variants:
+            expected_image = (saved_images or {}).get("variants", {}).get(variant.sku_code)
+            if expected_image and variant.sku_code in codes:
+                previews = await self.image_previews(rows.nth(codes.index(variant.sku_code)))
+                if image_key(expected_image) not in {image_key(url) for url in previews}:
+                    issues.append(ListingIssue(field="规格图", sku=variant.sku_code, message="待发布内的规格图与提交内容不一致"))
             cell = cells.get(variant.sku_code)
             if cell is None or await self.stock_value(cell) != variant.stock:
                 issues.append(ListingIssue(field="库存", sku=variant.sku_code, message="重新打开待发布后库存与预期不一致"))

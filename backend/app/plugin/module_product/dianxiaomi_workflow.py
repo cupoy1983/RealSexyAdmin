@@ -26,11 +26,17 @@ class ListingVariant(BaseModel):
     supply_price_cny: PositiveFloat
     package: ListingPackage
     stock: int | None = Field(default=None, ge=1, le=999, strict=True)
+    image: str | None = Field(default=None, max_length=2048, pattern=r"^https://")
 
 
 class ListingImage(BaseModel):
     url: str = Field(max_length=2048, pattern=r"^https://")
     white_background: bool = False
+    translated_jpeg: str | None = Field(default=None, max_length=2_666_668, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
+
+    @property
+    def display_url(self) -> str:
+        return f"data:image/jpeg;base64,{self.translated_jpeg}" if self.translated_jpeg else self.url
 
 
 class PendingListing(BaseModel):
@@ -40,6 +46,7 @@ class PendingListing(BaseModel):
     shipping_origin: str | None = Field(default=None, min_length=1, max_length=100)
     variants: list[ListingVariant] = Field(min_length=1, max_length=100)
     images: list[ListingImage] = Field(min_length=1, max_length=16)
+    localized_images: bool = False
 
 
 class ListingPreparation(BaseModel):

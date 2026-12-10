@@ -3,13 +3,12 @@ from unittest.mock import AsyncMock, MagicMock, call
 
 import httpx
 import pytest
-from openai import APIStatusError, AuthenticationError
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError
 
 from app.plugin.infra.crawler.product_jobs.dianxiaomi_queue import ClaimBatch, ClaimQueue
+from app.plugin.infra.crawler.product_jobs.jit_warehouse import choose_jit_warehouse
 from app.plugin.infra.crawler.product_jobs.service import JobRunner
 from app.plugin.module_product.dianxiaomi import listing as listing_service
-from app.plugin.infra.crawler.product_jobs.jit_warehouse import choose_jit_warehouse
-
 from app.plugin.module_product.dianxiaomi_workflow import (
     ClaimShop,
     ListingIncomplete,
@@ -21,7 +20,6 @@ from app.plugin.module_product.dianxiaomi_workflow import (
     process_claim_batch,
     process_pending_batch,
 )
-
 
 FIRST = "https://detail.1688.com/offer/1.html"
 SECOND = "https://detail.1688.com/offer/2.html"
@@ -138,14 +136,14 @@ async def test_preparation_omits_zero_stock_and_caps_supplier_quantity(monkeypat
     ))
     output = listing_service.EnglishContent(
         title=fixture["title"], description=fixture["description"], variants=["Silver"],
-        images=[listing_service.ImageReview(number=1, usable=True, reason="", white_background=True)],
+        images=[listing_service.ImageReview(number=1, usable=True, reason="", white_background=True, human_presence="none", has_chinese=False)],
     )
     render = AsyncMock(return_value=output)
     monkeypatch.setattr(listing_service, "english_content", render)
     result = await listing_service.prepare_batch(None, None, {FIRST: (1, False)})
     assert [(row["sku_code"], row["stock"]) for row in result[FIRST]["listing"]["variants"]] == [("TEST-01", 999)]
     assert result[FIRST]["listing"]["shipping_origin"] == "浙江省杭州市"
-    render.assert_awaited_once_with(fixture["title"], ["Silver"], images)
+    render.assert_awaited_once_with(fixture["title"], ["Silver"], images, redis=None)
 
 
 async def test_listing_selection_filters_skus_and_their_property_images(monkeypatch):
@@ -169,9 +167,61 @@ async def test_listing_selection_filters_skus_and_their_property_images(monkeypa
     db = SimpleNamespace(get=AsyncMock(return_value=pool))
     _, variants, images, _, _ = await listing_service.listing_facts(None, db, 1, True, ["TEST-01"])
     assert [(row["sku_code"], row["stock"]) for row in variants] == [("TEST-01", 6)]
+    assert variants[0]["image"] == image_base + "red.png"
     assert images == [image_base + "main.png", image_base + "red.png"]
     with pytest.raises(listing_service.CustomException, match="已失效"):
         await listing_service.listing_facts(None, db, 1, True, ["WRONG"])
+
+
+@pytest.mark.parametrize("initial,verified,eligible", [
+    ("hands_only", "hands_only", True),
+    ("other", "other", False),
+    ("unknown", "hands_only", False),
+    ("hands_only", "other", False),
+])
+async def test_render_accepts_hands_only_in_the_primary(monkeypatch, initial, verified, eligible):
+    region = listing_service.TextRegion(box=(10, 10, 900, 100), source="20 厘米", english="20 cm")
+    photos = ["https://img.alicdn.com/hand.jpg", "https://img.alicdn.com/main.jpg"]
+    first = listing_service.EnglishContent(title="Example", description="Example", variants=["Silver"], images=[
+        listing_service.ImageReview(number=1, usable=True, reason="", white_background=True,
+                                    human_presence=initial, has_chinese=True, text_regions=[region]),
+        listing_service.ImageReview(number=2, usable=True, reason="", white_background=True, human_presence="none", has_chinese=False),
+    ])
+    second = first.model_copy(update={"variants": [], "images": [
+        listing_service.ImageReview(number=1, usable=True, reason="", white_background=True, human_presence=verified, has_chinese=False),
+    ]})
+    monkeypatch.setattr(listing_service, "english_content", AsyncMock(side_effect=[first, second]))
+    monkeypatch.setattr(listing_service, "translate_image", AsyncMock(return_value="YWJj"))
+    data = await listing_service.render_listing(("Source", [{"name": "银色", "image": photos[0]}], photos, None, None))
+    assert data["images"][0]["usable"] and data["images"][0]["white_background"] is eligible
+    assert data["images"][0]["translated_jpeg"] == "YWJj"
+    assert data["images"][1]["white_background"]
+    listing_service.translate_image.assert_awaited_once_with(photos[0], [region])
+
+
+def test_image_text_translation_preserves_measurement_and_replaces_pixels():
+    import base64
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    from app.plugin.module_product.dianxiaomi.image_translation import replace_text, translated_text
+
+    region = listing_service.TextRegion(box=(50, 100, 900, 400), source="18.5 厘米 / 12 毫米", english="18.5 厘米 / 12 mm")
+    assert translated_text(region) == "18.5 cm / 12 mm"
+    with pytest.raises(ValueError):
+        translated_text(region.model_copy(update={"english": "185 mm / 12 mm"}))
+    with pytest.raises(ValueError):
+        translated_text(region.model_copy(update={"english": "18.5 in / 12 mm"}))
+    with pytest.raises(ValueError):
+        translated_text(region.model_copy(update={"source": "宽 12 mm", "english": "Width 12 cm"}))
+    image = Image.new("RGB", (300, 160), "white")
+    ImageDraw.Draw(image).rectangle((30, 20, 250, 50), fill="black")
+    raw = BytesIO()
+    image.save(raw, format="PNG")
+    result = Image.open(BytesIO(base64.b64decode(replace_text(raw.getvalue(), [region]))))
+    assert result.size == image.size
+    assert sum(result.getpixel((x, 47))[0] > 240 for x in range(30, 250)) > 50
 
 
 @pytest.mark.parametrize("raw_stock,sku", [("0", None), (None, "TEST-01"), ("2.5", "TEST-01")])
@@ -231,26 +281,40 @@ async def test_listing_requires_shared_openai_configuration(monkeypatch):
     client.assert_not_called()
 
 
+@pytest.mark.parametrize("primary_base,proxy_url", [
+    ("https://api.openai.com/v1", "http://proxy.example:7890"),
+    ("https://api.openai.com/v1", ""),
+    ("https://primary.example", "http://proxy.example:7890"),
+])
 @pytest.mark.parametrize("failure,configure_backup,expected", [
     (None, True, None),
+    ("connect", True, None),
+    ("offline", True, None),
+    ("offline", False, "刊登 AI 连接失败"),
+    ("timeout_then_success", True, None),
+    ("timeout", True, None),
+    ("timeout", False, "刊登 AI 请求超时"),
+    ("timeout_notice_failure", True, None),
     ((429, "insufficient_quota"), True, None),
     ((429, "api_key_spend_limit_exceeded"), True, None),
     ((429, "insufficient_quota"), False, "请配置完整的 DeepSeek 备用模型"),
-    ((429, "rate_limit_exceeded"), True, "AI 刊登资料生成失败"),
+    ((429, "rate_limit_exceeded"), True, "刊登 AI 请求过于频繁"),
     ((401, "invalid_api_key"), True, "刊登 AI 授权失败"),
 ])
-async def test_listing_switches_only_when_primary_quota_is_exhausted(
-    monkeypatch, failure, configure_backup, expected,
+async def test_listing_retries_network_failures_and_uses_backup_for_network_or_quota_errors(
+    monkeypatch, primary_base, proxy_url, failure, configure_backup, expected,
 ):
     from app.plugin.module_product.capture.config import _CaptureSettings
 
     shared = SimpleNamespace(
-        OPENAI_BASE_URL="https://primary.example", OPENAI_MODEL="primary", OPENAI_API_KEY="test-primary",
+        OPENAI_BASE_URL=primary_base, OPENAI_MODEL="primary", OPENAI_API_KEY="test-primary",
     )
     config = _CaptureSettings(
         _env_file=None, OPENAI_FALLBACK_BASE_URL="https://fallback.example",
         OPENAI_FALLBACK_MODEL="deepseek-flash",
         OPENAI_FALLBACK_API_KEY="test-fallback" if configure_backup else "",
+        OPENAI_PROXY_URL=proxy_url,
+        OPENAI_FALLBACK_DINGTALK_CONVERSATION_ID="fixture-group",
     )
     monkeypatch.setattr(listing_service, "settings", shared)
     monkeypatch.setattr(listing_service, "capture_settings", lambda: config)
@@ -259,7 +323,13 @@ async def test_listing_switches_only_when_primary_quota_is_exhausted(
                 '"images":[{"number":1,"usable":true,"reason":"","white_background":true}]}',
     ))])
     primary, backup = AsyncMock(return_value=output), AsyncMock(return_value=output)
-    if failure:
+    network_failures = ("connect", "offline", "timeout_then_success", "timeout", "timeout_notice_failure")
+    recovered_failures = ("connect", "timeout_then_success")
+    if failure in network_failures:
+        error_type = APITimeoutError if failure.startswith("timeout") else APIConnectionError
+        network_error = error_type(request=httpx.Request("POST", shared.OPENAI_BASE_URL))
+        primary.side_effect = [network_error, output if failure in recovered_failures else network_error]
+    elif failure:
         status, code = failure
         error = AuthenticationError if status == 401 else APIStatusError
         primary.side_effect = error(
@@ -275,19 +345,42 @@ async def test_listing_switches_only_when_primary_quota_is_exhausted(
         ))
         return client
 
-    monkeypatch.setattr(listing_service, "AsyncOpenAI", make_client)
+    transport = MagicMock()
+    monkeypatch.setattr(listing_service.httpx, "AsyncClient", transport)
+    sdk = MagicMock(side_effect=make_client)
+    monkeypatch.setattr(listing_service, "AsyncOpenAI", sdk)
+    called = MagicMock()
+    group = AsyncMock()
+    if failure == "timeout_notice_failure":
+        group.side_effect = httpx.ConnectError("test notification failure")
+    called.attach_mock(group, "notify")
+    called.attach_mock(backup, "backup")
+    monkeypatch.setattr(listing_service, "DingtalkClient", lambda _: SimpleNamespace(send_ro_text_to_group=group))
     args = ("Example", ["Silver"], ["https://img.alicdn.com/sample.png"])
     if expected:
         with pytest.raises(listing_service.CustomException, match=expected):
-            await listing_service.english_content(*args)
+            await listing_service.english_content(*args, redis=object())
     else:
-        assert (await listing_service.english_content(*args)).images[0].white_background
-    primary.assert_awaited_once()
-    if failure and not expected:
+        assert (await listing_service.english_content(*args, redis=object())).images[0].white_background
+    assert primary.await_count == (2 if failure in network_failures else 1)
+    if primary_base == "https://api.openai.com/v1":
+        assert transport.call_count == 1
+        assert transport.call_args.kwargs["proxy"] == (proxy_url or None)
+        assert transport.call_args.kwargs["trust_env"] is False
+        assert sdk.call_args_list[0].kwargs["http_client"] is transport.return_value
+    else:
+        transport.assert_not_called()
+        assert "http_client" not in sdk.call_args_list[0].kwargs
+    if failure and failure not in recovered_failures and not expected:
         backup.assert_awaited_once()
+        assert "http_client" not in sdk.call_args_list[1].kwargs
         assert backup.call_args.kwargs == {**primary.call_args.kwargs, "model": "deepseek-flash"}
+        group.assert_awaited_once()
+        assert group.call_args.kwargs["conversation_id"] == "fixture-group"
+        assert [event[0] for event in called.mock_calls] == ["notify", "backup"]
     else:
         backup.assert_not_awaited()
+        group.assert_not_awaited()
 
 
 async def test_old_queue_snapshot_reports_missing_stock_before_editing():

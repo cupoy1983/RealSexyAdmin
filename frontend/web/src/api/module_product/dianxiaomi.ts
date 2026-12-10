@@ -41,9 +41,10 @@ export interface AliexpressListing {
     name: string;
     supply_price_cny: string | null;
     stock: number | null;
+    image?: string | null;
     package: Record<string, string>;
   }[];
-  images: { url: string; number: number; usable: boolean; reason: string }[];
+  images: { url: string; number: number; usable: boolean; reason: string; translated_jpeg?: string }[];
 }
 
 const workflow = "/product/dianxiaomi/workflow";
