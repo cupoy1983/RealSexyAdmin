@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from .schema import JobError, JobRequest, ProductReference
+from .schema import JobError, JobRequest, ProductReference, ProductTitleRequest
 from .dianxiaomi_queue import ClaimBatch, ClaimSwitch
 
 
@@ -51,15 +51,20 @@ def handler(store, registry, claim_queue=None, claim_shops=None):
                                             "max_running": 1, "idempotency_retention_seconds": store.retention,
                                             "save_modes": ["overwrite", "history"], "default_save_mode": "overwrite",
                                             "current_product_lookup": True, "product_results_shared_across_sessions": True})
-                if self.command == 'POST' and target.path == '/v1/products/current':
+                if self.command == 'POST' and target.path in {'/v1/products/current', '/v1/products/titles'}:
                     if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                         raise JobError(422, 'invalid_request')
                     size = int(self.headers.get('Content-Length', '0'))
-                    if not 0 < size <= 8192:
+                    limit = 16384 if target.path.endswith('/titles') else 8192
+                    if not 0 < size <= limit:
                         raise JobError(422, 'invalid_request')
-                    reference = ProductReference.model_validate_json(self.rfile.read(size)).model_dump(mode='json')
+                    body = self.rfile.read(size)
+                    if target.path.endswith('/titles'):
+                        request = ProductTitleRequest.model_validate_json(body)
+                        return self.reply(200, store.current_product_titles(owner, request.offer_ids))
+                    reference = ProductReference.model_validate_json(body).model_dump(mode='json')
                     return self.reply(200, store.current_product(owner, reference))
-                if self.command == "POST" and target.path == "/v1/jobs":
+                if self.command == "POST" and target.path in ("/v1/jobs", "/v1/jobs/start"):
                     if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                         raise JobError(422, "invalid_request")
                     size = int(self.headers.get("Content-Length", "0"))
@@ -69,11 +74,12 @@ def handler(store, registry, claim_queue=None, claim_shops=None):
                     if not re.fullmatch(r"[A-Za-z0-9_.:-]{8,128}", key):
                         raise JobError(422, "invalid_idempotency_key")
                     request = JobRequest.model_validate_json(self.rfile.read(size)).model_dump(mode="json")
-                    job, replayed = store.submit(owner, key, request)
+                    job, replayed = store.submit(owner, key, request, reuse_current=target.path.endswith('/start'))
                     return self.reply(200 if replayed else 202, {**job, "replayed": replayed})
                 match = re.fullmatch(r"/v1/jobs/([a-f0-9]{32})(/result)?", target.path)
                 if self.command == "GET" and match:
-                    return self.reply(200, store.get(owner, match[1], result=bool(match[2])))
+                    return self.reply(200, store.get(owner, match[1], result=bool(match[2]),
+                                                     include_result=self.headers.get('X-Collector-Include-Result') == '1'))
                 raise JobError(404, "not_found")
             except JobError as error:
                 return self.reply(error.status, error.data, error.reason)

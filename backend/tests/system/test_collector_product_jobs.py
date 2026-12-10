@@ -6,11 +6,13 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from app.plugin.infra.crawler.product_jobs.api import handler
 from app.plugin.infra.crawler.product_jobs.ali1688 import CollectionFailure, normalize
+from app.plugin.infra.crawler.product_jobs.client import ProductJobsClient
 from app.plugin.infra.crawler.product_jobs.schema import JobError, JobRequest
 from app.plugin.infra.crawler.product_jobs.service import JobRunner
 from app.plugin.infra.crawler.product_jobs.store import JobStore
@@ -31,9 +33,11 @@ def api(store,tmp_path):
         for name,key in [('product',KEY_A),('other',KEY_B)]]}))
     server=ThreadingHTTPServer(('127.0.0.1',0),handler(store,registry))
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-    def call(method,path,body=None,*,key=KEY_A,idem='fixture-unique-001'):
+    def call(method,path,body=None,*,key=KEY_A,idem='fixture-unique-001',include_result=False):
         conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
         headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','Idempotency-Key':idem}
+        if include_result:
+            headers['X-Collector-Include-Result'] = '1'
         conn.request(method,'/v1/'+path,json.dumps(body) if body is not None else None,headers)
         response=conn.getresponse();result=(response.status,json.loads(response.read()));conn.close();return result
     yield call
@@ -74,6 +78,34 @@ def test_invalid_body_and_platform_rejected(api):
     assert api('POST','jobs',{**REQUEST,'session_name':''})[0]==422
     assert api('POST','jobs',REQUEST,idem='')[0]==422
     assert api('POST','jobs',{**REQUEST,'caller_id':'other'})[0]==422
+
+
+def test_start_reuses_product_and_status_includes_complete_result(api, store):
+    code, queued = api('POST', 'jobs/start', REQUEST)
+    assert code == 202 and not queued['data']['replayed']
+    job_id = queued['data']['job_id']
+    for _ in range(3):
+        _, response = api('GET', 'jobs/' + job_id, include_result=True)
+        assert response['data']['state'] == 'queued' and 'result' not in response['data']
+    assert api('POST', 'jobs/start', REQUEST)[1]['data']['job_id'] == job_id
+    assert store.claim()['job_id'] == job_id
+    variants = [{'source_sku_id': str(i), 'spec_key': f'Spec {i}'} for i in range(3)]
+    properties = [{'values': [{'name': f'Spec {i}', 'imageUrl': f'https://img.alicdn.com/{i}.png'}
+                               for i in range(3)]}]
+    result = {'title': 'fixture', 'result_version': 1, 'sku': {'variants': variants, 'properties': properties}}
+    store.finish(job_id, 'succeeded', result=result)
+    saved = api('GET', 'jobs/' + job_id + '/result')[1]['data']
+    assert saved['sku'] == result['sku']
+    assert api('GET', 'jobs/' + job_id, include_result=True)[1]['data']['result'] == saved
+    assert 'result' not in api('GET', 'jobs/' + job_id)[1]['data']
+    assert api('GET', 'jobs/' + job_id, key=KEY_B, include_result=True)[0] == 404
+    assert api('POST', 'jobs/start', {**REQUEST, 'session_name': 'other'})[0] == 409
+    code, replayed = api('POST', 'jobs/start', {**REQUEST, 'session_name': 'other'}, idem='other-session-start')
+    assert code == 200 and replayed['data']['replayed']
+    assert replayed['data']['job_id'] == job_id and replayed['data']['result'] == saved
+    assert replayed['data']['session_name'] == REQUEST['session_name']
+    assert store.claim() is None
+    assert api('POST', 'jobs', REQUEST, idem='explicit-refresh')[0] == 202
 
 
 def test_concurrent_idempotency_and_queue_limit(tmp_path):
@@ -119,9 +151,38 @@ def test_current_product_api_needs_no_login_or_new_job(api, store):
     assert api('POST', 'products/current', reference, key='')[0] == 401
     assert api('POST', 'products/current', {**reference, 'session_name': 'not-needed'})[0] == 422
     assert api('POST', 'products/current', {**reference, 'url': 'https://127.0.0.1/private'})[0] == 422
+    titles = {'offer_ids': ['123456789', '2', '123456789']}
+    assert api('POST', 'products/titles', titles)[1]['data'] == {'123456789': 'shared product'}
+    assert api('POST', 'products/titles', titles, key=KEY_B)[1]['data'] == {}
+    assert api('POST', 'products/titles', {'offer_ids': ['https://127.0.0.1/private']})[0] == 422
     assert store.claim() is None
     with store.connection() as db:
         assert db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("batch_status", [200, 404, 405, 503])
+async def test_current_product_titles_uses_legacy_cache_only_if_batch_route_is_missing(batch_status):
+    paths = []
+
+    def reply(request):
+        paths.append(request.url.path)
+        if request.url.path == "/v1/products/titles":
+            assert json.loads(request.content) == {"offer_ids": ["123456789", "2"]}
+            return httpx.Response(batch_status, json={"code": 0, "data": {"123456789": "Original 1688 title"}})
+        assert request.url.path == "/v1/products/current"
+        if json.loads(request.content)["url"] == REQUEST["url"]:
+            return httpx.Response(200, json={"code": 0, "data": {"result": {"title": "Original 1688 title"}}})
+        return httpx.Response(404, json={"code": 404, "msg": "product_not_found"})
+
+    async with ProductJobsClient("https://collector.test/v1", KEY_A, transport=httpx.MockTransport(reply)) as client:
+        if batch_status == 503:
+            with pytest.raises(httpx.HTTPStatusError):
+                await client.current_product_titles(["123456789", "2"])
+        else:
+            assert await client.current_product_titles(["123456789", "2"]) == {"123456789": "Original 1688 title"}
+    assert paths == ["/v1/products/titles"] + (
+        ["/v1/products/current"] * 2 if batch_status in (404, 405) else []
+    )
 
 
 async def test_login_and_timeout_failures_are_terminal_without_fake_results(store):

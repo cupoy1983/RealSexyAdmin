@@ -34,58 +34,111 @@
     </ElSpace>
     <ElForm label-width="104px" @submit.prevent="loadOptions">
       <ElFormItem label="查找采集商品">
-        <ElInput v-model="keyword" placeholder="输入商品名称或 1688 商品 ID" clearable />
-        <ElButton native-type="submit" :loading="loading">查询</ElButton>
+        <div class="source-search">
+          <ElInput v-model="keyword" placeholder="输入标题或 1688 offerId" clearable />
+          <ElButton native-type="submit" :loading="loading">查找</ElButton>
+        </div>
       </ElFormItem>
       <ElFormItem label="目标店铺">
-        <ElSelect
-          v-model="storeIds"
-          multiple
-          filterable
-          :loading="loading"
-          placeholder="选择已匹配的店铺"
-          no-data-text="暂无已匹配的店铺"
-        >
-          <ElOption
-            v-for="shop in options.shops"
-            :key="shop.id"
-            :value="shop.id"
-            :label="shop.name"
-          />
-        </ElSelect>
-        <span v-if="options.shop_state === 'unavailable'">暂时无法核对店铺，请重试。</span>
-        <span v-else-if="options.unavailable_platforms?.length">部分平台店铺暂时无法核对。</span>
+        <span v-if="loading && !options.shops.length">正在读取店铺…</span>
+        <div v-else class="claim-shop-groups">
+          <span v-if="!options.shops.some((shop) => !shop.disabled)">
+            请在店铺管理为速卖通全托管店铺启用店小秘采集
+          </span>
+          <div v-for="group in shopGroups" :key="group.platform">
+            <ElCheckbox
+              class="claim-shop-platform"
+              :model-value="group.selectableIds.length > 0 && group.selected === group.selectableIds.length"
+              :indeterminate="group.selected > 0 && group.selected < group.selectableIds.length"
+              :disabled="loading || submitting || !group.selectableIds.length"
+              @change="(checked) => togglePlatform(group.selectableIds, checked === true)"
+            >
+              {{ group.label }}
+              <span v-if="group.platform === 'coupang' && !group.selectableIds.length">（待发布开发中）</span>
+            </ElCheckbox>
+            <ElCheckboxGroup
+              v-if="group.shops.length"
+              v-model="storeIds"
+              :disabled="loading || submitting"
+              :aria-label="group.label + '店铺'"
+              class="claim-shop-options"
+            >
+              <ElCheckbox v-for="shop in group.shops" :key="shop.id" :value="shop.id" :disabled="shop.disabled">
+                {{ shop.name }}
+              </ElCheckbox>
+            </ElCheckboxGroup>
+          </div>
+        </div>
       </ElFormItem>
     </ElForm>
     <ElTable
       v-loading="loading"
+      class="source-table"
       :data="options.sources"
       :row-key="(row) => `${row.from_pool ? 'pool' : 'archive'}:${row.id}`"
       max-height="255"
       @selection-change="selectSources"
     >
       <ElTableColumn type="selection" width="50" />
-      <ElTableColumn prop="title" label="已采集商品" min-width="150" />
-      <ElTableColumn prop="code" label="商家编码" width="145" />
-      <ElTableColumn prop="source_url" label="1688 来源" min-width="240" />
-      <ElTableColumn label="速卖通" width="140">
+      <ElTableColumn label="主图" width="68" align="center">
         <template #default="{ row }">
-          <ElButton link :disabled="preparing || variantsLoading" @click="selectListingSkus(row.id, !!row.from_pool)"
-            >选择刊登规格</ElButton
+          <ElImage v-if="row.image" :src="row.image" class="source-image" fit="contain" lazy referrerpolicy="no-referrer" alt="" />
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="标题" min-width="200" header-align="center">
+        <template #default="{ row }">
+          <a
+            v-if="row.title && offerId(row.source_url)"
+            :href="offerUrl(row.source_url)"
+            class="source-title-link"
+            target="_blank"
+            rel="noopener noreferrer"
           >
-          <span v-if="selectedSkuCount(row.id, !!row.from_pool)">
-            已选 {{ selectedSkuCount(row.id, !!row.from_pool) }} 个
-          </span>
+            {{ row.title }}
+          </a>
+          <span v-else>{{ row.title || "—" }}</span>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="商家编码" min-width="135" header-align="center">
+        <template #default="{ row }">{{ merchantCode(row.code, !!row.from_pool) }}</template>
+      </ElTableColumn>
+      <ElTableColumn label="1688 offerId" width="135" align="center">
+        <template #default="{ row }">
+          <ElLink v-if="offerId(row.source_url)" :href="offerUrl(row.source_url)" target="_blank" rel="noopener noreferrer">
+            {{ offerId(row.source_url) }}
+          </ElLink>
+          <span v-else>—</span>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="操作" width="180" align="center">
+        <template #default="{ row }">
+          <div class="listing-sku-actions">
+            <span v-if="preparingSkus.has(skuKey({ id: row.id, from_pool: row.from_pool }))">资料生成中…</span>
+            <template v-else>
+              <ElButton
+                link
+                :aria-expanded="expandedSkuKey === skuKey({ id: row.id, from_pool: row.from_pool })"
+                @click="toggleListingSkus(row.id, !!row.from_pool)"
+              >
+                {{ expandedSkuKey === skuKey({ id: row.id, from_pool: row.from_pool }) ? "收起规格" : "规格选择" }}
+              </ElButton>
+              <span v-if="selectedSkuCount(row.id, !!row.from_pool)">
+                已选 {{ selectedSkuCount(row.id, !!row.from_pool) }} 个
+              </span>
+            </template>
+          </div>
         </template>
       </ElTableColumn>
     </ElTable>
-    <div v-if="skuProduct" v-loading="variantsLoading">
-      <p>{{ skuProduct.title }}</p>
-      <ElScrollbar max-height="230px">
+    <div v-if="skuProduct" v-loading="variantsLoading" class="sku-selection-panel">
+      <ElScrollbar max-height="230px" class="sku-selection-list">
         <ElCheckboxGroup v-model="checkedSkus">
           <div v-for="sku in skuOptions" :key="sku.sku_code">
-            <ElCheckbox :value="sku.sku_code" :disabled="!sku.stock">
-              {{ sku.sku_code }} · {{ sku.name }} · 库存 {{ sku.stock ?? "未知" }}
+            <ElCheckbox :value="sku.sku_code" :disabled="!sku.stock" class="sku-checkbox">
+              <span class="sku-choice">
+                <ElImage v-if="sku.image" :src="sku.image" class="source-image" fit="contain" lazy referrerpolicy="no-referrer" alt="" />
+                <span>{{ displaySkuCode(sku.sku_code) }} · {{ sku.name }} · 库存 {{ sku.stock ?? "未知" }}</span>
+              </span>
             </ElCheckbox>
           </div>
         </ElCheckboxGroup>
@@ -95,18 +148,21 @@
         <ElButton :disabled="!checkedSkus.length || checkedSkus.length > 100 || variantsLoading" @click="saveSkuSelection()">
           确认 SKU
         </ElButton>
-        <ElButton :disabled="!checkedSkus.length || checkedSkus.length > 100 || variantsLoading" @click="saveSkuSelection(true)">
+        <ElButton
+          :disabled="!checkedSkus.length || checkedSkus.length > 100 || variantsLoading || preparingSkus.has(skuKey(skuProduct))"
+          @click="saveSkuSelection(true)"
+        >
           确认并生成刊登资料
         </ElButton>
-        <ElButton :disabled="variantsLoading" @click="skuProduct = undefined">取消</ElButton>
+        <ElButton @click="closeSkuSelection">取消</ElButton>
       </ElSpace>
     </div>
-    <ElDescriptions v-if="listing" :column="1" border>
+    <ElDescriptions v-if="listing" :title="`刊登资料 · ${listingSourceCode}`" :column="1" border>
       <ElDescriptionsItem label="英文标题">{{ listing.title }}</ElDescriptionsItem>
       <ElDescriptionsItem label="英文详情">{{ listing.description }}</ElDescriptionsItem>
       <ElDescriptionsItem label="规格与供货价">
         <div v-for="sku in listing.variants" :key="sku.sku_code">
-          {{ sku.sku_code }} · {{ sku.name }} · {{ sku.supply_price_cny ?? "缺少成本" }}
+          {{ displaySkuCode(sku.sku_code) }} · {{ sku.name }} · {{ sku.supply_price_cny ?? "缺少成本" }}
           <span v-if="sku.supply_price_cny !== null"> 元</span>
           <span v-if="sku.stock === null"> · 库存未知</span>
           <span v-else-if="sku.stock === 0"> · 缺货，跳过刊登</span>
@@ -133,9 +189,6 @@
     </ElDescriptions>
 
     <ElSpace wrap class="workflow-actions">
-      <ElCheckbox v-model="toPending" :disabled="!canSavePending || submitting">
-        保存到速卖通待发布
-      </ElCheckbox>
       <ElButton
         type="primary"
         :loading="submitting"
@@ -155,36 +208,48 @@
     </ElSpace>
     <ElAlert v-if="queueError" :title="queueError" type="warning" :closable="false" />
     <ElTable :data="queue?.jobs ?? []" max-height="220" empty-text="暂无工作流批次">
-      <ElTableColumn label="批次" min-width="140">
-        <template #default="{ row }">{{ row.job_id.slice(0, 8) }}</template>
+      <ElTableColumn label="批次" min-width="108" align="center">
+        <template #default="{ row }"><span :title="row.job_id">{{ row.job_id.slice(0, 8) }}</span></template>
       </ElTableColumn>
-      <ElTableColumn label="商品数" width="85">
+      <ElTableColumn label="商品数" min-width="84" align="center">
         <template #default="{ row }">{{ row.source_urls.length }}</template>
       </ElTableColumn>
-      <ElTableColumn label="店铺数" width="85">
+      <ElTableColumn label="店铺数" min-width="84" align="center">
         <template #default="{ row }">{{ row.shops.length }}</template>
       </ElTableColumn>
-      <ElTableColumn label="目标" width="100">
+      <ElTableColumn label="目标" min-width="94" align="center">
         <template #default="{ row }">{{ row.to_pending ? "待发布" : "采集箱" }}</template>
       </ElTableColumn>
-      <ElTableColumn label="状态" min-width="115">
+      <ElTableColumn label="状态" width="104" align="center">
         <template #default="{ row }">{{ jobLabels[row.state] ?? row.state }}</template>
       </ElTableColumn>
-      <ElTableColumn label="操作" width="105">
+      <ElTableColumn label="操作" min-width="112" align="center">
         <template #default="{ row }">
-          <ElButton v-if="row.state === 'succeeded'" link @click="loadResults(row.job_id)"
-            >查看结果</ElButton
-          >
+          <ElButton v-if="row.state === 'succeeded'" link :aria-expanded="expandedJobId === row.job_id" @click="toggleResults(row.job_id)">
+            {{ expandedJobId === row.job_id ? "收起结果" : "查看结果" }}
+          </ElButton>
         </template>
       </ElTableColumn>
     </ElTable>
-    <ElTable v-if="results.length" :data="results" max-height="220">
-      <ElTableColumn prop="source_url" label="1688 来源" min-width="225" />
-      <ElTableColumn prop="shop.shop_id" label="店小秘店铺" min-width="150" />
-      <ElTableColumn label="处理结果" min-width="110">
+    <ElTable v-if="expandedJobId" v-loading="resultsLoading" :data="results" max-height="220">
+      <ElTableColumn label="主图" min-width="120" align="center">
+        <template #default="{ row }">
+          <ElImage v-if="row.image" :src="row.image" class="source-image" fit="contain" lazy referrerpolicy="no-referrer" alt="" />
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="1688 offerId" min-width="120" align="center">
+        <template #default="{ row }">
+          <ElLink v-if="offerId(row.source_url)" :href="offerUrl(row.source_url)" target="_blank" rel="noopener noreferrer">
+            {{ offerId(row.source_url) }}
+          </ElLink>
+          <span v-else>—</span>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn prop="shop.shop_id" label="店小秘店铺" min-width="120" align="center" />
+      <ElTableColumn label="处理结果" min-width="120" align="center">
         <template #default="{ row }">{{ resultLabels[row.state] ?? row.state }}</template>
       </ElTableColumn>
-      <ElTableColumn label="缺项" min-width="200">
+      <ElTableColumn label="缺项" min-width="120" align="center">
         <template #default="{ row }">
           <div v-for="(issue, index) in row.issues ?? []" :key="index">
             {{ [issue.sku, issue.field, issue.message].filter(Boolean).join(" · ") }}
@@ -212,26 +277,32 @@ const options = ref<ClaimOptions>({ sources: [], shops: [] });
 const sourceIds = ref<number[]>([]);
 const poolIds = ref<number[]>([]);
 const storeIds = ref<number[]>([]);
-const toPending = ref(false);
-const canSavePending = computed(
-  () =>
-    storeIds.value.length > 0 &&
-    storeIds.value.every((id) =>
-      options.value.shops.some((shop) => shop.id === id && shop.platform === "aliexpress_full")
-    )
-);
-watch(canSavePending, (enabled) => {
-  if (!enabled) toPending.value = false;
+type ShopPlatform = ClaimOptions["shops"][number]["platform"];
+const shopPlatforms = [
+  { platform: "aliexpress_full", label: "速卖通全托管" },
+  { platform: "coupang", label: "Coupang" },
+] as const satisfies ReadonlyArray<{ platform: ShopPlatform; label: string }>;
+const shopGroups = computed(() => {
+  const selectedIds = new Set(storeIds.value);
+  return shopPlatforms.map((group) => {
+    const shops = options.value.shops.filter((shop) => shop.platform === group.platform);
+    const selectableIds = shops.filter((shop) => !shop.disabled).map((shop) => shop.id);
+    return { ...group, shops, selectableIds, selected: selectableIds.filter((id) => selectedIds.has(id)).length };
+  }).filter((group) => group.shops.length > 0 || group.platform === "coupang");
 });
 const loading = ref(false);
-const preparing = ref(false);
+const preparingSkus = ref(new Set<string>());
+let previewRequest = 0;
 const listing = ref<AliexpressListing>();
+const listingSourceCode = ref("");
 type ClaimSource = ClaimOptions["sources"][number];
 const skuProduct = ref<ClaimSource>();
+const expandedSkuKey = computed(() => skuProduct.value && skuKey(skuProduct.value));
 const skuOptions = ref<AliexpressListing["variants"]>([]);
 const checkedSkus = ref<string[]>([]);
 const skuSelections = ref<Record<string, string[]>>({});
 const variantsLoading = ref(false);
+let skuRequest = 0;
 const submitting = ref(false);
 const switching = ref(false);
 const queueLoading = ref(false);
@@ -274,6 +345,9 @@ const sessionNotice = computed(() => {
 const queue = ref<ClaimQueue>();
 const queueError = ref("");
 const results = ref<ClaimItem[]>([]);
+const expandedJobId = ref<string>();
+const resultsLoading = ref(false);
+let resultRequest = 0;
 const jobLabels: Record<string, string> = {
   queued: "排队中",
   running: "执行中",
@@ -298,16 +372,11 @@ let loginTab: Window | undefined;
 async function loadSession() {
   if (!visible.value || sessionLoading.value) return;
   sessionLoading.value = true;
-  const wasReady = session.value?.display === "valid";
-  const wasChecked = !!session.value || sessionError.value;
   try {
     const next = (await DianxiaomiAPI.session()).data.data;
     session.value = next;
     sessionError.value = false;
     if (next.display === "valid") loginTab = undefined;
-    if (visible.value && wasChecked && !wasReady && next.display === "valid") {
-      await loadOptions();
-    }
   } catch {
     session.value = undefined;
     sessionError.value = true;
@@ -324,9 +393,20 @@ function selectedSkuCount(id: number, fromPool: boolean) {
   return skuSelections.value[skuKey({ id, from_pool: fromPool })]?.length ?? 0;
 }
 
-async function selectListingSkus(id: number, fromPool: boolean) {
+function closeSkuSelection() {
+  ++skuRequest;
+  variantsLoading.value = false;
+  skuProduct.value = undefined;
+}
+
+async function toggleListingSkus(id: number, fromPool: boolean) {
+  if (expandedSkuKey.value === skuKey({ id, from_pool: fromPool })) {
+    closeSkuSelection();
+    return;
+  }
   const row = options.value.sources.find((source) => source.id === id && !!source.from_pool === fromPool);
   if (!row) return;
+  const request = ++skuRequest;
   variantsLoading.value = true;
   skuProduct.value = row;
   listing.value = undefined;
@@ -334,32 +414,38 @@ async function selectListingSkus(id: number, fromPool: boolean) {
   checkedSkus.value = [];
   try {
     const result = (await DianxiaomiAPI.listingVariants(row.id, !!row.from_pool)).data.data;
-    if (!visible.value || !skuProduct.value || skuKey(skuProduct.value) !== skuKey(row)) return;
+    if (skuRequest !== request) return;
     skuOptions.value = result;
     const prior = skuSelections.value[skuKey(row)];
     checkedSkus.value = result.filter((sku) => sku.stock && (!prior || prior.includes(sku.sku_code))).map((sku) => sku.sku_code);
   } catch {
-    skuProduct.value = undefined;
+    if (skuRequest === request) closeSkuSelection();
   } finally {
-    variantsLoading.value = false;
+    if (skuRequest === request) variantsLoading.value = false;
   }
 }
 
 async function saveSkuSelection(preview = false) {
   const row = skuProduct.value;
   if (!row || !checkedSkus.value.length || checkedSkus.value.length > 100 || variantsLoading.value) return;
+  const key = skuKey(row);
+  if (preview && preparingSkus.value.has(key)) return;
   const codes = [...checkedSkus.value];
-  skuSelections.value[skuKey(row)] = codes;
-  skuProduct.value = undefined;
+  skuSelections.value[key] = codes;
+  closeSkuSelection();
   if (!preview) return;
-  preparing.value = true;
+  const request = ++previewRequest;
+  const selection = skuSelections.value[key];
+  preparingSkus.value.add(key);
   listing.value = undefined;
+  listingSourceCode.value = merchantCode(row.code, !!row.from_pool);
   try {
-    listing.value = (await DianxiaomiAPI.prepareAliexpress(row.id, !!row.from_pool, codes)).data.data;
+    const data = (await DianxiaomiAPI.prepareAliexpress(row.id, !!row.from_pool, codes)).data.data;
+    if (request === previewRequest && skuSelections.value[key] === selection) listing.value = data;
   } catch {
     // 请求层显示资料生成失败原因。
   } finally {
-    preparing.value = false;
+    preparingSkus.value.delete(key);
   }
 }
 
@@ -373,14 +459,37 @@ function selectSources(rows: ClaimOptions["sources"]) {
   poolIds.value = rows.filter((row) => row.from_pool).map((row) => row.id);
 }
 
+function merchantCode(code: string, fromPool: boolean) {
+  return fromPool ? code.replace(/^collect-(.+)-(\d{4,})$/, "COLLECT-$1$2") : code;
+}
+
+function displaySkuCode(code: string) {
+  return code.replace(/^collect-(.+)-(\d{4,})(-\d{2,})$/, "COLLECT-$1$2$3");
+}
+
+function offerId(url: string) {
+  return url.match(/\/offer\/(\d+)\.html(?:[?#]|$)/i)?.[1];
+}
+
+function offerUrl(url: string) {
+  return `https://detail.1688.com/offer/${offerId(url)}.html`;
+}
+
+function togglePlatform(ids: number[], checked: boolean) {
+  const selectable = new Set(ids);
+  const remaining = storeIds.value.filter((id) => !selectable.has(id));
+  storeIds.value = checked ? [...remaining, ...ids] : remaining;
+}
+
 async function loadOptions() {
   loading.value = true;
   try {
     options.value = (await DianxiaomiAPI.options(keyword.value.trim())).data.data;
-    const available = new Set(options.value.shops.map((shop) => shop.id));
+    const available = new Set(options.value.shops.filter((shop) => !shop.disabled).map((shop) => shop.id));
     storeIds.value = storeIds.value.filter((id) => available.has(id));
   } catch {
     options.value = { sources: [], shops: [] };
+    storeIds.value = [];
     sourceIds.value = [];
     poolIds.value = [];
   } finally {
@@ -409,11 +518,11 @@ async function submit() {
     ElMessage.warning("每批最多 30 件商品、10 家店铺，请分批加入");
     return;
   }
-  const selections = toPending.value ? [
+  const selections = [
     ...sourceIds.value.map((id) => ({ id, from_pool: false })),
     ...poolIds.value.map((id) => ({ id, from_pool: true })),
-  ].map((row) => ({ ...row, sku_codes: skuSelections.value[skuKey(row)] ?? [] })) : undefined;
-  if (selections?.some((row) => !row.sku_codes.length)) {
+  ].map((row) => ({ ...row, sku_codes: skuSelections.value[skuKey(row)] ?? [] }));
+  if (selections.some((row) => !row.sku_codes.length)) {
     ElMessage.warning("请先确认每件商品的刊登 SKU");
     return;
   }
@@ -421,7 +530,6 @@ async function submit() {
     sourceIds.value,
     poolIds.value,
     storeIds.value,
-    toPending.value,
     selections,
   ]);
   if (retryKey?.signature !== signature) retryKey = { signature, id: crypto.randomUUID() };
@@ -432,7 +540,6 @@ async function submit() {
       storeIds.value,
       retryKey.id,
       poolIds.value,
-      toPending.value,
       selections
     );
     retryKey = undefined;
@@ -457,12 +564,20 @@ async function changeSwitch(enabled: boolean | string | number) {
   }
 }
 
-async function loadResults(id: string) {
+async function toggleResults(id: string) {
+  const request = ++resultRequest;
+  const isOpen = expandedJobId.value === id;
+  expandedJobId.value = isOpen ? undefined : id;
   results.value = [];
+  resultsLoading.value = !isOpen;
+  if (isOpen) return;
   try {
-    results.value = (await DianxiaomiAPI.result(id)).data.data.items;
+    const data = (await DianxiaomiAPI.result(id)).data.data.items;
+    if (resultRequest === request) results.value = data;
   } catch {
-    // 请求层提示错误。
+    if (resultRequest === request) expandedJobId.value = undefined;
+  } finally {
+    if (resultRequest === request) resultsLoading.value = false;
   }
 }
 
@@ -532,7 +647,12 @@ watch(visible, (open) => {
   window.removeEventListener("focus", loadSession);
   listing.value = undefined;
   if (!open) {
-    skuProduct.value = undefined;
+    ++previewRequest;
+    ++resultRequest;
+    expandedJobId.value = undefined;
+    resultsLoading.value = false;
+    results.value = [];
+    closeSkuSelection();
     skuSelections.value = {};
     return;
   }
@@ -559,5 +679,84 @@ onBeforeUnmount(() => {
 .workflow-actions,
 .session-actions {
   margin: 12px 0;
+}
+
+.source-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(100%, 360px);
+}
+
+.source-table,
+.listing-sku-actions :deep(.el-button) {
+  font-size: 13px;
+}
+
+.claim-shop-groups {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.claim-shop-platform {
+  font-weight: 600;
+}
+
+.claim-shop-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  padding-inline-start: 22px;
+}
+
+.claim-shop-options :deep(.el-checkbox) {
+  margin-right: 0;
+}
+
+.listing-sku-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 8px;
+}
+
+.sku-selection-panel {
+  padding-block: 6px;
+}
+
+.sku-selection-list {
+  /* Match the image edge after the 50px selection column. */
+  margin-inline-start: 64px;
+  margin-block-end: 6px;
+}
+
+.sku-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sku-checkbox {
+  min-height: 44px;
+  height: auto;
+  white-space: normal;
+}
+
+.source-image {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  vertical-align: middle;
+}
+
+.source-title-link {
+  color: var(--el-color-primary);
+  overflow-wrap: anywhere;
+}
+
+.source-title-link:hover {
+  text-decoration: underline;
 }
 </style>

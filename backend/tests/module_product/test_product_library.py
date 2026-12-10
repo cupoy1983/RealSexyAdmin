@@ -10,6 +10,7 @@ from app.plugin.module_product.archive.model import ItemModel, SellerCatModel
 from app.plugin.module_product.capture import pool_service
 from app.plugin.module_product.capture.pool_model import CapturedProduct
 from app.plugin.module_product.library import service
+from app.plugin.module_product.mapping import capture as source_capture
 from app.plugin.module_product.mapping.model import SourceModel
 from tests.conftest import _app
 
@@ -47,6 +48,7 @@ async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkey
 
     publish = AsyncMock(side_effect=published_item)
     monkeypatch.setattr(archive_service, "publish_new_item", publish)
+    monkeypatch.setattr(source_capture, "preflight", AsyncMock(return_value={"state": "new"}))
     try:
         async with engine.begin() as connection:
             for model in (CapturedProduct, SourceModel, ItemModel, SellerCatModel):
@@ -73,6 +75,7 @@ async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkey
             data = service.transfer_data(row, selection)
             assert data.source_url == source_url
             assert data.title == "修改后标题"
+            assert data.source_title == snapshot["title"]
             assert data.auto_mapping is False
             assert data.skus[0].source_sku_id == "10"
             assert data.skus[0].source_spec_name == "白"
@@ -80,10 +83,14 @@ async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkey
             assert data.skus[0].purchase_price == 2
             assert data.skus[1].source_sku_id == "30"
             assert data.skus[1].sku_pic_path is None
-            result = await archive_service.ProductArchiveService(None, db, None)._create(data)
+            redis = SimpleNamespace(set=AsyncMock(return_value=True), delete=AsyncMock())
+            result = await archive_service.ProductArchiveService(None, db, redis)._create_source(data)
             assert result["outer_id"] == "DEMO012"
             assert result["sku_outer_ids"] == ["DEMO012-01", "DEMO012-02"]
+            origin = await db.get(SourceModel, result["source_id"])
+            assert origin.title == snapshot["title"]
             assert [sku["properties_name"] for sku in publish.call_args.kwargs["skus"]] == ["白色", "黑"]
+            await db.refresh(row)
             with pytest.raises(CustomException, match="重复或已失效"):
                 service.transfer_data(row, service.ProductTransfer(seller_cat_cid=42, sku_codes=[first["code"]] * 2))
             await service.delete_product(db, identifier)

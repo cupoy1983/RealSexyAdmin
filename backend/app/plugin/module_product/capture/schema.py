@@ -1,5 +1,7 @@
 """平台采集会话入参：本仓只做校验与业务翻译，不落库、不保存登录态。"""
 
+from uuid import UUID
+
 from pydantic import BaseModel, Field
 
 
@@ -25,6 +27,7 @@ class JobSubmitSchema(BaseModel):
         default=False,
         description="重新采集：不复用上次结果（换一个幂等键，让 collector 重新访问 1688）",
     )
+    request_id: UUID | None = None
 
 
 class CurrentProductSchema(BaseModel):

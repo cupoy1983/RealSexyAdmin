@@ -1,6 +1,16 @@
 """商品档案 B 类测试：补链、过滤、读写映射、编码生成与新增报文（不连库、不调快麦）。"""
 
+from copy import deepcopy
+from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.core.exceptions import CustomException
+from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel
 
 from app.plugin.module_product.archive.kuaimai_sync import _build_cat_nodes, _fullname_paths, _to_ts
 from app.plugin.module_product.archive.kuaimai_writeback import (
@@ -21,6 +31,103 @@ ITEMS = [
     {"outerId": "A-1", "sellerCats": [{"fullName": '["成人用品","子类A","孤儿子"]'}]},
     {"outerId": "B-1", "sellerCats": [{"fullName": '["未分类"]'}]},
 ]
+
+
+@pytest.mark.parametrize("late_readback", [False, True])
+async def test_archive_append_and_replace_sku_image(monkeypatch, late_readback):
+    module = import_module("app.plugin.module_product.archive.kuaimai_writeback")
+    engine = create_async_engine("sqlite+aiosqlite://")
+    async with engine.begin() as conn:
+        await conn.run_sync(ItemModel.__table__.create)
+        await conn.run_sync(ItemSkuModel.__table__.create)
+    base = {"outerId": "DEMO", "title": "fixture", "activeStatus": 1, "skus": [
+        {"skuOuterId": "DEMO-01", "sysSkuId": 501, "propertiesName": "原规格",
+         "skuPicPath": "https://img.example.test/old.png"},
+        {"skuOuterId": "DEMO-08", "sysSkuId": 508, "propertiesName": "快麦停用规格", "activeStatus": 0},
+    ]}
+    new_image = "https://img.example.test/replaced.png"
+    saved_image = new_image if late_readback else "https://img.example.test/kuaimai-stored.png"
+    client = SimpleNamespace(get_item=AsyncMock(return_value=deepcopy(base)))
+
+    async def save(payload):
+        assert payload["id"] == 221
+        sent = {row["outerId"]: row for row in payload["skus"]}
+        assert sent["DEMO-01"]["id"] == 501 and sent["DEMO-01"]["picPath"] == new_image
+        assert sent["DEMO-08"]["id"] == 508 and sent["DEMO-08"]["activeStatus"] == 0
+        assert "id" not in sent["DEMO-09"]
+        assert sent["DEMO-09"]["purchasePrice"] == 3.5
+        after = deepcopy(base)
+        after["skus"][0]["skuPicPath"] = saved_image
+        after["skus"].append({"skuOuterId": "DEMO-09", "sysSkuId": 509,
+                              "propertiesName": "新增规格", "purchasePrice": 3.5})
+        if late_readback:
+            client.get_item.side_effect = [RuntimeError("读回超时"), after]
+            raise TimeoutError("快麦保存响应超时")
+        client.get_item.return_value = after
+
+    client.add_or_update_item = AsyncMock(side_effect=save)
+    monkeypatch.setattr(module, "KuaimaiClient", lambda _redis: client)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            item = ItemModel(sys_item_id=221, outer_id="DEMO", title="fixture")
+            db.add(item)
+            await db.flush()
+            sku = ItemSkuModel(item_id=item.id, sys_sku_id=501, sku_outer_id="DEMO-01",
+                               properties_name="原规格", sku_pic_path=base["skus"][0]["skuPicPath"])
+            db.add(sku)
+            await db.flush()
+            args = dict(sku_patches={sku.id: {"sku_pic_path": new_image}},
+                        additions=[{"properties_name": "新增规格", "purchase_price": 3.5}], sync_id="same-operation")
+            result = await module.writeback(None, db, None, item.id, **args)
+            assert result.success is not late_readback
+            if late_readback:
+                assert sku.sku_pic_path == base["skus"][0]["skuPicPath"]
+                assert item.pub_state == "failed"
+            assert (await module.writeback(None, db, None, item.id, **args)).success
+            client.add_or_update_item.assert_awaited_once()
+            rows = (await db.scalars(select(ItemSkuModel).order_by(ItemSkuModel.sku_outer_id))).all()
+            assert [(r.sku_outer_id, r.sys_sku_id) for r in rows] == [
+                ("DEMO-01", 501), ("DEMO-08", 508), ("DEMO-09", 509),
+            ]
+            assert rows[0].id == sku.id and rows[0].sku_pic_path == saved_image
+            assert rows[1].active_status == 0
+    finally:
+        await engine.dispose()
+
+
+async def test_archive_refuses_first_sku_without_writing(monkeypatch):
+    module = import_module("app.plugin.module_product.archive.kuaimai_writeback")
+    client = SimpleNamespace(get_item=AsyncMock(), add_or_update_item=AsyncMock())
+    monkeypatch.setattr(module, "KuaimaiClient", lambda _redis: client)
+    item = ItemModel(id=1, sys_item_id=221, outer_id="DEMO", title="fixture", pub_state="idle")
+    db = SimpleNamespace(scalar=AsyncMock(return_value=item), scalars=AsyncMock(return_value=SimpleNamespace(all=list)))
+    with pytest.raises(CustomException, match="无规格商品暂不支持新增规格"):
+        await module.writeback(None, db, None, item.id, additions=[{"properties_name": "第一条"}])
+    client.get_item.assert_not_awaited()
+    client.add_or_update_item.assert_not_awaited()
+
+
+def test_archive_upload_returns_a_static_image_url(test_client, auth_headers, monkeypatch, tmp_path):
+    controller = import_module("app.plugin.module_product.archive.controller")
+    static_dir = tmp_path / "static"
+    path = static_dir / "upload/resource/product-sku/fixture.png"
+    store = AsyncMock(return_value=(path.name, path, ""))
+    monkeypatch.setattr(controller, "STATIC_DIR", static_dir)
+    monkeypatch.setattr(controller.UploadUtil, "upload_file", store)
+    response = test_client.post(
+        "/product/archive/sku-image", files={"file": ("fixture.png", b"fixture", "image/png")},
+        headers=auth_headers,
+    )
+    assert response.is_success and response.json()["success"]
+    assert response.json()["data"]["url"].endswith("/static/upload/resource/product-sku/fixture.png")
+    assert store.await_args.kwargs["target_path"] == "product-sku"
+
+    response = test_client.post(
+        "/product/archive/sku-image", files={"file": ("fixture.svg", b"<svg/>", "image/svg+xml")},
+        headers=auth_headers,
+    )
+    assert not response.json()["success"]
+    store.assert_awaited_once()
 
 
 def test_fullname_is_json_string_not_array() -> None:

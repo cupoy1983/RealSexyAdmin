@@ -1,5 +1,5 @@
 import json
-from collections import Counter, defaultdict
+from collections import Counter
 
 from sqlalchemy import select
 
@@ -8,13 +8,16 @@ from app.plugin.module_ecommerce.store.crud import StoreCRUD
 from app.plugin.module_product.archive.crud import ItemCRUD
 from app.plugin.module_product.capture.config import capture_settings
 from app.plugin.module_product.capture.pool_model import CapturedProduct
-from app.plugin.module_product.capture.pool_service import formal_product, product_data
+from app.plugin.module_product.capture.pool_service import capture_image, formal_product, product_data
 from app.plugin.module_product.capture.schema import SessionScopeSchema
 from app.plugin.module_product.capture.service import CaptureServiceUnavailable, _run, access, canonical_offer_url, entry, operation, status
-from app.plugin.module_product.mapping.model import SourceModel
+from app.plugin.module_product.mapping.mirror import image_url as mirror_image_url
+from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
 from . import listing
 
+# 已接通待发布保存与回查的平台才开放新批次。
 PLATFORMS = {"速卖通全托管": "aliexpress_full", "coupang": "coupang"}
+PENDING_PLATFORMS = {"aliexpress_full"}
 LOGIN_SCOPE = SessionScopeSchema(platform="dianxiaomi", session_name="default-dianxiaomi")
 
 
@@ -25,10 +28,36 @@ async def _collector_call(action, call):
         raise CustomException(msg=f"{action}失败，暂时无法连接 Collector，请稍后重试") from exc
 
 
+async def source_media(db, product_ids):
+    if not product_ids:
+        return {}
+    media = {}
+    mirrors = await db.execute(select(
+        MirrorModel.product_id, MirrorModel.payload["images"].as_string(),
+    ).where(MirrorModel.product_id.in_(product_ids)).order_by(MirrorModel.id))
+    for product_id, images in mirrors:
+        value = media.setdefault(product_id, {})
+        if not value.get("image") and isinstance(images, str):
+            value["image"] = mirror_image_url(images)
+    snapshots = await db.execute(select(
+        CapturedProduct.source_id, CapturedProduct.snapshot["title"].as_string(),
+        CapturedProduct.snapshot["images"][0].as_string(),
+    ).where(CapturedProduct.source_id.in_(product_ids)))
+    for product_id, title, image in snapshots:
+        value = media.setdefault(product_id, {})
+        if title:
+            value["title"] = title
+        if image := capture_image(image):
+            value["image"] = image
+    return media
+
+
+def source_option(row, media, *, source_title=None):
+    return {**row, "title": source_title or media.get("title") or "", "image": media.get("image") or None}
+
+
 async def source_options(auth, db, keyword=""):
     search = {"active_status": 1}
-    if keyword:
-        search["title"] = ("like", keyword) if not keyword.isdigit() else None
     stmt = select(SourceModel)
     if keyword.isdigit():
         stmt = stmt.where(SourceModel.product_id == keyword)
@@ -36,17 +65,32 @@ async def source_options(auth, db, keyword=""):
     item_ids = {row.sys_item_id for row in source_rows}
     items = await ItemCRUD(auth, db).get_list(search={**search, "sys_item_id": ("in", list(item_ids))}) if item_ids else []
     by_id = {item.sys_item_id: item for item in items}
-    options = []
-    for row in source_rows:
-        if item := by_id.get(row.sys_item_id):
-            options.append({"id": row.id, "title": item.title, "code": item.outer_id, "source_url": row.source_url})
     statement = select(CapturedProduct).where(CapturedProduct.is_deleted.is_(False))
     if keyword.isdigit():
         statement = statement.where(CapturedProduct.source_id == keyword)
     elif keyword:
         pattern = f"%{keyword}%"
-        statement = statement.where(CapturedProduct.title.contains(keyword) | CapturedProduct.code.ilike(pattern))
+        statement = statement.where(
+            CapturedProduct.title.contains(keyword) | CapturedProduct.code.ilike(pattern)
+            | CapturedProduct.snapshot["title"].as_string().ilike(pattern)
+        )
     rows = (await db.scalars(statement.order_by(CapturedProduct.id.desc()).limit(100))).all()
+    visible_sources = {row.product_id for row in source_rows if row.sys_item_id in by_id}
+    product_ids = visible_sources | {row.source_id for row in rows}
+    media = await source_media(db, product_ids)
+    options = []
+    for row in source_rows:
+        item = by_id.get(row.sys_item_id)
+        if not item:
+            continue
+        value = media.get(row.product_id, {})
+        if keyword and not keyword.isdigit() and not any(
+            keyword.casefold() in text.casefold() for text in (item.title or "", row.title or value.get("title") or "")
+        ):
+            continue
+        options.append(source_option(
+            {"id": row.id, "code": item.outer_id, "source_url": row.source_url}, value, source_title=row.title,
+        ))
     formal_urls = {row["source_url"] for row in options}
     extra_rows = [row for row in rows if row.source_url not in formal_urls]
     product_ids = [row.source_id for row in extra_rows]
@@ -56,7 +100,7 @@ async def source_options(auth, db, keyword=""):
     pool_options = []
     for row in extra_rows:
         if row.source_id not in linked_ids:
-            pool_options.append(product_data(row))
+            pool_options.append(source_option(product_data(row), media.get(row.source_id, {})))
             continue
         try:
             formal = await formal_product(auth, db, row.source_id)
@@ -64,39 +108,31 @@ async def source_options(auth, db, keyword=""):
             continue
         if formal:
             source, item = formal
-            pool_options.append({"id": source.id, "code": item.outer_id, "title": item.title,
-                                 "source_url": row.source_url})
+            pool_options.append(source_option(
+                {"id": source.id, "code": item.outer_id, "source_url": row.source_url},
+                media.get(row.source_id, {}),
+                source_title=source.title,
+            ))
     return options[:100] + pool_options
 
 
-async def eligible_shops(auth, db):
-    stores = await StoreCRUD(auth, db).get_list(search={"status": 0}, order_by=[{"id": "asc"}])
+async def shop_options(auth, db):
+    stores = await StoreCRUD(auth, db).get_list(
+        search={"status": 0, "dianxiaomi_enabled": True}, order_by=[{"id": "asc"}],
+    )
     return [
-        {"id": store.id, "name": store.store_name, "platform": platform}
+        {"id": store.id, "name": store.store_name.strip(), "platform": platform,
+         "disabled": platform not in PENDING_PLATFORMS}
         for store in stores
         if (platform := PLATFORMS.get(store.platform.strip().casefold())) and store.store_name.strip()
     ]
 
 
-async def matched_shops(local_shops):
-    catalog = await _collector_call("核对店小秘店铺", lambda client: client.request("GET", "dianxiaomi/shops", timeout=30))
-
-    def key(shop):
-        return shop["platform"], shop["name"].strip().casefold()
-
-    local_counts = Counter(key(shop) for shop in local_shops)
-    remote_names = defaultdict(list)
-    for shop in catalog["shops"]:
-        remote_names[key(shop)].append(shop["name"])
-    matched = [
-        {**shop, "target_name": remote_names[identity][0]}
-        for shop in local_shops
-        if local_counts[identity := key(shop)] == 1 and len(remote_names[identity]) == 1
-    ]
-    return matched, catalog["state"], catalog.get("unavailable_platforms", [])
+async def eligible_shops(auth, db):
+    return [shop for shop in await shop_options(auth, db) if not shop["disabled"]]
 
 
-async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=(), *, to_pending=False, sku_selections=None, redis=None):
+async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=(), *, sku_selections=None, redis=None):
     source_ids = list(dict.fromkeys(source_ids))
     pool_ids = list(dict.fromkeys(pool_ids))
     if not 1 <= len(source_ids) + len(pool_ids) <= 30:
@@ -117,42 +153,33 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
 
     local_shops = await eligible_shops(auth, db)
     by_store = {row["id"]: row for row in local_shops}
-    if any(store_id not in by_store for store_id in store_ids):
-        raise CustomException(msg="所选店铺中有停用、不可访问或店小秘工作流暂不支持的店铺")
+    if not store_ids or any(store_id not in by_store for store_id in store_ids):
+        raise CustomException(msg="请选择已启用店小秘采集的可用速卖通全托管店铺。Coupang 暂停新任务入队")
     shops = [by_store[store_id] for store_id in dict.fromkeys(store_ids)]
-    if to_pending and any(shop["platform"] != "aliexpress_full" for shop in shops):
-        raise CustomException(msg="保存到待发布请选择速卖通全托管店铺")
-    if len({(shop["platform"], shop["name"].casefold()) for shop in shops}) != len(shops):
-        raise CustomException(msg="所选店铺在同一平台下重名，请先核对店铺名称")
-    matched, state, _ = await matched_shops(local_shops)
-    if state != "ready":
-        raise CustomException(msg="请先登录店小秘并核对可用店铺" if state == "needs_login" else "暂时无法核对店小秘店铺，请刷新后重试")
-    by_store = {row["id"]: row for row in matched}
-    if any(shop["id"] not in by_store for shop in shops):
-        raise CustomException(msg="所选店铺未能在同一平台唯一匹配，请核对店名或店小秘授权")
-    targets = []
-    for shop in shops:
-        name = by_store[shop["id"]]["target_name"]
-        targets.append({"platform": shop["platform"], "name": name, "draft_name": name})
+    local_counts = Counter((shop["platform"], shop["name"].casefold()) for shop in local_shops)
+    if any(local_counts[shop["platform"], shop["name"].casefold()] > 1 for shop in shops):
+        raise CustomException(msg="所选店铺在同一平台下重名，请在店铺管理核对店小秘采集标记")
+    targets = [
+        {"platform": shop["platform"], "name": shop["name"], "draft_name": shop["name"]}
+        for shop in shops
+    ]
     by_source = {row.id: canonical_offer_url(row.source_url) for row in rows}
     by_pool = {row.id: canonical_offer_url(row.source_url) for row in pool_rows}
     payload = {
         "source_urls": list(dict.fromkeys([by_source[id_] for id_ in source_ids] + [by_pool[id_] for id_ in pool_ids])),
         "shops": targets,
     }
-    if to_pending:
-        source_refs = {by_pool[id_]: (id_, True) for id_ in pool_ids}
-        source_refs.update({by_source[id_]: (id_, False) for id_ in source_ids})
-        if sku_selections is None:
-            prepared = await listing.prepare_batch(auth, db, source_refs, redis=redis)
-        else:
-            selections = {(row.id, row.from_pool): row.sku_codes for row in sku_selections}
-            if len(selections) != len(sku_selections) or set(selections) != set(source_refs.values()):
-                raise CustomException(msg="请为每件商品确认刊登 SKU，同一来源链接请只选择一次")
-            prepared = await listing.prepare_batch(auth, db, source_refs, selections, redis=redis)
-        payload["listings"] = {url: prepared[url] for url in payload["source_urls"]}
-    limit = 256 * 1024 if to_pending else 8192
-    if len(json.dumps(payload, ensure_ascii=False).encode()) > limit:
+    source_refs = {by_pool[id_]: (id_, True) for id_ in pool_ids}
+    source_refs.update({by_source[id_]: (id_, False) for id_ in source_ids})
+    if sku_selections is None:
+        prepared = await listing.prepare_batch(auth, db, source_refs, redis=redis)
+    else:
+        selections = {(row.id, row.from_pool): row.sku_codes for row in sku_selections}
+        if len(selections) != len(sku_selections) or set(selections) != set(source_refs.values()):
+            raise CustomException(msg="请为每件商品确认刊登 SKU，同一来源链接请只选择一次")
+        prepared = await listing.prepare_batch(auth, db, source_refs, selections, redis=redis)
+    payload["listings"] = {url: prepared[url] for url in payload["source_urls"]}
+    if len(json.dumps(payload, ensure_ascii=False).encode()) > 256 * 1024:
         raise CustomException(msg="本批数据超过 Collector 限额，请分批加入")
     return await _collector_call("加入店小秘工作流", lambda client: client.request(
         "POST", "dianxiaomi/jobs", json=payload, headers={"Idempotency-Key": f"dx:{auth.user.id}:{request_key}"}
@@ -169,8 +196,16 @@ async def set_switch(enabled):
     ))
 
 
-async def batch_result(job_id):
-    return await _collector_call("读取店小秘结果", lambda client: client.request("GET", f"dianxiaomi/jobs/{job_id}/result"))
+async def batch_result(db, job_id):
+    result = await _collector_call("读取店小秘结果", lambda client: client.request("GET", f"dianxiaomi/jobs/{job_id}/result"))
+    items = result.get("items") or []
+    ids = {row["source_url"]: canonical_offer_url(row["source_url"]).rsplit("/", 1)[1].removesuffix(".html")
+           for row in items}
+    media = await source_media(db, set(ids.values()))
+    return {**result, "items": [
+        {**row, "image": media.get(ids[row["source_url"]], {}).get("image") or None}
+        for row in items
+    ]}
 
 
 async def login_status():

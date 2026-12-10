@@ -62,8 +62,8 @@ class ClaimQueue(JobStore):
             == {k: v for k, v in requested.items() if k != "listings"}
         )
 
-    def metadata(self, row, *, db=None):
-        value = super().metadata(row, db=db)
+    def metadata(self, row, *, db=None, include_result=False):
+        value = super().metadata(row, db=db, include_result=include_result)
         value["to_pending"] = value.pop("listings", None) is not None or value.get("to_pending", False)
         return value
 

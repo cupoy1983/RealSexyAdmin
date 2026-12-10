@@ -26,6 +26,7 @@ class StoreCreateSchema(BaseModel):
     store_name: str = Field(..., min_length=1, max_length=128, description="店铺名称")
     platform: str = Field(..., min_length=1, max_length=64, description="所属平台")
     status: int = Field(default=0, ge=0, le=1, description="状态(0:正常 1:停用)")
+    dianxiaomi_enabled: bool = Field(default=False, description="允许店小秘采集认领")
     tag_ids: list[int] = Field(default_factory=list, description="负责人(tag) ID列表")
 
 
@@ -36,6 +37,7 @@ class StoreUpdateSchema(BaseModel):
     store_name: str | None = Field(default=None, min_length=1, max_length=128, description="店铺名称")
     platform: str | None = Field(default=None, min_length=1, max_length=64, description="所属平台")
     status: int | None = Field(default=None, ge=0, le=1, description="状态(0:正常 1:停用)")
+    dianxiaomi_enabled: bool | None = Field(default=None, description="允许店小秘采集认领")
     tag_ids: list[int] | None = Field(default=None, description="负责人(tag) ID列表，传入则整体替换")
 
 
@@ -62,6 +64,7 @@ class StoreOutSchema(BaseSchema, UserBySchema):
     store_name: str = Field(description="店铺名称")
     platform: str = Field(description="所属平台")
     status: int = Field(description="状态(0:正常 1:停用)")
+    dianxiaomi_enabled: bool = Field(description="允许店小秘采集认领")
     tags: list[TagSimpleSchema] = Field(default_factory=list, description="负责人(tag)列表")
 
 

@@ -271,12 +271,20 @@ class ProductArchiveService:
         return stats
 
     async def update(self, id: int, data: ItemUpdateSchema) -> Any:
-        patches: dict[str, Any] = data.model_dump(exclude_unset=True, exclude_none=True, exclude={"skus"})
+        patches: dict[str, Any] = data.model_dump(
+            exclude_unset=True, exclude_none=True, exclude={"skus", "new_skus", "sku_sync_id"}
+        )
         sku_patches: dict[int, dict[str, Any]] = {}
         for sku in data.skus or []:
+            if sku.id in sku_patches:
+                raise CustomException(msg="提交的规格重复，请刷新商品后重试")
             sku_patches[sku.id] = sku.model_dump(exclude_unset=True, exclude_none=True, exclude={"id"})
+        additions = [sku.model_dump(exclude_none=True) for sku in data.new_skus]
+        if additions and not data.sku_sync_id:
+            raise CustomException(msg="新增规格缺少同步标识，请刷新商品后重试")
         return await writeback(
-            self.auth, self.db, self.redis, id, patches=patches, sku_patches=sku_patches
+            self.auth, self.db, self.redis, id, patches=patches, sku_patches=sku_patches,
+            additions=additions, sync_id=str(data.sku_sync_id) if data.sku_sync_id else None,
         )
 
     async def deactivate(self, id: int) -> Any:
@@ -360,17 +368,23 @@ class ProductArchiveService:
         from app.plugin.module_product.mapping.capture import auto_map, canonical, preflight
         from app.plugin.module_product.mapping.model import SourceModel
         pid, url = canonical(data.source_url)
+        source_title = (data.source_title or "").strip() or None
         lock = f"product:source:create:{pid}"
         if not await self.redis.set(lock, "publishing", nx=True, ex=900):
             raise CustomException(msg="该来源正在发布，请稍后查询已有商品")
         try:
             checked = await preflight(self.auth, self.db, self.redis, url)
             if checked["state"] != "new":
+                if source_title and checked.get("source_id"):
+                    source = await self.db.get(SourceModel, checked["source_id"])
+                    if source is not None and not source.title:
+                        source.title = source_title
                 await self.db.commit()
                 return {**checked, "mapping_state": checked["state"], "mapping_message": checked["message"]}
             result = await self._create(data)
             source = SourceModel(
                 product_id=pid, source_url=url, sys_item_id=result["sys_item_id"], outer_id=result["outer_id"],
+                title=source_title,
                 sku_links=[{"sku_outer_id": code, "source_sku_id": row.source_sku_id,
                             "source_spec_name": row.source_spec_name} for code, row in zip(result["sku_outer_ids"], data.skus, strict=True)],
                 mapping_state="pending" if data.auto_mapping else "disabled", mapping_message="",

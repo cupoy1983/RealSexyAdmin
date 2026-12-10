@@ -5,10 +5,8 @@ import type { ExtendedRequestConfig } from "@/utils/http";
 type ClaimPlatform = "aliexpress_full" | "coupang";
 
 export interface ClaimOptions {
-  sources: { id: number; title: string; code: string; source_url: string; from_pool?: boolean }[];
-  shops: { id: number; name: string; platform: ClaimPlatform }[];
-  shop_state?: "ready" | "needs_login" | "unavailable";
-  unavailable_platforms?: ClaimPlatform[];
+  sources: { id: number; title: string; code: string; source_url: string; image?: string | null; from_pool?: boolean }[];
+  shops: { id: number; name: string; platform: ClaimPlatform; disabled: boolean }[];
 }
 
 export interface ClaimJob {
@@ -27,6 +25,7 @@ export interface ClaimQueue {
 
 export interface ClaimItem {
   source_url: string;
+  image?: string | null;
   shop: { shop_id: string; platform: ClaimPlatform };
   record_id?: string;
   state: string;
@@ -68,7 +67,6 @@ export default {
     return request<ApiResponse<ClaimOptions>>({
       url: `${workflow}/options`,
       method: "get",
-      timeout: 35000,
       params: { keyword },
     });
   },
@@ -76,7 +74,6 @@ export default {
     return request<ApiResponse<Omit<ClaimOptions, "sources">>>({
       url: `${workflow}/shops`,
       method: "get",
-      timeout: 35000,
     });
   },
   listingVariants(id: number, from_pool: boolean) {
@@ -90,7 +87,7 @@ export default {
     return request<ApiResponse<AliexpressListing>>({
       url: `${workflow}/aliexpress/prepare`,
       method: "post",
-      timeout: 60000,
+      timeout: 165000,
       data: { id, from_pool, sku_codes },
     });
   },
@@ -99,14 +96,13 @@ export default {
     store_ids: number[],
     request_key: string,
     pool_ids: number[] = [],
-    to_pending = false,
     sku_selections?: ListingSkuSelection[]
   ) {
     return request<ApiResponse<ClaimJob>>({
       url: `${workflow}/jobs`,
       method: "post",
-      data: { source_ids, pool_ids, store_ids, request_key, to_pending, sku_selections },
-      timeout: to_pending ? 360000 : 35000,
+      data: { source_ids, pool_ids, store_ids, request_key, to_pending: true, sku_selections },
+      timeout: 360000,
     });
   },
   queue() {

@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.base_model import MappedBase, ModelMixin, UserMixin
@@ -23,6 +23,9 @@ class StoreModel(ModelMixin, UserMixin):
     kuaimai_short_title: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="已核实的快麦店铺简称")
     platform: Mapped[str] = mapped_column(String(64), nullable=False, comment="所属平台")
     status: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="状态(0:正常 1:停用)")
+    dianxiaomi_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False, comment="允许店小秘采集认领",
+    )
 
     tags: Mapped[list["TagModel"]] = relationship(
         "TagModel", secondary="ecommerce_store_tag", back_populates="stores",

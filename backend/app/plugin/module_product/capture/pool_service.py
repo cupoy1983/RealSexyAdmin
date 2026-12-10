@@ -44,7 +44,7 @@ async def categories(db, *, include_path=False):
             CategoryModel.name, CategoryModel.status,
         ).where(CategoryModel.is_deleted.is_(False)))).mappings().all()
     except SQLAlchemyError as exc:
-        raise CustomException(msg="无法读取 OA 的亚马逊选品类目，请检查选品模块数据库迁移") from exc
+        raise CustomException(msg="无法读取采集类目，请检查选品模块数据库迁移") from exc
     by_id = {row["id"]: row for row in rows}
     parent_ids = {row["parent_id"] for row in by_id.values()}
     options = []
@@ -114,7 +114,7 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
         data = product_data(row)
         return {**data, "reused": True} if retained_skus is not None else data
     if not category_code or category_code not in {option["code"] for option in await categories(db)}:
-        raise CustomException(msg="请选择已启用的亚马逊末级类目")
+        raise CustomException(msg="请选择已启用的末级采集类目")
     try:
         snapshot = await job_result(task_id) if task_id else (await current_product("1688", canonical))["result"]
     except CaptureServiceUnavailable as exc:
@@ -127,7 +127,7 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
     sequence = (await db.scalar(select(func.max(CapturedProduct.sequence)).where(
         CapturedProduct.category_code == category_code
     )) or 0) + 1
-    code = f"collect-{category_code.upper()}-{sequence:04d}"
+    code = f"COLLECT-{category_code.upper()}{sequence:04d}"
     snapshot = dict(snapshot)
     sku = dict(snapshot.get("sku") or {})
     variants = sku.get("variants") or [{}]

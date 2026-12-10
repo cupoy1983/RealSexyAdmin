@@ -95,6 +95,8 @@ export interface ArchiveUpdateForm {
   pic_path?: string;
   extend_pics?: string[];
   skus?: SkuPatch[];
+  new_skus?: SkuCreateItem[];
+  sku_sync_id?: string;
 }
 
 export interface SkuCreateItem {
@@ -108,6 +110,7 @@ export interface SkuCreateItem {
 
 export interface ItemCreateForm {
   source_url?: string;
+  source_title?: string;
   auto_mapping?: boolean;
   seller_cat_cid?: number;
   title: string;
@@ -178,6 +181,19 @@ const ArchiveAPI = {
       url: `${ARCHIVE_API_PATH}/update/${id}`,
       method: "put",
       data: body,
+      timeout: 60000,
+    });
+  },
+
+  uploadSkuImage(file: File) {
+    const data = new FormData();
+    data.append("file", file);
+    return request<ApiResponse<{ url: string; path: string }>>({
+      url: `${ARCHIVE_API_PATH}/sku-image`,
+      method: "post",
+      data,
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 60000,
     });
   },
 

@@ -8,7 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from app.core.exceptions import CustomException
 from app.plugin.infra.crawler.product_jobs import dianxiaomi_page
 from app.modules.system.user.model import UserModel
-from app.plugin.module_ecommerce.store.model import StoreModel
+from app.plugin.module_ecommerce.store.model import StoreModel, StoreTagModel, TagModel
+from app.plugin.module_ecommerce.store.schema import StoreUpdateSchema
 from app.plugin.module_ecommerce.store.service import StoreService
 from app.plugin.module_product.archive.model import ItemModel
 from app.plugin.module_product.capture import pool_service
@@ -16,7 +17,7 @@ from app.plugin.module_product.capture import service as capture_service
 from app.plugin.module_product.capture.pool_model import CapturedProduct
 from app.plugin.module_product.dianxiaomi import batch_service
 from app.plugin.module_product.dianxiaomi.listing import package_fields
-from app.plugin.module_product.mapping.model import SourceModel
+from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
 from tests.conftest import _app
 
 
@@ -85,53 +86,91 @@ async def test_dianxiaomi_session_uses_its_own_collector(monkeypatch, state):
 
 
 @pytest.mark.asyncio
-async def test_batch_uses_current_store_names_without_mapping_table(monkeypatch):
+async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monkeypatch):
     auth = SimpleNamespace(user=SimpleNamespace(id=1, is_superuser=True))
     engine = create_async_engine("sqlite+aiosqlite://")
-    request = AsyncMock(return_value={"state": "ready", "shops": [
-        {"platform": "aliexpress_full", "name": "测试店 a"},
-        {"platform": "coupang", "name": "测试店 A"},
-    ]})
+    request = AsyncMock(return_value={"state": "queued"})
 
     async def collector_call(_action, call):
         return await call(SimpleNamespace(request=request))
 
     monkeypatch.setattr(batch_service, "_collector_call", collector_call)
+    url = "https://detail.1688.com/offer/1.html"
+    prepared = {url: {"issues": [{"field": "包装重量"}]}}
+    prepare_batch = AsyncMock(return_value=prepared)
+    monkeypatch.setattr(batch_service.listing, "prepare_batch", prepare_batch)
+    collector_titles = AsyncMock(side_effect=AssertionError("商品列表只读取本地标题"))
+    monkeypatch.setattr(batch_service, "_run", collector_titles)
     try:
         async with engine.begin() as connection:
-            for table in (UserModel.__table__, StoreModel.__table__, ItemModel.__table__, SourceModel.__table__):
+            for table in (
+                UserModel.__table__, StoreModel.__table__, TagModel.__table__, StoreTagModel.__table__,
+                ItemModel.__table__, SourceModel.__table__, MirrorModel.__table__, CapturedProduct.__table__,
+            ):
                 await connection.run_sync(table.create)
         async with AsyncSession(engine) as db:
-            url = "https://detail.1688.com/offer/1.html"
             db.add_all([
                 StoreModel(id=1, kuaimai_shop_id="test-1", store_name="测试店 A", kuaimai_short_title="测试店 A", platform="速卖通全托管", status=0),
-                StoreModel(id=2, kuaimai_shop_id="test-2", store_name="测试店 A", platform="Coupang", status=0),
-                StoreModel(id=3, kuaimai_shop_id="test-3", store_name="已停用", platform="Coupang", status=1),
-                StoreModel(id=4, kuaimai_shop_id="test-4", store_name="其他平台", platform="其他平台", status=0),
-                StoreModel(id=5, kuaimai_shop_id="test-5", store_name="未授权店", platform="速卖通全托管", status=0),
+                StoreModel(id=2, kuaimai_shop_id="test-2", store_name="测试店 A", platform="Coupang", status=0,
+                           dianxiaomi_enabled=True),
+                StoreModel(id=3, kuaimai_shop_id="test-3", store_name="已停用", platform="Coupang", status=1,
+                           dianxiaomi_enabled=True),
+                StoreModel(id=4, kuaimai_shop_id="test-4", store_name="其他平台", platform="其他平台", status=0,
+                           dianxiaomi_enabled=True),
+                StoreModel(id=5, kuaimai_shop_id="test-5", store_name="测试店 a", platform="速卖通全托管", status=0),
                 ItemModel(sys_item_id=1, outer_id="TEST01", title="测试商品"),
-                SourceModel(id=1, product_id="1", source_url=url, sys_item_id=1, outer_id="TEST01"),
+                SourceModel(id=1, product_id="1", source_url=url, sys_item_id=1, outer_id="TEST01", title="1688 原标题"),
+                MirrorModel(id="mirror-1", product_id="1", payload={
+                    "title": "测试商品", "images": "//cbu01.alicdn.com/img/ibank/test.jpg",
+                }),
             ])
             await db.flush()
-            store = await StoreService(auth, db).ensure_store(kuaimai_shop_id="test-1", store_name="原全称", platform="速卖通全托管")
+            service = StoreService(auth, db)
+            assert await batch_service.eligible_shops(auth, db) == []
+            assert (await service.update(1, StoreUpdateSchema(dianxiaomi_enabled=True))).dianxiaomi_enabled
+            store = await service.ensure_store(kuaimai_shop_id="test-1", store_name="原全称", platform="速卖通全托管")
             assert store.store_name == "测试店 A"
-            assert [shop["id"] for shop in await batch_service.eligible_shops(auth, db)] == [1, 2, 5]
-            matched, state, _ = await batch_service.matched_shops(await batch_service.eligible_shops(auth, db))
-            assert state == "ready"
-            assert [(shop["id"], shop["target_name"]) for shop in matched] == [(1, "测试店 a"), (2, "测试店 A")]
-            await batch_service.submit_batch(auth, db, [1], [1, 2], "test-batch")
-            request.assert_awaited_with(
+            assert [shop["id"] for shop in await batch_service.eligible_shops(auth, db)] == [1]
+            assert [(shop["id"], shop["disabled"]) for shop in await batch_service.shop_options(auth, db)] == [
+                (1, False), (2, True),
+            ]
+            assert await batch_service.source_options(auth, db, "原标题") == [
+                {"id": 1, "title": "1688 原标题", "image": "https://cbu01.alicdn.com/img/ibank/test.jpg",
+                 "code": "TEST01", "source_url": url},
+            ]
+            source = await db.get(SourceModel, 1)
+            source.title = None
+            await db.flush()
+            assert (await batch_service.source_options(auth, db, "1"))[0]["title"] == ""
+            collector_titles.assert_not_awaited()
+            request.assert_not_awaited()
+            with pytest.raises(CustomException, match="Coupang 暂停新任务入队"):
+                await batch_service.submit_batch(auth, db, [1], [1, 2], "test-coupang")
+            prepare_batch.assert_not_awaited()
+            await batch_service.submit_batch(auth, db, [1], [1], "test-batch", sku_selections=[
+                SimpleNamespace(id=1, from_pool=False, sku_codes=["TEST01-01"]),
+            ])
+            prepare_batch.assert_awaited_once_with(auth, db, {url: (1, False)}, {(1, False): ["TEST01-01"]}, redis=None)
+            request.assert_awaited_once_with(
                 "POST", "dianxiaomi/jobs", headers={"Idempotency-Key": "dx:1:test-batch"},
-                json={"source_urls": [url], "shops": [
-                    {"platform": "aliexpress_full", "name": "测试店 a", "draft_name": "测试店 a"},
-                    {"platform": "coupang", "name": "测试店 A", "draft_name": "测试店 A"},
+                json={"source_urls": [url], "listings": prepared, "shops": [
+                    {"platform": "aliexpress_full", "name": "测试店 A", "draft_name": "测试店 A"},
                 ]},
             )
-            with pytest.raises(CustomException, match="唯一匹配"):
-                await batch_service.submit_batch(auth, db, [1], [5], "test-unmatched")
-            with pytest.raises(CustomException, match="停用"):
+            with pytest.raises(CustomException, match="请选择已启用店小秘采集"):
+                await batch_service.submit_batch(auth, db, [1], [5], "test-unmarked")
+            with pytest.raises(CustomException, match="可用速卖通全托管店铺"):
                 await batch_service.submit_batch(auth, db, [1], [3], "test-disabled")
-            assert sum(call.args[0] == "POST" for call in request.await_args_list) == 1
+            assert (await service.update(5, StoreUpdateSchema(dianxiaomi_enabled=True))).dianxiaomi_enabled
+            with pytest.raises(CustomException, match="重名"):
+                await batch_service.submit_batch(auth, db, [1], [1], "test-ambiguous")
+            assert not (await service.update(1, StoreUpdateSchema(dianxiaomi_enabled=False))).dianxiaomi_enabled
+            assert [shop["id"] for shop in await batch_service.eligible_shops(auth, db)] == [5]
+            assert request.await_count == 1
+            request.return_value = {"items": [{"source_url": url, "state": "existing"}]}
+            assert (await batch_service.batch_result(db, "fixture"))["items"][0]["image"] == (
+                "https://cbu01.alicdn.com/img/ibank/test.jpg"
+            )
     finally:
         await engine.dispose()
 
@@ -153,14 +192,14 @@ async def test_capture_pool_assigns_stable_codes_without_creating_an_erp_item(mo
         async with AsyncSession(engine) as db:
             retained = [{"source_sku_id": "100", "source_spec_name": "黑"}] if filter_skus else None
             saved = await pool_service.save_product(None, db, url=url, category_code="fixture", retained_skus=retained)
-            assert saved["code"] == "collect-FIXTURE-0001"
+            assert saved["code"] == "COLLECT-FIXTURE0001"
             repeated = await pool_service.save_product(None, db, url=url + "?tracking=yes", category_code="fixture")
             assert repeated == saved
             product = await db.get(CapturedProduct, saved["id"])
             variants = product.snapshot["sku"]["variants"]
             assert [row["spec_key"] for row in variants] == (["黑"] if filter_skus else ["黑", "白"])
             assert [row["sku_code"] for row in variants] == [
-                f"collect-FIXTURE-0001-{ordinal:02d}" for ordinal in range(1, len(variants) + 1)
+                f"COLLECT-FIXTURE0001-{ordinal:02d}" for ordinal in range(1, len(variants) + 1)
             ]
             reused = await pool_service.save_product(None, db, url=url, retained_skus=[
                 {"source_sku_id": "", "source_spec_name": "白"},

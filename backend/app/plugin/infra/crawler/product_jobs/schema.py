@@ -1,6 +1,6 @@
 import re
 from urllib.parse import urlsplit
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 
@@ -18,6 +18,11 @@ class ProductReference(BaseModel):
             raise ValueError("仅接受 1688 HTTPS 商品详情链接")
         self.url = f"https://detail.1688.com/offer/{match[1]}.html"
         return self
+
+
+class ProductTitleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    offer_ids: list[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,19}$")]] = Field(min_length=1, max_length=600)
 
 
 class JobRequest(ProductReference):

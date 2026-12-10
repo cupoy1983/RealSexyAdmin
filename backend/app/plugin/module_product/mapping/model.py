@@ -13,6 +13,7 @@ class SourceModel(MappedBase):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     source_url: Mapped[str] = mapped_column(String(160), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(1000), nullable=True, comment="1688 原始商品标题")
     sys_item_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     outer_id: Mapped[str] = mapped_column(String(64), nullable=False)
     sku_links: Mapped[list] = mapped_column(JSON, nullable=False, default=list)

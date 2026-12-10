@@ -77,6 +77,7 @@ export interface CaptureJob {
   diagnostic_id?: string | null;
   result_ready?: boolean;
   replayed?: boolean;
+  result?: CaptureJobResult;
 }
 
 export interface CapturePriceTier {
@@ -183,9 +184,9 @@ const CaptureSessionAPI = {
     });
   },
 
-  submitJob(data: { url: string; session_name: string; refresh?: boolean }) {
+  submitJob(data: { url: string; session_name: string; refresh?: boolean; request_id?: string }) {
     return request<ApiResponse<CaptureJob>>({
-      url: `${SESSION_API_PATH}/job`,
+      url: `${SESSION_API_PATH}/job/start`,
       method: "post",
       timeout: 20000,
       data,
@@ -206,6 +207,7 @@ const CaptureSessionAPI = {
     return request<ApiResponse<CaptureJob>>({
       url: `${SESSION_API_PATH}/job/${encodeURIComponent(id)}`,
       method: "get",
+      params: { include_result: true },
       timeout: 8000,
     });
   },

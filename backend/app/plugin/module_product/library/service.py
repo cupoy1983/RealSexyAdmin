@@ -1,5 +1,4 @@
 import math
-import re
 
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, or_, select
@@ -8,7 +7,12 @@ from app.core.exceptions import CustomException
 from app.plugin.module_product.archive.model import ItemModel
 from app.plugin.module_product.archive.schema import ItemCreateSchema
 from app.plugin.module_product.capture.pool_model import CapturedProduct
-from app.plugin.module_product.capture.pool_service import categories, product_data
+from app.plugin.module_product.capture.pool_service import (
+    capture_image as _image,
+    capture_spec_image as _spec_image,
+    categories,
+    product_data,
+)
 from app.plugin.module_product.mapping.model import SourceModel
 
 
@@ -35,30 +39,6 @@ def _number(value):
     except (ValueError, TypeError, OverflowError):
         return None
     return number if math.isfinite(number) and number >= 0 else None
-
-
-def _image(value):
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    if value.startswith("//"):
-        value = f"https:{value}"
-    return value if value.startswith(("https://", "http://")) else None
-
-
-def _spec_image(sku, spec):
-    parts = [part.strip() for part in re.split("[>;]", spec.replace("&gt;", ">"))]
-    properties = sku.get("properties") or []
-    if len(parts) != len(properties):
-        return None
-    images = {
-        image
-        for part, prop in zip(parts, properties, strict=True)
-        for value in prop.get("values") or []
-        if any(str(value[key]).strip() == part for key in ("name", "label", "vid") if value.get(key) is not None)
-        if (image := _image(value.get("imageUrl")))
-    }
-    return next(iter(images)) if len(images) == 1 else None
 
 
 def _variants(row):
@@ -198,6 +178,7 @@ def transfer_data(row, selection):
     try:
         return ItemCreateSchema(
             seller_cat_cid=selection.seller_cat_cid, title=row.title, source_url=row.source_url,
+            source_title=row.snapshot.get("title"),
             auto_mapping=False, pic_path=_image(pics[0]) if pics else None,
             purchase_price=max(costs, default=None), weight=_weight(row.snapshot),
             skus=selected,

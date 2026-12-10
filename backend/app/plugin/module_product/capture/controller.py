@@ -112,12 +112,21 @@ async def submit_job_controller(auth: Auth, data: Annotated[JobSubmitSchema, Bod
     return SuccessResponse(data=result, msg="采集任务已提交")
 
 
+@SessionRouter.post("/job/start", summary="复用已有采集结果或提交任务", response_model=ResponseSchema[dict])
+async def start_job_controller(auth: Auth, data: Annotated[JobSubmitSchema, Body()]) -> JSONResponse:
+    result = await service.submit_job(
+        url=data.url, session_name=data.session_name, refresh=data.refresh, reuse_current=True, request_id=data.request_id,
+    )
+    return SuccessResponse(data=result, msg="采集请求已受理")
+
+
 @SessionRouter.get("/job/{job_id}", summary="采集任务状态", response_model=ResponseSchema[dict])
 async def job_status_controller(
     auth: Auth,
     job_id: Annotated[str, Path(min_length=1, description="任务标识")],
+    include_result: bool = False,
 ) -> JSONResponse:
-    return SuccessResponse(data=await service.job_status(job_id), msg="查询采集任务成功")
+    return SuccessResponse(data=await service.job_status(job_id, include_result=include_result), msg="查询采集任务成功")
 
 
 @SessionRouter.get("/job/{job_id}/result", summary="采集结果", response_model=ResponseSchema[dict])

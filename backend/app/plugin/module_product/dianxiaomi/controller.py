@@ -36,7 +36,6 @@ class BatchInput(BaseModel):
     pool_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
     store_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=10)
     request_key: str = Field(pattern=r"^[a-f0-9-]{36}$")
-    to_pending: bool = False
     sku_selections: list[SkuSelection] | None = Field(default=None, max_length=30)
 
 
@@ -47,24 +46,22 @@ class SwitchInput(BaseModel):
 @ClaimRouter.get("/options", response_model=ResponseSchema[dict])
 async def options_controller(auth: ClaimAuth, db: Database, keyword: Annotated[str, Query(max_length=100)] = ""):
     sources = await batch_service.source_options(auth, db, keyword.strip())
-    local_shops = await batch_service.eligible_shops(auth, db)
-    shops, state, unavailable = await batch_service.matched_shops(local_shops)
-    return SuccessResponse(data={"sources": sources, "shops": shops, "shop_state": state,
-                                 "unavailable_platforms": unavailable})
+    shops = await batch_service.shop_options(auth, db)
+    return SuccessResponse(data={"sources": sources, "shops": shops})
 
 
 @ClaimRouter.post("/jobs", response_model=ResponseSchema[dict])
 async def submit_controller(auth: ClaimAuth, db: Database, redis: Cache, data: BatchInput):
     return SuccessResponse(data=await batch_service.submit_batch(
         auth, db, data.source_ids, data.store_ids, data.request_key, data.pool_ids,
-        to_pending=data.to_pending, sku_selections=data.sku_selections, redis=redis,
+        sku_selections=data.sku_selections, redis=redis,
     ))
 
 
 @ClaimRouter.get("/shops", response_model=ResponseSchema[dict])
 async def shops_controller(auth: ClaimAuth, db: Database):
-    shops, state, unavailable = await batch_service.matched_shops(await batch_service.eligible_shops(auth, db))
-    return SuccessResponse(data={"shops": shops, "shop_state": state, "unavailable_platforms": unavailable})
+    shops = await batch_service.shop_options(auth, db)
+    return SuccessResponse(data={"shops": shops})
 
 
 @ClaimRouter.get("/session", response_model=ResponseSchema[dict])
@@ -102,8 +99,8 @@ async def switch_controller(auth: ClaimAuth, data: SwitchInput):
 
 
 @ClaimRouter.get("/jobs/{job_id}/result", response_model=ResponseSchema[dict])
-async def result_controller(auth: ClaimAuth, job_id: Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]):
-    return SuccessResponse(data=await batch_service.batch_result(job_id))
+async def result_controller(auth: ClaimAuth, db: Database, job_id: Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]):
+    return SuccessResponse(data=await batch_service.batch_result(db, job_id))
 
 
 @LoginRouter.post("", response_model=ResponseSchema[dict])

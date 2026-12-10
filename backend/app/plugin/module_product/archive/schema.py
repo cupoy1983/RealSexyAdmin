@@ -1,5 +1,7 @@
 """商品档案：接口入参与出参模型（ADR-0046、设计文档第三/五/六节）。"""
 
+from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.base_schema import BaseQueryParam, BaseSchema, UserByQueryParam, UserBySchema
@@ -114,7 +116,7 @@ class SkuPatchSchema(BaseModel):
     price_output: float | None = Field(default=None, ge=0, description="规格销售价")
     purchase_price: float | None = Field(default=None, ge=0, description="规格成本价")
     weight: float | None = Field(default=None, ge=0, description="规格重量(Kg)")
-    sku_pic_path: str | None = Field(default=None, description="规格图URL")
+    sku_pic_path: str | None = Field(default=None, max_length=512, description="规格图URL")
     active_status: int | None = Field(default=None, ge=0, le=1, description="规格启用状态")
 
 
@@ -129,6 +131,17 @@ class ItemUpdateSchema(BaseModel):
     pic_path: str | None = Field(default=None, description="主图URL")
     extend_pics: list[str] | None = Field(default=None, max_length=10, description="辅图URL列表(<=10)")
     skus: list[SkuPatchSchema] | None = Field(default=None, description="SKU改动（按id定位）")
+    new_skus: list["ArchiveSkuAddition"] = Field(default_factory=list, max_length=1000)
+    sku_sync_id: UUID | None = None
+
+
+class ArchiveSkuAddition(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    properties_name: str = Field(min_length=1, max_length=256)
+    purchase_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    weight: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    sku_pic_path: str | None = Field(default=None, max_length=512)
 
 
 class SellerCatPrefixSchema(BaseModel):
@@ -154,6 +167,7 @@ class ItemCreateSchema(BaseModel):
 
     seller_cat_cid: int = Field(description="新建时选中的末级类目cid")
     source_url: str | None = Field(default=None, max_length=1024)
+    source_title: str | None = Field(default=None, max_length=1000, description="1688 原始商品标题")
     auto_mapping: bool = True
     title: str = Field(min_length=1, max_length=128, description="商品名称")
     purchase_price: float | None = Field(default=None, ge=0, description="成本价(可选)")

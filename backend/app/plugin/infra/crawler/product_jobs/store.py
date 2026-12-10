@@ -57,7 +57,7 @@ class JobStore:
     def same_request(self, existing, requested):
         return existing == requested
 
-    def submit(self, owner, key, request):
+    def submit(self, owner, key, request, *, reuse_current=False):
         request = {**request, 'save_mode': request.get('save_mode', 'overwrite')}
         body = json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         fingerprint = hashlib.sha256(body.encode()).hexdigest()
@@ -71,44 +71,70 @@ class JobStore:
                 old_request.setdefault('save_mode', 'overwrite')
                 if not self.same_request(old_request, request):
                     raise JobError(409, "idempotency_conflict")
-                return self.metadata(old), True
+            if reuse_current and request['save_mode'] == 'overwrite' and (current := self._current_row(db, owner, request)) is not None:
+                return self.metadata(current, db=db, include_result=True), True
+            if old:
+                return self.metadata(old, db=db, include_result=reuse_current), True
             if db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0] >= self.capacity:
                 raise JobError(429, "queue_full")
             identifier = uuid4().hex
             db.execute("INSERT INTO jobs (id,owner,idem,fingerprint,request,state,created,updated,reason,diagnostic,result) VALUES (?,?,?,?,?,'queued',?,?,NULL,NULL,NULL)",
                        (identifier, owner, key, fingerprint, body, now, now))
             row = db.execute("SELECT * FROM jobs WHERE id=?", (identifier,)).fetchone()
-            return self.metadata(row), False
+            return self.metadata(row, db=db), False
 
-    def metadata(self, row, *, db=None):
+    def metadata(self, row, *, db=None, include_result=False):
         if db is None:
             with self.connection() as connection:
-                return self.metadata(row, db=connection)
+                return self.metadata(row, db=connection, include_result=include_result)
         request = json.loads(row["request"])
         replacement = db.execute('SELECT replacement FROM superseded_results WHERE job_id=?', (row['id'],)).fetchone()
-        return {"job_id": row["id"], **request, "state": row["state"], "created_at": row["created"],
+        metadata = {"job_id": row["id"], **request, "state": row["state"], "created_at": row["created"],
                 "updated_at": row["updated"], "error_code": row["reason"], "diagnostic_id": row["diagnostic"],
                 "result_ready": row["state"] == "succeeded" and row['result'] is not None,
                 "superseded_by": replacement['replacement'] if replacement else None}
+        if include_result and metadata['result_ready'] and not replacement:
+            metadata['result'] = json.loads(row['result'])
+        return metadata
+
+    def _current_row(self, db, owner, reference):
+        identity = (owner, reference['platform'], reference['url'])
+        key = json.dumps(identity, ensure_ascii=False)
+        row = db.execute('SELECT j.* FROM current_products c JOIN jobs j ON j.id=c.job_id WHERE c.scope=? AND j.owner=?', (key, owner)).fetchone()
+        if row is not None and row['state'] == 'succeeded' and row['result'] is not None and scope(row) == identity:
+            return row
 
     def current_product(self, owner, reference):
-        key = json.dumps((owner, reference['platform'], reference['url']), ensure_ascii=False)
         with self.connection() as db:
             db.execute('BEGIN')
-            row = db.execute('SELECT j.* FROM current_products c JOIN jobs j ON j.id=c.job_id WHERE c.scope=? AND j.owner=?', (key, owner)).fetchone()
-            if row is None or row['state'] != 'succeeded' or row['result'] is None:
-                raise JobError(404, 'product_not_found')
-            if scope(row) != (owner, reference['platform'], reference['url']):
+            row = self._current_row(db, owner, reference)
+            if row is None:
                 raise JobError(404, 'product_not_found')
             return {'job': self.metadata(row, db=db), 'result': json.loads(row['result'])}
 
-    def get(self, owner, identifier, *, result=False):
+    def current_product_titles(self, owner, offer_ids):
+        titles = {}
         with self.connection() as db:
+            db.execute('BEGIN')
+            for offer_id in dict.fromkeys(offer_ids):
+                reference = {'platform': '1688', 'url': f'https://detail.1688.com/offer/{offer_id}.html'}
+                row = self._current_row(db, owner, reference)
+                if row is None:
+                    continue
+                result = json.loads(row['result'])
+                title = result.get('title') if isinstance(result, dict) else None
+                if isinstance(title, str) and title.strip():
+                    titles[offer_id] = title.strip()
+        return titles
+
+    def get(self, owner, identifier, *, result=False, include_result=False):
+        with self.connection() as db:
+            db.execute('BEGIN')
             row = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (identifier, owner)).fetchone()
             if row is None:
                 raise JobError(404, "job_not_found")
             if not result:
-                return self.metadata(row)
+                return self.metadata(row, db=db, include_result=include_result)
             if row["state"] != "succeeded":
                 raise JobError(409, "result_not_ready", {"state": row["state"], "error_code": row["reason"]})
             replacement = db.execute('SELECT replacement FROM superseded_results WHERE job_id=?', (identifier,)).fetchone()

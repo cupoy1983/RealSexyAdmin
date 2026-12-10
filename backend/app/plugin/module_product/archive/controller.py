@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Path, Query, Security, status
+from fastapi import APIRouter, Body, Depends, File, Path, Query, Request, Security, UploadFile, status
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,7 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.response import ErrorResponse, ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema, PageResultSchema, PaginationQueryParam
 from app.core.dependencies import AuthPermission, db_getter, redis_getter
+from app.core.exceptions import CustomException
 from app.core.router_class import OperationLogRoute
+from app.config.path_conf import STATIC_DIR
+from app.utils.upload_util import UploadUtil
 
 from .schema import (
     ItemCreateSchema,
@@ -104,6 +107,22 @@ async def update_item_controller(
     if result.success:
         return SuccessResponse(msg=result.msg)
     return ErrorResponse(msg=result.msg)
+
+
+@ArchiveRouter.post("/sku-image", summary="上传商品规格图", response_model=ResponseSchema[dict])
+async def upload_sku_image_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:update"]))],
+    request: Request,
+    file: Annotated[UploadFile, File()],
+) -> JSONResponse:
+    extension = (UploadUtil.get_extension_from_filename(file.filename or "") or "").lower()
+    if extension.lstrip(".") not in {"jpg", "jpeg", "png", "webp"}:
+        raise CustomException(msg="规格图仅支持 JPG、PNG 或 WebP 文件")
+    _, path, _ = await UploadUtil.upload_file(
+        file=file, base_url=str(request.base_url), upload_type="resource", target_path="product-sku",
+    )
+    url = request.url_for("static", path=path.resolve().relative_to(STATIC_DIR.resolve()).as_posix())
+    return SuccessResponse(data={"url": str(url), "path": url.path}, msg="规格图已上传")
 
 
 @ArchiveRouter.delete("/delete/{id}", summary="停用商品并写回快麦（按钮文案：删除）")

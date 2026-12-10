@@ -122,27 +122,23 @@
                   :disabled="saveOptionsLocked"
                   @change="loadClaimShops"
                 >
-                  同时认领到店小秘采集箱
+                  同时加入店小秘待发布工作流
                 </ElCheckbox>
               </ElFormItem>
               <ElFormItem v-if="alsoClaim" label="店小秘店铺">
                 <span v-if="shopsBusy">正在读取店铺…</span>
-                <span v-else-if="!claimShops.length">暂无可选店铺</span>
+                <span v-else-if="!claimShops.length">请在店铺管理为速卖通全托管店铺启用店小秘采集</span>
                 <ElCheckboxGroup
                   v-else
                   v-model="claimShopIds"
                   :disabled="saveOptionsLocked"
                   class="claim-shop-options"
                 >
-                  <ElCheckbox v-for="shop in claimShops" :key="shop.id" :value="shop.id">
+                  <ElCheckbox v-for="shop in claimShops" :key="shop.id" :value="shop.id" :disabled="shop.disabled">
                     {{ shop.name }}
+                    <span v-if="shop.disabled">（待发布开发中）</span>
                   </ElCheckbox>
                 </ElCheckboxGroup>
-              </ElFormItem>
-              <ElFormItem v-if="alsoClaim && canClaimToPending">
-                <ElCheckbox v-model="claimToPending" :disabled="saveOptionsLocked">
-                  保存到速卖通待发布
-                </ElCheckbox>
               </ElFormItem>
             </template>
             <ElFormItem v-if="canPublishToKuaimai" label="保存位置">
@@ -151,12 +147,12 @@
                 <ElRadio value="pool">采集产品库</ElRadio>
               </ElRadioGroup>
             </ElFormItem>
-            <ElFormItem v-if="saveDestination === 'pool'" label="亚马逊类目">
+            <ElFormItem v-if="saveDestination === 'pool'" label="采集类目">
               <ElSelect
                 v-model="poolCategory"
                 filterable
                 :disabled="saveOptionsLocked"
-                placeholder="选择采集产品库类目"
+                placeholder="请选择采集类目"
                 @visible-change="loadPoolCategories"
               >
                 <ElOption
@@ -168,7 +164,7 @@
               </ElSelect>
             </ElFormItem>
           </ElForm>
-          <div v-if="pendingClaim?.toPending && !pendingClaim.skuCodes" v-loading="claimBusy">
+          <div v-if="pendingClaim && !pendingClaim.skuCodes" v-loading="claimBusy">
             <p>确认这次刊登的 SKU，同批店铺共用这份清单。</p>
             <ElScrollbar max-height="230px">
               <ElCheckboxGroup v-model="claimSkuCodes">
@@ -306,11 +302,11 @@
         <ElButton
           v-if="pendingClaim"
           :loading="claimBusy"
-          :disabled="pendingClaim.toPending && !pendingClaim.skuCodes && claimVariants.length > 0 &&
+          :disabled="!pendingClaim.skuCodes && claimVariants.length > 0 &&
             (!claimSkuCodes.length || claimSkuCodes.length > 100)"
           @click="confirmClaim"
         >
-          {{ pendingClaim.toPending && !pendingClaim.skuCodes
+          {{ !pendingClaim.skuCodes
             ? (claimVariants.length ? "确认 SKU 并加入工作流" : "重新读取刊登规格")
             : "重试店小秘入队" }}
         </ElButton>
@@ -340,7 +336,6 @@ import CaptureSessionAPI, {
   type CaptureSessionOperation,
   type CaptureSessionScope,
   type CaptureSessionStatus,
-  type CurrentProductResult,
 } from "@/api/module_product/capture";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
@@ -377,60 +372,7 @@ const job = ref<CaptureJob | null>(null);
 const jobResult = ref<CaptureJobResult | null>(null);
 // 当前屏幕上这份结果对应的链接：只有换了链接才清空结果，同链接（含重新采集）一律保留旧结果到新结果回来
 const resultUrl = ref("");
-// 每个链接最近一次的采集任务（含重新采集产生的新任务）：再点「开始采集」直接显示这一份，
-// 不走固定幂等键，避免又把第一次的旧结果拉回来。落 localStorage，刷新页面也还记得。
-// handoff 第 1 条：结果按链接共享、不按会话分组；同时记住采集时的会话名，
-// 切换账号后仍展示这份结果，但「来源会话」显示的是实际采集的那个账号。
-interface LatestJobRecord {
-  job_id: string;
-  session_name?: string;
-}
-
-const LATEST_JOB_KEY = "product_capture_latest_jobs";
-const latestJobByUrl = new Map<string, LatestJobRecord>(
-  Object.entries(readLatestJobs()).map(([url, value]) => [
-    url,
-    typeof value === "string" ? { job_id: value } : value,
-  ])
-);
-
-function readLatestJobs(): Record<string, string | LatestJobRecord> {
-  try {
-    const raw = localStorage.getItem(LATEST_JOB_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, string | LatestJobRecord>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function forgetLatestJob(url: string) {
-  latestJobByUrl.delete(url);
-  try {
-    const all = readLatestJobs();
-    delete all[url];
-    localStorage.setItem(LATEST_JOB_KEY, JSON.stringify(all));
-  } catch {
-    /* 存不进就算了，内存里已经删掉 */
-  }
-}
-
-function rememberLatestJob(url: string, jobId: string, sessionName?: string) {
-  const record: LatestJobRecord = { job_id: jobId, session_name: sessionName };
-  latestJobByUrl.set(url, record);
-  try {
-    const all = readLatestJobs();
-    all[url] = record;
-    const keys = Object.keys(all);
-    // 只留最近 100 个链接，别让 localStorage 无限长
-    for (const key of keys.slice(0, Math.max(0, keys.length - 100))) delete all[key];
-    localStorage.setItem(LATEST_JOB_KEY, JSON.stringify(all));
-  } catch {
-    /* 存不下就只记在内存里，不影响本次会话 */
-  }
-}
 const jobError = ref("");
-// Collector 是否提供 current_product：false 时普通采集直接提示版本不满足，不偷偷新建任务
-const currentProductLookup = ref<boolean | null>(null);
 const publishBusy = ref(false);
 const poolBusy = ref(false);
 const poolCategory = ref("");
@@ -444,7 +386,6 @@ const claimShopIds = ref<number[]>([]);
 const claimShops = ref<ClaimOptions["shops"]>([]);
 const shopsBusy = ref(false);
 const claimBusy = ref(false);
-const claimToPending = ref(false);
 const claimVariants = ref<AliexpressListing["variants"]>([]);
 const claimSkuCodes = ref<string[]>([]);
 const pendingClaim = ref<{
@@ -452,16 +393,8 @@ const pendingClaim = ref<{
   pool: boolean;
   storeIds: number[];
   key: string;
-  toPending: boolean;
   skuCodes?: string[];
 }>();
-const canClaimToPending = computed(() =>
-  claimShopIds.value.length > 0 &&
-  claimShopIds.value.every((id) => claimShops.value.some((shop) => shop.id === id && shop.platform === "aliexpress_full"))
-);
-watch(canClaimToPending, (enabled) => {
-  if (!enabled) claimToPending.value = false;
-});
 const autoMapping = ref(true);
 const published = ref(false);
 const saveOptionsLocked = computed(
@@ -678,7 +611,6 @@ async function applySessionName() {
 async function init() {
   saveDestination.value = canPublishToKuaimai.value ? "kuaimai" : "pool";
   alsoClaim.value = false;
-  claimToPending.value = false;
   claimVariants.value = [];
   claimSkuCodes.value = [];
   claimShopIds.value = [];
@@ -692,6 +624,7 @@ async function init() {
   errorText.value = "";
   status.value = null;
   job.value = null;
+  jobBusy.value = false;
   jobResult.value = null;
   resultUrl.value = "";
   jobError.value = "";
@@ -729,7 +662,6 @@ async function refreshCapabilities(current: string) {
     const caps: CaptureCapabilities = res.data.data ?? {};
     const name = caps.session_name || FALLBACK_SESSION_NAME;
     sessionNameOptions.value = Array.from(new Set([name, current].filter(Boolean)));
-    currentProductLookup.value = caps.current_product_lookup ?? null;
     if (caps.degraded) errorText.value = caps.message || "采集服务不可用，稍后重试，不直接判为掉线";
   } catch {
     errorText.value = "采集能力读取失败，会话状态仍可单独查询";
@@ -860,138 +792,75 @@ async function handleLogin() {
   }
 }
 
-/** 取任务结果并填表；任务已被换掉（用户点了重新采集）就丢弃，别让旧结果盖住新任务。 */
-/** 取结果并填表，成功返回 true。任务已被换掉（用户点了重新采集）就丢弃并返回 false。 */
-async function tryFetchJobResult(id: string): Promise<boolean> {
-  try {
-    const data = (await CaptureSessionAPI.jobResult(id)).data.data ?? null;
-    if (job.value?.job_id !== id) return false;
-    jobResult.value = data;
-    if (data) fillPublish(data);
-    return Boolean(data);
-  } catch {
-    if (job.value?.job_id !== id) return false;
-    // 旧任务结果被后面的采集覆盖（410 result_superseded）或读取失败：
-    // 按商品读 current 拿最新结果，不新建采集（handoff 第 2 条）。
-    return await loadCurrentFallback(id);
-  }
-}
-
-/** 旧任务结果已被覆盖时，按「平台 + 链接」读当前结果；读不到就返回 false 交给上层提示。 */
-async function loadCurrentFallback(id: string): Promise<boolean> {
-  const url = canonicalUrl(jobUrl.value);
-  if (!url) return false;
-  try {
-    const data = (
-      await CaptureSessionAPI.currentProduct({
-        platform: scope.value?.platform ?? "1688",
-        url,
-      })
-    ).data.data;
-    if (!data?.available || !data.result) return false;
-    jobResult.value = data.result;
-    fillPublish(data.result);
-    if (data.job?.job_id && data.job.job_id !== id) {
-      job.value = data.job;
-      rememberLatestJob(url, data.job.job_id, data.job.session_name);
+async function displayJobResult(id: string): Promise<boolean> {
+  if (job.value?.job_id !== id) return false;
+  const seq = submitSeq;
+  const { platform, url } = job.value;
+  let result = job.value.result;
+  if (!result) {
+    try {
+      result = (await CaptureSessionAPI.jobResult(id)).data.data;
+    } catch {
+      // 旧 Collector 或结果被新任务覆盖时，读取当前商品结果。
+      if (seq !== submitSeq || job.value?.job_id !== id) return false;
+      try {
+        const response = await CaptureSessionAPI.currentProduct({
+          platform,
+          url,
+        });
+        const current = response.data.data;
+        if (seq !== submitSeq || job.value?.job_id !== id) return false;
+        if (current?.available && current.result) {
+          result = current.result;
+          if (current.job) job.value = current.job;
+        }
+      } catch {
+        // 结果读取失败保留当前表单，交给下面的提示。
+      }
     }
-    return true;
-  } catch {
+  }
+  if (seq !== submitSeq) return false;
+  if (!result) {
+    jobError.value = "采集已完成，但结果读取失败，请稍后重试";
     return false;
   }
+  jobResult.value = result;
+  fillPublish(result);
+  return true;
 }
 
-async function fetchJobResult(id: string) {
-  const ok = await tryFetchJobResult(id);
-  if (!ok && job.value?.job_id === id) {
-    jobError.value = "采集已完成，但结果读取失败，请稍后重试";
-  }
-}
-
-/** 轮询采集任务；采集比检查慢，2 秒一次、最长约 5 分钟。关闭弹框即中断。 */
-async function pollJob(id: string) {
+/** 每 2 秒查询原任务，完成时优先用状态响应携带的结果。 */
+async function pollJob(id: string): Promise<boolean> {
   const token = ++pollToken;
+  const deadline = performance.now() + 5 * 60_000;
   for (let i = 0; i < 150; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    if (token !== pollToken) return;
+    if (token !== pollToken) return false;
+    if (performance.now() >= deadline) break;
     try {
-      job.value = (await CaptureSessionAPI.jobStatus(id)).data.data ?? job.value;
+      const response = await CaptureSessionAPI.jobStatus(id);
+      if (token !== pollToken) return false;
+      if (response.data.data) job.value = response.data.data;
     } catch {
       continue;
     }
-    if (!job.value) continue;
-    if (job.value.state === "succeeded") {
-      await fetchJobResult(id);
-      return;
+    if (job.value?.state === "succeeded") return await displayJobResult(id);
+    if (["failed", "needs_login", "needs_verification"].includes(job.value?.state ?? "")) {
+      return false;
     }
-    if (["failed", "needs_login", "needs_verification"].includes(job.value.state)) return;
   }
   jobError.value = "采集超时（超过 5 分钟），请稍后重试";
-}
-
-/**
- * handoff 第 1／2 条：普通读取优先复用已有成功结果。
- * 返回 true 表示已处理（已展示结果或已给出提示），调用方不再提交采集；
- * 返回 false 表示确认「没有结果」，可以走新采集。
- */
-async function loadCurrentProduct(url: string, seq: number): Promise<boolean> {
-  if (currentProductLookup.value === false) {
-    errorText.value = "采集服务版本不满足：不支持查询当前商品结果，请先升级 Collector 后再试";
-    if (seq === submitSeq) jobBusy.value = false;
-    return true;
-  }
-  let data: CurrentProductResult | undefined;
-  try {
-    data = (
-      await CaptureSessionAPI.currentProduct({
-        platform: scope.value?.platform ?? "1688",
-        url,
-      })
-    ).data.data;
-  } catch {
-    // 网络／鉴权失败不能被当成「没有结果」，否则会偷偷新建采集
-    if (seq === submitSeq) {
-      jobError.value = "查询已有商品结果失败，请稍后重试；不会因此新建采集任务";
-      jobBusy.value = false;
-    }
-    return true;
-  }
-  if (seq !== submitSeq) return true;
-  if (!data?.supported) {
-    errorText.value =
-      data?.message || "采集服务版本不满足：不支持查询当前商品结果，请先升级 Collector";
-    jobBusy.value = false;
-    return true;
-  }
-  if (!data.available || !data.result) return false; // 确认没有结果，交给新采集
-
-  const meta = data.job ?? null;
-  job.value = meta ?? {
-    job_id: "",
-    platform: scope.value?.platform ?? "1688",
-    url,
-    session_name: "",
-    state: "succeeded",
-    replayed: true,
-  };
-  jobResult.value = data.result;
-  fillPublish(data.result);
-  resultUrl.value = url;
-  if (meta?.job_id) rememberLatestJob(url, meta.job_id, meta.session_name);
-  jobBusy.value = false;
-  startCacheHold();
-  return true;
+  return false;
 }
 
 async function handleSubmitJob(refresh = false) {
   if (!scope.value || !jobUrl.value.trim()) return;
   const url = canonicalUrl(jobUrl.value);
   const seq = ++submitSeq;
+  ++pollToken;
   stopCacheHold();
   jobBusy.value = true;
   jobError.value = "";
-  // 只有换了链接才清空；同链接（含重新采集）旧结果一律留在屏幕上，等新结果回来替换，
-  // 否则一点按钮上一次的内容就「一瞬间就没了」。
   if (url !== resultUrl.value) {
     poolSaved.value = "";
     poolCategory.value = "";
@@ -1003,105 +872,41 @@ async function handleSubmitJob(refresh = false) {
   }
   try {
     published.value = false;
-    // 普通「开始采集」先按商品读已有成功结果，不创建任务；重新采集（refresh）直接跳过，
-    // 必须产生新一轮实际采集（handoff 第 2 条）。
-    if (!refresh) {
-      const handled = await loadCurrentProduct(url, seq);
-      if (seq !== submitSeq) return;
-      if (handled) return;
-    }
-    // current 没有结果时的本地兜底：复用这个链接最近一次任务，避免固定幂等键把旧结果拉回来。
-    const known = refresh ? undefined : latestJobByUrl.get(url);
-    if (known) {
-      // 本地记住的任务必然是采成功过的：直接取结果，一次请求搞定，
-      // 不再先查任务状态（多一跳，用户感知就是「变慢了」）；也不压 3 秒宽限期。
-      // 会话名取记录里的值：切换账号后仍展示这份结果，但来源显示实际采集时的账号。
-      job.value = {
-        job_id: known.job_id,
-        platform: scope.value.platform,
-        url,
-        session_name: known.session_name || scope.value.session_name,
-        state: "succeeded",
-        replayed: true,
-      };
-      const got = await tryFetchJobResult(known.job_id);
-      if (seq !== submitSeq) return;
-      if (got) {
-        resultUrl.value = url;
-        jobBusy.value = false;
-        startCacheHold();
-        return;
-      }
-      job.value = null; // 任务已过期：清掉记录，退回正常提交
-      forgetLatestJob(url);
-    }
-    const res = await CaptureSessionAPI.submitJob({
+    const response = await CaptureSessionAPI.submitJob({
       url,
       session_name: scope.value.session_name,
       refresh,
+      request_id: refresh ? crypto.randomUUID() : undefined,
     });
     if (seq !== submitSeq) return;
-    job.value = res.data.data ?? null;
-    // 命中幂等键＝结果已经在 collector 上：不再走 2 秒轮询，直接取结果并立刻放开按钮，
-    // 否则「重新采集」在整段倒计时里都是 disabled（点了没反应）。
-    if (!refresh && job.value?.replayed) {
-      const id = job.value.job_id;
-      const done = job.value.state === "succeeded";
-      if (done) jobBusy.value = false;
-      if (done) {
-        await fetchJobResult(id);
-        if (!jobResult.value) {
-          // Collector 覆盖模式（save_mode 默认 overwrite）：这条旧任务的结果已被后面的采集替换掉，
-          // 再点「开始采集」也拿不回来，只能重新采一次。
-          jobError.value = "这条链接的旧结果已被后面的采集替换掉了，点「重新采集」重新抓一次。";
-          forgetLatestJob(url);
-        }
-      } else if (id) await pollJob(id);
-      // handoff 第 3 条：幂等重放回来的任务如果已经是 needs_login／needs_verification，
-      // 同样要按该任务实际会话读一次状态，不能因为走 replayed 分支就跳过。
-      if (
-        seq === submitSeq &&
-        ["needs_login", "needs_verification"].includes(job.value?.state ?? "")
-      ) {
-        await loadStatus();
-        if (seq === submitSeq && status.value?.can_capture) {
-          errorText.value =
-            "采集返回需要登录或验证，但会话状态仍显示有效；请稍后重新采集，或让运维核对 Collector 的会话健康记录目录。";
-        }
-      }
-      // 结果已上屏才开始倒计时：这 3 秒是留给用户看清上次结果、决定要不要重采的
-      if (seq === submitSeq && job.value?.replayed && job.value.state === "succeeded") {
-        resultUrl.value = url;
-        if (id) rememberLatestJob(url, id, job.value.session_name);
-        jobBusy.value = false;
-        startCacheHold();
-      }
-      return;
+    const submitted = response.data.data;
+    job.value = submitted ?? null;
+    if (!submitted) return;
+    let displayed = false;
+    if (submitted.state === "succeeded") {
+      displayed = await displayJobResult(submitted.job_id);
+    } else if (submitted.state === "queued" || submitted.state === "running") {
+      displayed = await pollJob(submitted.job_id);
     }
-    if (job.value?.job_id) await pollJob(job.value.job_id);
-    // 采集明确回报需要登录／验证：Collector 已在任务结束前把异常写进会话健康记录，
-    // 这里只要 session_status 刷新一次就能读到 login_required／verification_required，
-    // 按返回的 state／reason 显示人工入口。**不调 force=true、不打开浏览器、不花 20 秒**。
-    // 网络错误保持 network_error，不解释成掉线。
-    if (
-      seq === submitSeq &&
-      ["needs_login", "needs_verification"].includes(job.value?.state ?? "")
-    ) {
+    if (seq !== submitSeq) return;
+    if (["needs_login", "needs_verification"].includes(job.value?.state ?? "")) {
+      if (job.value?.session_name !== scope.value?.session_name) return;
       await loadStatus();
       if (seq === submitSeq && status.value?.can_capture) {
-        // Collector 侧健康记录没落地时的兜底：如实提示，不伪造会话状态
         errorText.value =
           "采集返回需要登录或验证，但会话状态仍显示有效；请稍后重新采集，或让运维核对 Collector 的会话健康记录目录。";
       }
       return;
     }
-    if (seq === submitSeq && jobResult.value) {
+    if (displayed) {
       resultUrl.value = url;
-      if (job.value?.job_id) rememberLatestJob(url, job.value.job_id, job.value.session_name);
+      if (!refresh && submitted.replayed && submitted.state === "succeeded") {
+        if (job.value) job.value.replayed = true;
+        startCacheHold();
+      }
     }
   } catch {
-    if (seq !== submitSeq) return;
-    jobError.value = "提交采集失败，请确认登录有效，链接是 1688 商品详情页";
+    if (seq === submitSeq) jobError.value = "提交采集失败，请检查 Collector 状态和 1688 商品链接";
   } finally {
     if (seq === submitSeq) jobBusy.value = false;
   }
@@ -1164,11 +969,11 @@ async function loadClaimShops() {
   try {
     const options = (await DianxiaomiAPI.shops()).data.data;
     claimShops.value = options.shops;
-    const available = new Set(claimShops.value.map((shop) => shop.id));
+    const available = new Set(claimShops.value.filter((shop) => !shop.disabled).map((shop) => shop.id));
     claimShopIds.value = claimShopIds.value.filter((id) => available.has(id));
-    if (options.shop_state === "needs_login") ElMessage.warning("请先在店小秘采集池登录");
   } catch {
     claimShops.value = [];
+    claimShopIds.value = [];
   } finally {
     shopsBusy.value = false;
   }
@@ -1193,7 +998,6 @@ async function submitClaim() {
       pending.storeIds,
       pending.key,
       pending.pool ? [pending.id] : [],
-      pending.toPending,
       pending.skuCodes ? [{ id: pending.id, from_pool: pending.pool, sku_codes: pending.skuCodes }] : undefined
     );
     pendingClaim.value = undefined;
@@ -1207,7 +1011,7 @@ async function submitClaim() {
 
 async function loadClaimVariants() {
   const pending = pendingClaim.value;
-  if (!pending?.toPending || claimBusy.value) return;
+  if (!pending || claimBusy.value) return;
   claimBusy.value = true;
   try {
     const variants = (await DianxiaomiAPI.listingVariants(pending.id, pending.pool)).data.data;
@@ -1225,7 +1029,7 @@ async function loadClaimVariants() {
 async function confirmClaim() {
   const pending = pendingClaim.value;
   if (!pending || claimBusy.value) return;
-  if (pending.toPending && !pending.skuCodes) {
+  if (!pending.skuCodes) {
     if (!claimVariants.value.length) {
       await loadClaimVariants();
       return;
@@ -1242,12 +1046,10 @@ async function startClaim(id: number | undefined, pool: boolean) {
     ElMessage.warning("未能确定唯一的商品来源，请先核对快麦档案");
     return;
   }
-  const toPending = claimToPending.value && canClaimToPending.value;
   claimVariants.value = [];
   claimSkuCodes.value = [];
-  pendingClaim.value = { id, pool, storeIds: [...claimShopIds.value], key: crypto.randomUUID(), toPending };
-  if (toPending) await loadClaimVariants();
-  else await submitClaim();
+  pendingClaim.value = { id, pool, storeIds: [...claimShopIds.value], key: crypto.randomUUID() };
+  await loadClaimVariants();
 }
 
 async function handleSavePool() {
@@ -1305,6 +1107,7 @@ async function handlePublish() {
   try {
     const form: ItemCreateForm = {
       source_url: resultUrl.value || jobUrl.value,
+      source_title: jobResult.value?.title,
       auto_mapping: autoMapping.value,
       seller_cat_cid: publishForm.seller_cat_cid,
       title: publishForm.title.trim(),
@@ -1364,6 +1167,7 @@ watch(
   (value) => {
     if (value) void init();
     else {
+      submitSeq += 1;
       pollToken += 1;
       detachFocusRefresh();
     }
@@ -1374,6 +1178,7 @@ watch(
 onBeforeUnmount(() => {
   stopCacheHold();
   detachFocusRefresh();
+  submitSeq += 1;
   pollToken += 1;
 });
 </script>

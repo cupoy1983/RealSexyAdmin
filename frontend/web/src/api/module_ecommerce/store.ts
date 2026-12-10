@@ -24,6 +24,7 @@ export interface StoreTable extends BaseType {
   store_name?: string;
   platform?: string;
   status?: number;
+  dianxiaomi_enabled?: boolean;
   tags?: TagSimple[];
 }
 
@@ -32,6 +33,7 @@ export interface StoreForm extends BaseFormType {
   store_name?: string;
   platform?: string;
   status?: number;
+  dianxiaomi_enabled?: boolean;
   tag_ids?: number[];
 }
 

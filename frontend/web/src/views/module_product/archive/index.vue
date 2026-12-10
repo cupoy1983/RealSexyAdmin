@@ -215,7 +215,14 @@
       </div>
     </ElCard>
 
-    <ElDialog v-model="editVisible" title="编辑商品" width="680px" :close-on-click-modal="false">
+    <ElDialog
+      v-model="editVisible"
+      title="编辑商品"
+      width="min(96vw, 960px)"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!submitLoading"
+      :show-close="!submitLoading"
+    >
       <ElAlert
         v-if="realLeafCount > 1"
         type="warning"
@@ -224,7 +231,7 @@
         title="该商品在快麦挂了多个末级类目，请到快麦 ERP 手动调整到唯一目录后再同步"
         style="margin-bottom: 12px"
       />
-      <ElForm :model="editForm" label-width="100px">
+      <ElForm :model="editForm" label-width="100px" :disabled="submitLoading">
         <ElFormItem label="商品名称">
           <ElInput v-model="editForm.title" maxlength="128" />
         </ElFormItem>
@@ -247,9 +254,12 @@
             placeholder="可留空"
           />
         </ElFormItem>
-        <ElDivider content-position="left">规格（写回时必须整体提交）</ElDivider>
-        <div v-for="sku in editForm.skus" :key="sku.id" class="sku-row">
-          <span class="sku-code">{{ skuCode(sku.id) }}</span>
+        <ElDivider content-position="left">规格</ElDivider>
+        <div v-if="editSkus.length" class="sku-edit-toolbar">
+          <ElButton :disabled="submitLoading" @click="addEditSku">新增规格</ElButton>
+        </div>
+        <div v-for="sku in editSkus" :key="sku.key" class="sku-row">
+          <span class="sku-code">{{ sku.code || "同步时自动编号" }}</span>
           <ElInput v-model="sku.properties_name" placeholder="规格名" />
           <ElInputNumber
             v-model="sku.purchase_price"
@@ -265,12 +275,36 @@
             controls-position="right"
             placeholder="重量Kg"
           />
+          <div class="sku-image-editor">
+            <ElImage
+              v-if="hasArchiveImage(sku.imageUrl || sku.previousImage)"
+              class="sku-edit-thumb"
+              :src="sku.imageUrl || sku.previousImage"
+              referrerpolicy="no-referrer"
+              fit="contain"
+              @click="openSkuPic(sku.imageUrl || sku.previousImage)"
+            />
+            <span v-else class="sku-edit-thumb sku-edit-empty">无图</span>
+            <div class="sku-image-controls">
+              <ElInput v-model="sku.imageUrl" placeholder="粘贴 HTTPS 图片链接" />
+              <ElUpload
+                :show-file-list="false"
+                accept=".jpg,.jpeg,.png,.webp"
+                :http-request="(options) => uploadEditSkuImage(sku, options.file)"
+                :disabled="sku.uploading || submitLoading"
+              >
+                <ElButton link type="primary" :loading="sku.uploading">上传图片</ElButton>
+              </ElUpload>
+            </div>
+          </div>
+          <ElButton v-if="sku.id === undefined" link type="danger" :disabled="sku.uploading || submitLoading"
+            @click="editSkus = editSkus.filter((row) => row.key !== sku.key)">移除</ElButton>
         </div>
       </ElForm>
       <template #footer>
-        <ElButton @click="editVisible = false">取消</ElButton>
-        <ElButton type="primary" :loading="submitLoading" @click="submitEdit"
-          >保存并写回快麦</ElButton
+        <ElButton :disabled="submitLoading" @click="editVisible = false">取消</ElButton>
+        <ElButton type="primary" :loading="submitLoading" :disabled="editSkus.some((sku) => sku.uploading)" @click="submitEdit"
+          >同步</ElButton
         >
       </template>
     </ElDialog>
@@ -428,11 +462,13 @@
 import ArchiveAPI, {
   type ArchiveItem,
   type ArchiveQuery,
+  type ArchiveSku,
   type ArchiveUpdateForm,
   type ItemCreateForm,
   type RootCat,
   type SellerCatNode,
   type SkuCreateItem,
+  type SkuPatch,
 } from "@/api/module_product/archive";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import CaptureSessionDialog from "./CaptureSessionDialog.vue";
@@ -481,7 +517,23 @@ const editingId = ref<number | undefined>(undefined);
 const editingCatPaths = ref<string[]>([]);
 // 真末级类目数（商品A24）：快麦把一条路径的根/父/叶逐级返回，不能按路径条数判断多目录。
 const realLeafCount = ref(0);
-const skuCodeMap = ref<Record<number, string>>({});
+interface EditSkuRow {
+  id?: number;
+  key: number;
+  code?: string;
+  properties_name?: string;
+  purchase_price?: number;
+  weight?: number;
+  previousImage?: string;
+  imageUrl: string;
+  uploading?: boolean;
+}
+
+const editSkus = ref<EditSkuRow[]>([]);
+let nextEditSkuKey = 0;
+let originalSkus = new Map<number, ArchiveSku>();
+let originalItemEdit: ArchiveUpdateForm = {};
+let editSyncId: string | undefined;
 
 const prefixVisible = ref(false);
 const prefixLoading = ref(false);
@@ -826,40 +878,86 @@ function handleEdit(row: ArchiveItem) {
   editingId.value = row.id;
   editingCatPaths.value = row.cat_paths ?? [];
   realLeafCount.value = countRealLeafCats(row.cat_paths ?? []);
-  skuCodeMap.value = {};
-  const skus = (row.skus ?? [])
-    .filter((s) => s.id != null)
-    .map((s) => {
-      skuCodeMap.value[s.id!] = s.sku_outer_id ?? "";
-      return {
-        id: s.id!,
-        properties_name: s.properties_name,
-        purchase_price: s.purchase_price,
-        weight: s.weight,
-      };
-    });
+  editSyncId = undefined;
+  originalSkus = new Map((row.skus ?? []).filter((sku) => sku.id != null).map((sku) => [sku.id!, sku]));
+  editSkus.value = Array.from(originalSkus, ([id, sku]) => ({
+    id,
+    key: ++nextEditSkuKey,
+    code: sku.sku_outer_id,
+    properties_name: sku.properties_name,
+    purchase_price: sku.purchase_price,
+    weight: sku.weight,
+    previousImage: sku.sku_pic_path,
+    imageUrl: "",
+  }));
   editForm.value = {
     title: row.title,
     purchase_price: row.purchase_price,
     weight: row.weight,
     period_cast: row.period_cast,
-    pic_path: row.pic_path ?? undefined,
-    extend_pics: row.extend_pics ?? [],
-    skus,
   };
+  originalItemEdit = { ...editForm.value };
   editVisible.value = true;
 }
 
-function skuCode(id: number): string {
-  return skuCodeMap.value[id] ?? `#${id}`;
+function addEditSku() {
+  editSkus.value.push({ key: ++nextEditSkuKey, imageUrl: "" });
+}
+
+async function uploadEditSkuImage(sku: EditSkuRow, file: File) {
+  sku.uploading = true;
+  try {
+    const response = await ArchiveAPI.uploadSkuImage(file);
+    const image = response.data.data;
+    if (!image?.url) throw new Error("上传接口未返回图片链接");
+    sku.imageUrl = window.location.protocol === "https:"
+      ? new URL(image.path, window.location.origin).href
+      : image.url;
+  } finally {
+    sku.uploading = false;
+  }
 }
 
 async function submitEdit() {
   const id = editingId.value;
   if (!id) return;
+  const patches: SkuPatch[] = [];
+  const additions: SkuCreateItem[] = [];
+  for (const sku of editSkus.value) {
+    const name = sku.properties_name?.trim();
+    const image = sku.imageUrl.trim();
+    if (!name) {
+      ElMessage.warning("请填写规格名");
+      return;
+    }
+    if (image && !/^https:\/\//i.test(image)) {
+      ElMessage.warning("规格图需要快麦可访问的公网 HTTPS 地址，本机上传地址仅可预览");
+      return;
+    }
+    if (sku.id === undefined) {
+      additions.push({ properties_name: name, purchase_price: sku.purchase_price, weight: sku.weight, sku_pic_path: image || undefined });
+      continue;
+    }
+    const original = originalSkus.get(sku.id);
+    const patch: SkuPatch = { id: sku.id };
+    if (name !== original?.properties_name) patch.properties_name = name;
+    if (sku.purchase_price !== original?.purchase_price) patch.purchase_price = sku.purchase_price;
+    if (sku.weight !== original?.weight) patch.weight = sku.weight;
+    if (image && image !== original?.sku_pic_path) patch.sku_pic_path = image;
+    if (Object.keys(patch).length > 1) patches.push(patch);
+  }
+  const body: ArchiveUpdateForm = { skus: patches, new_skus: additions };
+  for (const key of ["purchase_price", "weight", "period_cast"] as const) {
+    if (editForm.value[key] !== originalItemEdit[key]) body[key] = editForm.value[key];
+  }
+  if (editForm.value.title !== originalItemEdit.title) body.title = editForm.value.title;
+  if (additions.length || patches.some((row) => row.sku_pic_path)) {
+    editSyncId ??= crypto.randomUUID();
+    body.sku_sync_id = editSyncId;
+  }
   submitLoading.value = true;
   try {
-    await ArchiveAPI.updateItem(id, editForm.value);
+    await ArchiveAPI.updateItem(id, body);
     editVisible.value = false;
     await loadData();
   } finally {
@@ -916,10 +1014,48 @@ onMounted(async () => {
 }
 .sku-row {
   display: grid;
-  grid-template-columns: 140px 130px 130px 1fr;
-  gap: 8px;
+  grid-template-columns: minmax(86px, 0.75fr) minmax(110px, 1fr) 112px 112px minmax(174px, 1.4fr) 38px;
+  gap: 10px;
   align-items: center;
-  margin-bottom: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.sku-row :deep(.el-input-number) {
+  width: 100%;
+}
+.sku-edit-toolbar {
+  display: flex;
+  justify-content: flex-end;
+}
+.sku-image-editor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sku-image-controls {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.sku-edit-thumb {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  cursor: zoom-in;
+}
+.sku-edit-empty {
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  cursor: default;
+}
+@media (max-width: 780px) {
+  .sku-row {
+    grid-template-columns: minmax(84px, 1fr) minmax(112px, 2fr);
+  }
 }
 .sku-code {
   font-size: 12px;

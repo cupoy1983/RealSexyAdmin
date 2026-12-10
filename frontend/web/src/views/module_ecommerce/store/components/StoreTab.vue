@@ -319,6 +319,12 @@ const {
       { prop: "kuaimai_shop_id", label: "快麦店铺id", minWidth: 140, showOverflowTooltip: true },
       { prop: "platform", label: "所属平台", minWidth: 100, showOverflowTooltip: true },
       {
+        prop: "dianxiaomi_enabled",
+        label: "店小秘采集",
+        width: 108,
+        formatter: (row: StoreTable) => (row.dianxiaomi_enabled ? "已启用" : "—"),
+      },
+      {
         prop: "tags",
         label: "负责人",
         minWidth: 140,
@@ -409,6 +415,7 @@ const formData = ref<StoreForm & { tag_ids?: number[] }>({
   store_name: undefined,
   platform: undefined,
   status: 0,
+  dianxiaomi_enabled: false,
   tag_ids: [],
 });
 
@@ -418,6 +425,7 @@ const initialFormData: StoreForm & { tag_ids?: number[] } = {
   store_name: undefined,
   platform: undefined,
   status: 0,
+  dianxiaomi_enabled: false,
   tag_ids: [],
 };
 
@@ -527,6 +535,12 @@ const storeDialogFormItems = computed<FormItem[]>(() => [
       filterable: true,
       class: "w-full! max-w-md",
     },
+  },
+  {
+    key: "dianxiaomi_enabled",
+    label: "店小秘采集",
+    type: "switch",
+    span: 24,
   },
   {
     key: "status",

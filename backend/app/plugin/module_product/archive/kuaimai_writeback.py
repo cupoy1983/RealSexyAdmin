@@ -5,12 +5,15 @@
 请求超时不盲目重试：失败态落库并提示先重新同步判存。
 """
 
+import hashlib
+import ipaddress
 import json
 import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from redis.asyncio import Redis
 from sqlalchemy import delete, select
@@ -25,6 +28,10 @@ from app.plugin.module_product.timing import timed
 from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel
 
 _DEACTIVATED_TITLE = "待删除"
+_READBACK_ITEM_FIELDS = {
+    "title": "title", "pic_path": "picPath", "price_output": "priceOutput",
+    "purchase_price": "purchasePrice", "weight": "weight", "period_cast": "periodCast",
+}
 
 
 @dataclass
@@ -117,6 +124,211 @@ async def _delete_local_archive(db: AsyncSession, item: ItemModel) -> None:
     await db.execute(delete(ItemModel).where(ItemModel.id == item.id))
 
 
+def _validate_sku_picture(values: dict) -> None:
+    if "sku_pic_path" not in values:
+        return
+    address = values["sku_pic_path"].strip()
+    try:
+        target = urlsplit(address)
+        host = (target.hostname or "").lower().rstrip(".")
+        public = "." in host and not host.endswith((".localhost", ".local", ".internal"))
+        try:
+            public = ipaddress.ip_address(host).is_global
+        except ValueError:
+            pass
+        if target.scheme == "https" and public and target.port in {None, 443} and not target.username and not target.password:
+            values["sku_pic_path"] = address
+            return
+    except ValueError:
+        pass
+    raise CustomException(msg="规格图需要快麦可访问的公网 HTTPS 地址，本机上传地址仅可预览")
+
+
+async def _read_archive_skus(client: KuaimaiClient, item: ItemModel) -> tuple[dict, dict[str, dict]]:
+    from .kuaimai_sync import _sku_fields
+
+    remote = await client.get_item(sys_item_id=item.sys_item_id, whether_return_purchase=1)
+    if not remote or remote.get("outerId") != item.outer_id:
+        raise CustomException(msg="快麦商品编码已变化或商品不存在，请先同步商品档案")
+    main = _usable_pic(remote.get("picPath"))
+    rows = remote.get("skus")
+    if not isinstance(rows, list) or not rows:
+        raise CustomException(msg="快麦商品没有规格，本次不处理无规格商品")
+    skus: dict[str, dict] = {}
+    ids = set()
+    for raw in rows:
+        fields = _sku_fields(raw, main)
+        if not fields or not fields["sys_sku_id"] or fields["sku_outer_id"] in skus or fields["sys_sku_id"] in ids:
+            raise CustomException(msg="快麦返回的规格标识不完整，请先同步商品档案")
+        fields["image_readback"] = _usable_pic(raw.get("skuPicPath") or raw.get("picPath"))
+        ids.add(fields["sys_sku_id"])
+        skus[fields["sku_outer_id"]] = fields
+    return remote, skus
+
+
+def _confirmed_sku_edit(
+    rows: dict[str, dict], expected: dict[str, dict], original_ids: dict[str, int],
+    *, previous_images: dict[str, str | None] | None = None,
+) -> bool:
+    if any((rows.get(code) or {}).get("sys_sku_id") != sku_id for code, sku_id in original_ids.items()):
+        return False
+    for code, patch in expected.items():
+        row = rows.get(code)
+        if row is None:
+            return False
+        for key, value in patch.items():
+            if key == "sku_pic_path":
+                actual = row["image_readback"]
+                # 快麦可能将提交的图转存为自己的地址。保存已确认时，接受回读到的新规格图。
+                if previous_images is not None and row["sku_pic_path"] and actual != previous_images.get(code):
+                    continue
+            else:
+                actual = row[key]
+            if not _same_edit_value(value, actual):
+                return False
+    return True
+
+
+def _same_edit_value(value: Any, actual: Any) -> bool:
+    if isinstance(value, (float, int)):
+        try:
+            return abs(value - float(actual)) <= 0.00001
+        except (ValueError, TypeError):
+            return False
+    return value == actual
+
+
+def _confirmed_item_edit(remote: dict, patches: dict) -> bool:
+    return all(_same_edit_value(value, remote.get(_READBACK_ITEM_FIELDS[key]))
+               for key, value in patches.items() if key in _READBACK_ITEM_FIELDS and key != "period_cast")
+
+
+async def _writeback_sku_edit(
+    db: AsyncSession, client: KuaimaiClient, item: ItemModel, skus: list[ItemSkuModel],
+    patches: dict, sku_patches: dict[int, dict], additions: list[dict], sync_id: str | None,
+) -> WriteBackResult:
+    for values in [*sku_patches.values(), *additions]:
+        _validate_sku_picture(values)
+    digest = hashlib.sha256(json.dumps([patches, sku_patches, additions], sort_keys=True).encode()).hexdigest()
+    previous = (item.pending_payload or {}).get("sku_edit") or {}
+    if sync_id and previous.get("id") == sync_id and previous.get("digest") != digest and previous.get("verified"):
+        raise CustomException(msg="该次编辑已同步，请重新打开商品后修改")
+    same = previous.get("digest") == digest and (
+        (sync_id is not None and previous.get("id") == sync_id) or item.pub_state == "failed"
+    )
+    if same and previous.get("verified"):
+        return WriteBackResult(True, "已同步到快麦", "idle")
+
+    remote, current = await _read_archive_skus(client, item)
+    by_local_id = {sku.id: sku for sku in skus}
+    if not sku_patches.keys() <= by_local_id.keys():
+        raise CustomException(msg="待修改的规格已变化，请刷新商品后重试")
+    local_by_code = {sku.sku_outer_id: sku for sku in skus}
+    if any(code not in current or (sku.sys_sku_id and current[code]["sys_sku_id"] != sku.sys_sku_id)
+           for code, sku in local_by_code.items()):
+        raise CustomException(msg="快麦的规格已变化，请先同步商品档案")
+
+    if not same and item.pub_state == "failed":
+        pending_codes = set(previous.get("codes", []))
+        if pending_codes - local_by_code.keys():
+            raise CustomException(msg="上次新增规格尚未核对，请按原内容重试或先同步商品档案")
+    seq_pattern = re.compile(re.escape(item.outer_id) + r"-(\d+)$")
+    highest = max((int(m[1]) for code in current.keys() | local_by_code.keys()
+                   if (m := seq_pattern.fullmatch(code))), default=0)
+    highest = max(highest, previous.get("highest_reserved", 0))
+    codes = previous.get("codes", []) if same else []
+    if not same:
+        codes = [sku_outer_id(item.outer_id, highest + offset) for offset in range(1, len(additions) + 1)]
+        highest += len(codes)
+    if any(len(code) > 64 for code in codes) or len(current.keys() | set(codes)) > 1000:
+        raise CustomException(msg="新增后规格编码长度或规格数量超过快麦限制")
+
+    desired = {by_local_id[key].sku_outer_id: patch for key, patch in sku_patches.items()}
+    desired.update({code: {"active_status": 1, **values} for code, values in zip(codes, additions, strict=True)})
+    original_ids = {code: fields["sys_sku_id"] for code, fields in current.items() if code not in codes}
+    previous_images = previous.get("previous_images", {}) if same else {
+        code: (current.get(code) or {}).get("image_readback")
+        for code, patch in desired.items() if "sku_pic_path" in patch
+    }
+    previous_save_ack = bool(previous.get("acknowledged"))
+    verified_images = previous_images if previous_save_ack else None
+    if same and any(code in current for code in codes):
+        present = {code: desired[code] for code in codes if code in current}
+        if not _confirmed_sku_edit(current, present, {}, previous_images=verified_images):
+            raise CustomException(msg="上次预留的规格编码已被其他资料占用，请先同步商品档案")
+    unreadable_fields = patches.keys() & {"period_cast", "extend_pics"}
+    already_saved = (same and _confirmed_sku_edit(current, desired, original_ids, previous_images=verified_images)
+                     and _confirmed_item_edit(remote, patches) and (previous_save_ack or not unreadable_fields))
+    record = {"id": sync_id, "digest": digest, "codes": codes, "verified": False,
+              "highest_reserved": highest, "previous_images": previous_images}
+    if not already_saved:
+        item_values = {key: remote.get(field, getattr(item, key)) for key, field in _READBACK_ITEM_FIELDS.items()}
+        item_values["pic_path"] = _usable_pic(item_values["pic_path"])
+        item_values["extend_pics"] = item.extend_pics
+        item_values.update(patches)
+        outgoing = ItemModel(
+            outer_id=item.outer_id, sys_item_id=item.sys_item_id,
+            active_status=int(remote.get("activeStatus", item.active_status)), **item_values,
+        )
+        merged = {code: {key: value for key, value in row.items() if key != "image_readback"}
+                  for code, row in current.items()}
+        for code, sku in local_by_code.items():
+            if not merged[code]["sku_pic_path"] and sku.sku_pic_path:
+                merged[code]["sku_pic_path"] = sku.sku_pic_path
+        for code, values in desired.items():
+            merged.setdefault(code, {"sku_outer_id": code, "active_status": 1}).update(values)
+        payload = _build_payload(outgoing, [ItemSkuModel(**row) for row in merged.values()],
+                                 title=outgoing.title, active=outgoing.active_status)
+        item.pub_state = "committed"
+        item.pending_payload = {"sku_edit": record}
+        await db.flush()
+        save_error = None
+        try:
+            await client.add_or_update_item(payload)
+            record["acknowledged"] = True
+        except Exception as exc:
+            save_error = exc
+        try:
+            remote, current = await _read_archive_skus(client, item)
+            images_after_ack = previous_images if not save_error else verified_images
+            if (not _confirmed_sku_edit(current, desired, original_ids, previous_images=images_after_ack)
+                    or not _confirmed_item_edit(remote, patches)):
+                raise CustomException(msg="快麦回读的商品、规格或图片与本次提交不一致")
+            if save_error and unreadable_fields:
+                raise CustomException(msg="有字段需要快麦确认保存，请按原内容重试")
+        except Exception as exc:
+            item.pub_state = "failed"
+            item.pending_payload = {"sku_edit": record}
+            await db.flush()
+            reason = save_error or exc
+            return WriteBackResult(False, f"同步结果待核对：{reason!s}。按原内容重试会先核对快麦。", "failed")
+
+    ordinal = max((sku.ordinal for sku in skus), default=0)
+    for code, row in current.items():
+        instance = local_by_code.get(code)
+        if instance is None:
+            ordinal += 1
+            instance = ItemSkuModel(item_id=item.id, ordinal=ordinal, sku_outer_id=code)
+            db.add(instance)
+        for key, value in row.items():
+            if key != "image_readback" and (key != "sku_pic_path" or value is not None):
+                setattr(instance, key, value)
+        if "sku_pic_path" in desired.get(code, {}):
+            instance.sku_pic_path = row["image_readback"]
+    for key, field in _READBACK_ITEM_FIELDS.items():
+        if field in remote and remote[field] is not None:
+            setattr(item, key, _usable_pic(remote[field]) if key == "pic_path" else remote[field])
+        elif key in patches:
+            setattr(item, key, patches[key])
+    if "extend_pics" in patches:
+        item.extend_pics = patches["extend_pics"]
+    item.pub_state = "idle"
+    item.last_writeback_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    item.pending_payload = {"sku_edit": {**record, "verified": True}}
+    await db.flush()
+    return WriteBackResult(True, "已同步到快麦", "idle")
+
+
 async def writeback(
     auth: AuthSchema,
     db: AsyncSession,
@@ -125,6 +337,8 @@ async def writeback(
     *,
     patches: dict[str, Any] | None = None,
     sku_patches: dict[int, dict[str, Any]] | None = None,
+    additions: list[dict[str, Any]] | None = None,
+    sync_id: str | None = None,
     deactivate: bool = False,
 ) -> WriteBackResult:
     """编辑（deactivate=False）或停用（deactivate=True）写回快麦。
@@ -132,7 +346,7 @@ async def writeback(
     前置拒绝（不存在/状态冲突/远程已变）抛 CustomException，此时无状态变更，事务回滚即可。
     快麦调用失败则把 failed 态正常落库再返回失败结果，由 controller 转 ErrorResponse。
     """
-    item = await db.get(ItemModel, item_id)
+    item = await db.scalar(select(ItemModel).where(ItemModel.id == item_id).with_for_update())
     if item is None or item.is_deleted:
         raise CustomException(msg="该商品不存在或已停用")
     if item.pub_state in ("pending", "committed"):
@@ -165,7 +379,13 @@ async def writeback(
         (await db.scalars(select(ItemSkuModel).where(ItemSkuModel.item_id == item_id).order_by(ItemSkuModel.ordinal))).all()
     )
     if not skus:
+        if additions:
+            raise CustomException(msg="无规格商品暂不支持新增规格")
         raise CustomException(msg="该商品没有规格明细，无法构造完整写回报文，请先重新同步")
+
+    if not deactivate and (additions or any("sku_pic_path" in patch for patch in (sku_patches or {}).values())):
+        return await _writeback_sku_edit(db, client, item, skus, patches or {}, sku_patches or {}, additions or [], sync_id)
+    previous_sku_edit = (item.pending_payload or {}).get("sku_edit")
 
     # 应用编辑值到本地副本：失败态也要保留编辑意图，供人工修正后重新提交
     for key, value in (patches or {}).items():
@@ -190,7 +410,7 @@ async def writeback(
         await _precheck(client, item)
 
     item.pub_state = "pending"
-    item.pending_payload = payload
+    item.pending_payload = {**payload, "sku_edit": previous_sku_edit} if previous_sku_edit else payload
     await db.flush()
     item.pub_state = "committed"
     await db.flush()
@@ -213,7 +433,7 @@ async def writeback(
     item.title = title
     item.active_status = active
     item.last_writeback_at = now
-    item.pending_payload = None
+    item.pending_payload = {"sku_edit": previous_sku_edit} if previous_sku_edit and not deactivate else None
     if deactivate:
         await _delete_local_archive(db, item)
     await db.flush()

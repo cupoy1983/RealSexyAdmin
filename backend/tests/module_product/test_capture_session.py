@@ -4,6 +4,7 @@ import hashlib
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -198,6 +199,57 @@ async def test_submit_job_uses_stable_idempotency_key() -> None:
         await service.submit_job("https://detail.1688.com/offer/1089109644235.html", "default-1688", refresh=True)
     assert captured["key"] != expected
 
+    with patch.object(service, "_run", fake_run):
+        request_id = uuid4()
+        args = ("https://detail.1688.com/offer/1089109644235.html", "default-1688")
+        await service.submit_job(*args, refresh=True, request_id=request_id)
+        first_key = captured["key"]
+        await service.submit_job(*args, refresh=True, request_id=request_id)
+        assert captured["key"] == first_key
+        await service.submit_job(*args, refresh=True, request_id=uuid4())
+        assert captured["key"] != first_key
+
+
+@pytest.mark.parametrize("mode", ["new", "old_hit", "old_miss", "unavailable"])
+async def test_start_job_only_falls_back_on_unsupported_collector_route(monkeypatch, mode):
+    import httpx
+
+    from app.plugin.infra.crawler.product_jobs.client import ProductJobsClient
+
+    calls = []
+
+    def reply(request):
+        path = request.url.path
+        calls.append(path)
+        if path == "/v1/jobs/start" and mode == "unavailable":
+            return httpx.Response(503, json={"code": 503, "msg": "service_unavailable"})
+        if path == "/v1/jobs/start" and mode.startswith("old"):
+            return httpx.Response(404, json={"code": 404, "msg": "not_found"})
+        if path == "/v1/products/current" and mode == "old_miss":
+            return httpx.Response(404, json={"code": 404, "msg": "product_not_found"})
+        if path == "/v1/products/current":
+            return httpx.Response(200, json={"code": 0, "data": {
+                "job": {"job_id": "saved"}, "result": {"title": "fixture"},
+            }})
+        return httpx.Response(202, json={"code": 0, "data": {"job_id": "queued"}})
+
+    monkeypatch.setattr(service, "_client", lambda: ProductJobsClient(
+        "https://collector.test/v1", "test-key", transport=httpx.MockTransport(reply),
+    ))
+    args = ("https://detail.1688.com/offer/123456.html", "default")
+    if mode == "unavailable":
+        with pytest.raises(CustomException, match="HTTP 503"):
+            await service.submit_job(*args, reuse_current=True)
+    else:
+        result = await service.submit_job(*args, reuse_current=True)
+        assert result["job_id"] == ("saved" if mode == "old_hit" else "queued")
+    expected = ["/v1/jobs/start"]
+    if mode.startswith("old"):
+        expected.append("/v1/products/current")
+    if mode == "old_miss":
+        expected.append("/v1/jobs")
+    assert calls == expected
+
 
 def test_capture_session_routes_registered(test_client: TestClient, auth_headers: dict[str, str]) -> None:
     """六个同源接口都被动态路由发现并挂载（打桩，不连外部 Collector）。"""
@@ -211,6 +263,7 @@ def test_capture_session_routes_registered(test_client: TestClient, auth_headers
         ("post", f"{PREFIX}/access"),
         ("post", f"{PREFIX}/current-product"),
         ("post", f"{PREFIX}/job"),
+        ("post", f"{PREFIX}/job/start"),
         ("get", f"{PREFIX}/job/{'b' * 32}"),
         ("get", f"{PREFIX}/job/{'b' * 32}/result"),
         ("get", f"{PREFIX}/operation/{'a' * 32}"),

@@ -10,6 +10,7 @@ import re
 import time
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 
@@ -240,7 +241,8 @@ async def entry(operation_id: str, *, credentials_file: str = "") -> Any:
 # ---------------------------------------------------------------------------
 
 
-async def submit_job(url: str, session_name: str, *, refresh: bool = False) -> Any:
+async def submit_job(url: str, session_name: str, *, refresh: bool = False, reuse_current: bool = False,
+                     request_id: UUID | None = None) -> Any:
     """提交一条 1688 采集任务。
 
     同一会话名 + 同一链接默认复用同一个幂等键，重复点不会重复采集（返回上次结果）；
@@ -249,18 +251,31 @@ async def submit_job(url: str, session_name: str, *, refresh: bool = False) -> A
     canonical = canonical_offer_url(url)
     seed = f"{session_name}:{canonical}"
     if refresh:
-        seed = f"{seed}:{time.time_ns()}"
+        seed = f"{seed}:{request_id or time.time_ns()}"
     key = hashlib.sha256(seed.encode()).hexdigest()[:32]
-    return await _run(
-        "提交采集任务",
-        lambda client: client.submit(
-            platform="1688", url=canonical, session_name=session_name, idempotency_key=key
-        ),
-    )
+    payload = dict(platform="1688", url=canonical, session_name=session_name, idempotency_key=key)
+
+    async def start(client):
+        if not reuse_current or refresh:
+            return await client.submit(**payload)
+        try:
+            return await client.submit(**payload, reuse_current=True)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404 or _error_reason(exc) != "not_found":
+                raise
+        # Collector 尚未升级时保留原流程。只有明确没有已保存结果才提交。
+        saved = await current_product("1688", canonical)
+        if not saved["supported"]:
+            raise CustomException(msg=saved["message"])
+        if saved["available"]:
+            return {**saved["job"], "result": saved["result"], "replayed": True}
+        return await client.submit(**payload)
+
+    return await _run("提交采集任务", start)
 
 
-async def job_status(job_id: str) -> Any:
-    return await _run("查询采集任务", lambda client: client.status(job_id))
+async def job_status(job_id: str, *, include_result: bool = False) -> Any:
+    return await _run("查询采集任务", lambda client: client.status(job_id, include_result=True) if include_result else client.status(job_id))
 
 
 async def job_result(job_id: str) -> Any:
