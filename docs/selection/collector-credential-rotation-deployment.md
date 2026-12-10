@@ -24,7 +24,7 @@
 | Collector 的 SSH 授权 | 使用专用低权限交付账号，不加入 sudo 或 Docker 管理组。authorized_keys 仅添加一条受限记录，限制真实 SSH 来源、强制命令，禁止 PTY 和端口、代理、X11 转发。核对 Armbian 的 ip route get 和 Collector 的 SSH 日志，本次走的是 Armbian 的内网虚拟网卡，服务端看到的来源与物理网卡地址不同。禁止为匹配来源而将限制扩大到整个网段。 |
 | Collector 凭据文件 | 交付账号可写独立目录，凭据文件 0600。要让镜像内 UID 10001 的进程直接读取 0600 文件，交付账号的数字 UID 须与容器有效 UID 或映射后宿主 UID 一致。若已有 UID 冲突，先确认合适的用户映射。凭据文件包含私有 API 根地址 api_url、auth_type=machine 和 api_key。容器以只读方式挂载整个专用目录，不挂单个文件。 |
 | Collector 容器 | 与现有 Compose 一起使用 deploy/compose.credential-rotation.yaml，设置 SELECTION_CREDENTIALS_DIR 为上述专用目录。保留原来的 /data 私有队列、批次数据和诊断目录，不把任何凭据纳入业务备份。SELECTION_API_URL 必须与凭据文件 api_url 完全相同，HTTPS 证书须由 Collector 信任。保证同一 worker_id 只有一个正在领取任务的进程。 |
-| 钉钉 | 在注册目录内放置 0600 的 assistance-dingtalk.private.json。配置 open_conversation_id 指向「AI通知群」，沿用内务中心机器人。若使用 app_credentials_file，填既有受保护的机器人凭据文件路径，确保轮换账号可读；文件需有 DINGTALK_APP_KEY 和 DINGTALK_APP_SECRET。Redis 供现有钉钉客户端使用。此轮只在回归测试验证告警调用，办公室测试未发送群消息。 |
+| 钉钉 | 轮换服务从同一份 [OA 环境文件](../integration/dingtalk-ai-notifications.md) 加载现有的钉钉应用凭据和 AI 通知群会话 ID。此轮只在回归测试验证告警调用，办公室测试未发送群消息。 |
 
 Collector 上将已发布版本的 collection/credential_receiver.py 安装到仅部署管理员可改写的绝对路径。authorized_keys 使用下列形式，其中路径和来源由部署环境填入。
 

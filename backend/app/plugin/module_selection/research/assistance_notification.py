@@ -1,29 +1,21 @@
 """Send selection collection alerts through the configured DingTalk robot."""
 
 import asyncio
-import base64
-import hashlib
-import hmac
 import json
 import os
 import re
 import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
-
-from dotenv import dotenv_values
+from urllib.parse import urlsplit
 
 from app.core.logger import logger
-from app.plugin.infra.integration.dingtalk_client import DingtalkClient
+from app.plugin.infra.integration.dingtalk_ai_notifications import (
+    load_ai_notification_config,
+    notification_group_id,
+    send_ai_group_notice,
+)
 from app.plugin.module_selection.collection.schema import CollectionResult
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def reminder_text(task_id: int, run_id: int, deadline: float) -> str:
@@ -40,45 +32,7 @@ def reminder_text(task_id: int, run_id: int, deadline: float) -> str:
     )
 
 
-def send_reminder(config_path: Path, task_id: int, run_id: int, deadline: float) -> None:
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    webhook = urlsplit(config["webhook"])
-    token = parse_qs(webhook.query).get("access_token", [])
-    if (
-        webhook.scheme != "https"
-        or webhook.netloc != "oapi.dingtalk.com"
-        or webhook.path != "/robot/send"
-        or len(token) != 1
-        or not config["secret"]
-    ):
-        raise ValueError("Invalid DingTalk robot configuration")
-    timestamp = int(time.time() * 1000)
-    secret = config["secret"].encode()
-    sign = base64.b64encode(hmac.digest(secret, f"{timestamp}\n{config['secret']}".encode(), hashlib.sha256))
-    query = urlencode({"access_token": token[0], "timestamp": timestamp, "sign": sign})
-    content = reminder_text(task_id, run_id, deadline)
-    payload = {"msgtype": "text", "text": {"content": content}}
-    request = Request(
-        f"https://oapi.dingtalk.com/robot/send?{query}",
-        data=json.dumps(payload, ensure_ascii=False).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=4) as response:
-        if json.load(response).get("errcode") != 0:
-            raise RuntimeError("DingTalk rejected the reminder")
-
-
-def reminder_config() -> Path | None:
-    registry = os.environ.get("SELECTION_WORKER_REGISTRY")
-    if registry:
-        path = Path(registry).with_name("assistance-dingtalk.private.json")
-        if path.is_file():
-            return path
-    return None
-
-
-async def notify_verification(redis, config_path, image_key, task_id, run_id):
+async def notify_verification(redis, image_key, task_id, run_id):
     try:
         raw = await redis.get(image_key)
         if not raw:
@@ -91,37 +45,16 @@ async def notify_verification(redis, config_path, image_key, task_id, run_id):
             or frame["deadline"] <= now
         ):
             return
+        config = load_ai_notification_config()
+        if config is None:
+            return
         key = f"selection:assistance:{task_id}:{run_id}:dingtalk"
         # Claim before the network call. A timed-out request may have reached DingTalk.
         if await redis.set(key, "claimed", nx=True, ex=3600):
-            await deliver_reminder(redis, config_path, task_id, run_id, frame["deadline"])
+            await send_ai_group_notice(redis, config, reminder_text(task_id, run_id, frame["deadline"]))
             logger.info(f"采集验证钉钉通知已发送：任务 {task_id}，批次 {run_id}")
     except Exception as exc:
         logger.warning(f"采集验证钉钉通知失败：任务 {task_id}，批次 {run_id}，{type(exc).__name__}")
-
-
-async def deliver_reminder(redis, config_path, task_id, run_id, deadline):
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    if "open_conversation_id" in config:
-        conversation_id = config["open_conversation_id"]
-        if not isinstance(conversation_id, str) or not conversation_id.strip():
-            raise ValueError("Missing DingTalk group conversation ID")
-        await send_group_notice(redis, config, reminder_text(task_id, run_id, deadline))
-    else:
-        await asyncio.to_thread(send_reminder, config_path, task_id, run_id, deadline)
-
-
-async def send_group_notice(redis, config, content):
-    credentials = None
-    if source := config.get("app_credentials_file"):
-        values = dotenv_values(source, encoding="utf-8-sig", interpolate=False)
-        key, secret = values.get("DINGTALK_APP_KEY"), values.get("DINGTALK_APP_SECRET")
-        if not key or not secret:
-            raise ValueError("Missing existing DingTalk app credentials")
-        credentials = key, secret
-    return await DingtalkClient(redis).send_ro_text_to_group(
-        conversation_id=config["open_conversation_id"], content=content, credentials=credentials,
-    )
 
 
 async def notify_batch_issues(redis, task_id: int, run_id: int, result: CollectionResult) -> None:
@@ -129,11 +62,8 @@ async def notify_batch_issues(redis, task_id: int, run_id: int, result: Collecti
     if not result.issues and result.status not in {"failed", "partial", "blocked"}:
         return
     try:
-        config_path = reminder_config()
-        if config_path is None:
-            return
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        if not config.get("open_conversation_id"):
+        config = load_ai_notification_config()
+        if config is None:
             return
         key = f"selection:batch:{task_id}:{run_id}:dingtalk"
         # Duplicate result submissions and concurrent callbacks must not send the same alert.
@@ -154,7 +84,7 @@ async def notify_batch_issues(redis, task_id: int, run_id: int, result: Collecti
         }
         reasons = "、".join(f"{labels.get(code, code)} × {count}" for code, count in counts.most_common(8))
         completed = sum(product.detail_status == "completed" for product in result.products)
-        await send_group_notice(
+        await send_ai_group_notice(
             redis, config,
             f"选品采集异常｜任务 {task_id}，批次 {run_id}，{states[result.status]}\n"
             f"已保留 {len(result.products)} 件商品，{completed} 件详情完整。\n"
@@ -169,8 +99,7 @@ _pending_notifications: set[asyncio.Task] = set()
 
 
 def schedule_verification(redis, image_key, task_id, run_id):
-    config = reminder_config()
-    if config is not None:
-        notification = asyncio.create_task(notify_verification(redis, config, image_key, task_id, run_id))
+    if notification_group_id():
+        notification = asyncio.create_task(notify_verification(redis, image_key, task_id, run_id))
         _pending_notifications.add(notification)
         notification.add_done_callback(_pending_notifications.discard)

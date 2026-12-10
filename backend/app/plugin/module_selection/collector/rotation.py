@@ -15,9 +15,9 @@ from redis.asyncio import Redis
 from app.config.setting import settings
 from app.core.database import async_db_session, async_engine
 from app.core.logger import logger
+from app.plugin.infra.integration.dingtalk_ai_notifications import load_ai_notification_config, send_ai_group_notice
 from app.plugin.module_selection.collection.credentials import read_credentials, write_credentials
 from app.plugin.module_selection.collection.spool import single_instance
-from app.plugin.module_selection.research.assistance_notification import send_group_notice
 from app.plugin.module_selection.research.model import ResearchRunModel
 
 from .rotation_evidence import result_key
@@ -192,11 +192,11 @@ async def wait_for_committed_result(redis, rotation_id: str, user_id: int) -> bo
         await asyncio.sleep(2)
 
 
-async def notify_rotation_failure(redis, config_path, worker_id, stage, failure):
+async def notify_rotation_failure(redis, worker_id, stage, failure):
     logger.warning(f"Collector 凭据轮换异常：{worker_id}，{stage}，{failure}")
     try:
-        await send_group_notice(
-            redis, read_private_json(config_path),
+        await send_ai_group_notice(
+            redis, load_ai_notification_config(required=True),
             f"选品 Collector 凭据轮换失败。执行端 {worker_id}，阶段：{stage}。"
             f"旧凭据有效期保持原值，请检查轮换日志。{failure}",
         )
@@ -215,17 +215,15 @@ async def run_cli(args) -> int:
         remote = SshCredentialFile(args.ssh_target, Path(args.ssh_key), Path(args.ssh_known_hosts), args.ssh_port)
     rotation = Rotation(registry, Path(args.credentials), args.worker_id, remote=remote)
     redis = Redis.from_url(settings.REDIS_URI)
-    config_path = registry.with_name("assistance-dingtalk.private.json")
 
     async def verify(rotation_id, user_id):
         return await wait_for_committed_result(redis, rotation_id, user_id)
 
     async def alert(stage, failure):
-        await notify_rotation_failure(redis, config_path, args.worker_id, stage, failure)
+        await notify_rotation_failure(redis, args.worker_id, stage, failure)
 
     try:
-        if not config_path.is_file():
-            raise ValueError("AI通知群未配置")
+        load_ai_notification_config(required=True)
         outcome = await rotation.run(
             verify, alert, rotate_before_hours=args.rotate_before_hours,
             valid_days=args.valid_days, wait_seconds=args.wait_seconds,

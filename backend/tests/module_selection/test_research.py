@@ -80,15 +80,15 @@ def test_machine_lease_and_result_reuse_research_protocol(machine):
 
 @pytest.mark.parametrize("machine_route", [False, True])
 def test_batch_alert_sent_once_after_result_commit(machine, tmp_path, monkeypatch, machine_route):
+    from app.plugin.infra.integration.dingtalk_ai_notifications import AIGroupNotification
     from app.plugin.module_selection.research import assistance_notification
 
     client, sessions, _, _, headers = machine
     cache = AsyncMock()
     cache.set.return_value = True
     client.app.state.redis = cache
-    config = tmp_path / "group.json"
-    config.write_text('{"open_conversation_id": "fixture"}', encoding="utf-8")
-    monkeypatch.setattr(assistance_notification, "reminder_config", lambda: config)
+    config = AIGroupNotification("fixture", ("fixture-app", "fixture-secret"))
+    monkeypatch.setattr(assistance_notification, "load_ai_notification_config", lambda: config)
     assert client.post(BASE + "/create", json=FORM).status_code == 200
     base = "/selection/collector" if machine_route else BASE
     headers = headers if machine_route else {}
@@ -107,13 +107,13 @@ def test_batch_alert_sent_once_after_result_commit(machine, tmp_path, monkeypatc
             committed_states.append(row.status if row else None)
 
     send = AsyncMock(side_effect=verify_commit)
-    monkeypatch.setattr(assistance_notification, "send_group_notice", send)
+    monkeypatch.setattr(assistance_notification, "send_ai_group_notice", send)
     assert client.post(path, headers=headers, json=body).status_code == 200
     assert client.post(path, headers=headers, json=body).json()["data"]["replayed"]
     send.assert_awaited_once()
     assert committed_states == ["partial"]
     _, target, message = send.await_args.args
-    assert target["open_conversation_id"] == "fixture"
+    assert target == config
     assert "主商品 ASIN 缺失" in message and "private diagnostic" not in message
     cache.set.assert_awaited_once()
 
@@ -1272,6 +1272,7 @@ async def test_live_verification_alert_is_sent_once_per_batch(monkeypatch, tmp_p
     import asyncio
     from unittest.mock import AsyncMock
 
+    from app.plugin.infra.integration.dingtalk_ai_notifications import AIGroupNotification
     from app.plugin.module_selection.research import assistance, assistance_notification
     from app.plugin.module_selection.research.assistance_schema import AssistanceFrame
 
@@ -1282,10 +1283,11 @@ async def test_live_verification_alert_is_sent_once_per_batch(monkeypatch, tmp_p
                 ex = 610
             return await super().set(key, value, ex=ex, nx=nx)
 
-    config = tmp_path / "robot.json"
-    monkeypatch.setattr(assistance_notification, "reminder_config", lambda: config)
-    sent = []
-    monkeypatch.setattr(assistance_notification, "deliver_reminder", AsyncMock(side_effect=lambda redis, *args: sent.append(args)))
+    config = AIGroupNotification("fixture", ("fixture-app", "fixture-secret"))
+    monkeypatch.setattr(assistance_notification, "notification_group_id", lambda: config.conversation_id)
+    monkeypatch.setattr(assistance_notification, "load_ai_notification_config", lambda: config)
+    send = AsyncMock()
+    monkeypatch.setattr(assistance_notification, "send_ai_group_notice", send)
     service = assistance.AssistanceService(None, None, NotificationCache())
     monkeypatch.setattr(service, "active", AsyncMock())
 
@@ -1294,13 +1296,13 @@ async def test_live_verification_alert_is_sent_once_per_batch(monkeypatch, tmp_p
         await asyncio.gather(*assistance_notification._pending_notifications)
 
     await publish(**{**assistance_frame(), "code": "delivery_unverified"})
-    assert not sent
+    send.assert_not_awaited()
     await publish(**assistance_frame())
     await publish(**assistance_frame("b" * 32))
     await publish(state="closed", code="human_verification")
-    assert len(sent) == 1
-    assert sent[0][:3] == (config, 1, 2)
-    assert isinstance(sent[0][3], float)
+    send.assert_awaited_once()
+    assert send.await_args.args[1] == config
+    assert "任务 1，批次 2" in send.await_args.args[2]
 
 
 @pytest.mark.parametrize("issue_code", ["detail_asin_missing", "human_verification"])
@@ -1457,10 +1459,12 @@ def test_collector_rotation_revokes_only_after_new_key_claim_and_result(
             return CompletedProcess(command, 0, json.dumps(reply).encode(), b"")
 
         monkeypatch.setattr(rotation_ssh.subprocess, "run", send_over_ssh)
-    cfg = tmp_path / "assistance-dingtalk.private.json"
-    write_credentials(cfg, {"open_conversation_id": "cid-fixture"})
+    from app.plugin.infra.integration.dingtalk_ai_notifications import AIGroupNotification
+
+    cfg = AIGroupNotification("cid-fixture", ("fixture-app", "fixture-secret"))
+    monkeypatch.setattr(rotation, "load_ai_notification_config", lambda **kwargs: cfg)
     sent = AsyncMock(return_value="fixture-receipt")
-    monkeypatch.setattr(rotation, "send_group_notice", sent)
+    monkeypatch.setattr(rotation, "send_ai_group_notice", sent)
 
     class EvidenceCache(AssistanceCache):
         async def set(self, key, value, ex=None, nx=False):
@@ -1506,7 +1510,7 @@ def test_collector_rotation_revokes_only_after_new_key_claim_and_result(
                 return await rotation.wait_for_committed_result(redis, rotation_id, user_id)
 
             async def alert(stage, failure):
-                await rotation.notify_rotation_failure(redis, cfg, "fixture", stage, failure)
+                await rotation.notify_rotation_failure(redis, "fixture", stage, failure)
 
             coordinator = rotation.Rotation(registry, credential_path, "fixture", remote=remote)
             outcome = await coordinator.run(verify, alert)
@@ -1534,7 +1538,7 @@ def test_collector_rotation_revokes_only_after_new_key_claim_and_result(
         _, kwargs = sent.await_args
         assert not kwargs
         _, target, content = sent.await_args.args
-        assert target["open_conversation_id"] == "cid-fixture"
+        assert target == cfg
         assert "轮换失败" in content and "旧凭据有效期保持原值" in content
         assert original["api_key"] not in content
 

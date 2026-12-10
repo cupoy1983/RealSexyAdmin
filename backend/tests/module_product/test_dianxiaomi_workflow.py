@@ -304,6 +304,7 @@ async def test_listing_requires_shared_openai_configuration(monkeypatch):
 async def test_listing_retries_network_failures_and_uses_backup_for_network_or_quota_errors(
     monkeypatch, primary_base, proxy_url, failure, configure_backup, expected,
 ):
+    from app.plugin.infra.integration import dingtalk_ai_notifications
     from app.plugin.module_product.capture.config import _CaptureSettings
 
     shared = SimpleNamespace(
@@ -314,7 +315,6 @@ async def test_listing_retries_network_failures_and_uses_backup_for_network_or_q
         OPENAI_FALLBACK_MODEL="deepseek-flash",
         OPENAI_FALLBACK_API_KEY="test-fallback" if configure_backup else "",
         OPENAI_PROXY_URL=proxy_url,
-        OPENAI_FALLBACK_DINGTALK_CONVERSATION_ID="fixture-group",
     )
     monkeypatch.setattr(listing_service, "settings", shared)
     monkeypatch.setattr(listing_service, "capture_settings", lambda: config)
@@ -355,7 +355,11 @@ async def test_listing_retries_network_failures_and_uses_backup_for_network_or_q
         group.side_effect = httpx.ConnectError("test notification failure")
     called.attach_mock(group, "notify")
     called.attach_mock(backup, "backup")
-    monkeypatch.setattr(listing_service, "DingtalkClient", lambda _: SimpleNamespace(send_ro_text_to_group=group))
+    monkeypatch.setenv(dingtalk_ai_notifications.GROUP_ENV, "fixture-group")
+    monkeypatch.setattr(dingtalk_ai_notifications, "settings", SimpleNamespace(
+        DINGTALK_APP_KEY="fixture-app", DINGTALK_APP_SECRET="fixture-secret",
+    ))
+    monkeypatch.setattr(dingtalk_ai_notifications, "DingtalkClient", lambda _: SimpleNamespace(send_ro_text_to_group=group))
     args = ("Example", ["Silver"], ["https://img.alicdn.com/sample.png"])
     if expected:
         with pytest.raises(listing_service.CustomException, match=expected):
@@ -377,6 +381,7 @@ async def test_listing_retries_network_failures_and_uses_backup_for_network_or_q
         assert backup.call_args.kwargs == {**primary.call_args.kwargs, "model": "deepseek-flash"}
         group.assert_awaited_once()
         assert group.call_args.kwargs["conversation_id"] == "fixture-group"
+        assert group.call_args.kwargs["credentials"] == ("fixture-app", "fixture-secret")
         assert [event[0] for event in called.mock_calls] == ["notify", "backup"]
     else:
         backup.assert_not_awaited()

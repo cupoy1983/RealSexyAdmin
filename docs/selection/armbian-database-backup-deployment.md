@@ -25,7 +25,7 @@
 | 加密与恢复密钥 | 由恢复管理员生成 OpenPGP 加密密钥，私钥和口令分开保管在独立恢复存储，完成离线解密测试。只把经核对的公钥和指纹导入 Armbian 专用 GPG keyring，Collector 无解密钥。记录指纹、保管人、有效期和换钥后保留旧私钥的方法。切勿把唯一恢复密钥留在 Armbian 或 Collector。 |
 | 内网交付 | Armbian 使用专用 SSH 密钥，固定 Collector 主机公钥，禁止交互、代理和转发。Collector 使用专用低权限账号，authorized_keys 限制实际出口 IP，强制运行接收器。Armbian 的实际出口需用路由和 Collector SSH 记录交叉确认。只开放既有内网 SSH 入口。 |
 | Collector 外接盘 | 使用已验收的外接盘另建数据库专用目录，权限 0700，由接收账号可写，与原批次和诊断归档分开。接收端核对挂载点、文件系统 UUID、与系统盘分离和写权限。密文先写临时文件，校验 SHA-256 后原子归档，同名归档不会被覆盖。 |
-| 钉钉通知 | 复用既有内务中心机器人，沿用 open_conversation_id 和 app_credentials_file 私有配置约定。正式配置指向「AI通知群」。通知由 Armbian 的 systemd OnFailure 触发，发送端独立于数据库连接，通知失败保留本次服务日志。通知内容只含任务和故障范围。 |
+| 钉钉通知 | 从同一份 [OA 环境文件](../integration/dingtalk-ai-notifications.md) 读取既有应用机器人和「AI 通知群」会话 ID。通知由 Armbian 的 systemd `OnFailure` 触发，发送端独立于数据库连接，通知失败保留本次服务日志。通知内容只含任务和故障范围。 |
 | 定时 | 建议北京时间每天 04:30。计划使用 systemd persistent timer，机器复机后补一次错过的检查。上线前在本机检查 calendar 表达式、真实运行账号、程序路径、依赖和下一次触发时间。 |
 
 ## 部署文件与私有配置
@@ -42,7 +42,7 @@ Collector 的 receiver.json 包含 mount、uuid、directory、maximum_bytes、pr
 restrict,from="<Armbian 实际内网出口>",command="/usr/bin/python3 /opt/selection-db-backup/backup.py receive /etc/selection-db-backup/receiver.json" ssh-ed25519 <专用交付公钥>
 ```
 
-将 3 份 systemd 单位部署到 Armbian。核对实际代码路径、日志目录的写权限、notification.env 里的 ENVIRONMENT，以及 dingtalk.private.json 的访问权限。通知单元需使用包含 database_backup_alert 和既有钉钉客户端的受支持 Python 环境。如果现有 Armbian 仍采用容器运行，对通知单元配置实际受管运行环境后再启用。真实 IP、目录、UUID、账号和钥匙指纹记在受限运维台账，凭据原值不进文档。
+将 3 份 systemd 单位部署到 Armbian。核对实际代码路径、日志目录的写权限和 `notification.env` 中的 `ENVIRONMENT`。通知单元需使用包含 `database_backup_alert` 和既有钉钉客户端的受支持 Python 环境，启动时加载 OA 环境文件中的钉钉应用配置和群 ID。真实 IP、目录、UUID、账号和钥匙指纹记在受限运维台账，凭据原值不进文档。
 
 ## 首次验收、保留及回滚
 

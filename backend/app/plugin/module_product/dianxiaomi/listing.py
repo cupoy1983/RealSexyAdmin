@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.config.setting import settings
 from app.core.exceptions import CustomException
 from app.core.logger import logger
-from app.plugin.infra.integration.dingtalk_client import DingtalkClient
+from app.plugin.infra.integration.dingtalk_ai_notifications import load_ai_notification_config, send_ai_group_notice
 from app.plugin.module_product.archive.crud import ItemCRUD
 from app.plugin.module_product.archive.model import ItemSkuModel
 from app.plugin.module_product.capture.config import capture_settings
@@ -98,16 +98,16 @@ def safe_images(sources):
     return images[:16]
 
 
-async def notify_fallback_switch(redis, conversation_id, reason):
-    if redis is None or not conversation_id:
-        return
+async def notify_fallback_switch(redis, reason):
     try:
+        group = load_ai_notification_config()
+        if group is None:
+            return
         async with asyncio.timeout(4):
-            await DingtalkClient(redis).send_ro_text_to_group(
-                conversation_id=conversation_id,
-                content=f"【商品刊登】{reason}，本次刊登资料将切换到备用模型。",
+            await send_ai_group_notice(
+                redis, group, f"【商品刊登】{reason}，本次刊登资料将切换到备用模型。",
             )
-    except (CustomException, TimeoutError, httpx.HTTPError):
+    except (CustomException, OSError, TimeoutError, ValueError, httpx.HTTPError):
         logger.warning("刊登 AI 切换钉钉群通知发送失败，继续切换备用模型")
 
 
@@ -188,7 +188,7 @@ async def english_content(title, names, images, *, redis=None):
                 raise
             if not all(fallback):
                 raise CustomException(msg=f"{reason}，请配置完整的 DeepSeek 备用模型") from exc
-            await notify_fallback_switch(redis, config.OPENAI_FALLBACK_DINGTALK_CONVERSATION_ID.strip(), reason)
+            await notify_fallback_switch(redis, reason)
             try:
                 response = await complete(*fallback)
             except AuthenticationError as fallback_exc:

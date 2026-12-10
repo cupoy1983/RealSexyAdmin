@@ -14,4 +14,4 @@ ProtectHome=true
 ProtectSystem=strict
 ReadWritePaths=/opt/realsexy-selection/backend/logs
 TimeoutStartSec=45sec
-ExecStart=/opt/realsexy-selection/backend/.venv/bin/python -B -m app.plugin.module_selection.deploy.database_backup_alert /etc/selection-db-backup/dingtalk.private.json
+ExecStart=/opt/realsexy-selection/backend/.venv/bin/python -B -m app.plugin.module_selection.deploy.database_backup_alert

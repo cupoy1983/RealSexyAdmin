@@ -19,7 +19,7 @@ Armbian 和 Collector 的部署与运行默认直连。服务出站、容器实�
 
 需要为商品刊登的 OpenAI 请求使用独立出口时，在 OA 后端的 `backend/env/.env.prod` 中设置 `OPENAI_PROXY_URL=http://proxy.example:7890`，换成后端容器可达的实际 HTTP 或 HTTPS 代理地址。留空时该请求直连。配置生效需要重启 OA 后端，系统 AI 对话、备用模型及 Collector 的网络配置各自独立。
 
-配置 `OPENAI_FALLBACK_DINGTALK_CONVERSATION_ID` 后，每次切换到备用模型前向指定群发送通知。后续单个刊登请求仍优先尝试主模型。图片处理由 OA 生成，Collector 写入并回查待发布，OA 后端、商品执行器和前端须使用同一发布版本。
+商品刊登切换备用模型时使用 [OA 环境中的钉钉 AI 通知群配置](dingtalk-ai-notifications.md)。更新后端时核对现有钉钉应用凭据和 `DINGTALK_AI_NOTIFICATION_CONVERSATION_ID`。 后续单个刊登请求仍优先尝试主模型。图片处理由 OA 生成，Collector 写入并回查待发布，OA 后端、商品执行器和前端须使用同一发布版本。
 
 ## 本轮范围与已知环境
 

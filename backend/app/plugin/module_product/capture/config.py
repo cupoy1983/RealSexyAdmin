@@ -35,7 +35,6 @@ class _CaptureSettings(BaseSettings):
     OPENAI_FALLBACK_BASE_URL: str = ""
     OPENAI_FALLBACK_API_KEY: str = ""
     OPENAI_FALLBACK_MODEL: str = ""
-    OPENAI_FALLBACK_DINGTALK_CONVERSATION_ID: str = ""
 
 
 @lru_cache(maxsize=1)
