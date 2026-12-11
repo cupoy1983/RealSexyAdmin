@@ -87,6 +87,7 @@ class PayslipOutSchema(BaseSchema):
     group_name: str | None = Field(default=None, description="考勤组")
     required_days: float = Field(default=0, description="应出勤天数")
     actual_days: float = Field(default=0, description="实际出勤天数")
+    absent_days: int | None = Field(default=None, description="工资条旷工天数快照")
     missing_count: int = Field(default=0, description="缺卡次数")
     base_salary: float = Field(default=0, description="基础工资基准")
     full_attendance_bonus: float = Field(default=0, description="全勤奖基准")

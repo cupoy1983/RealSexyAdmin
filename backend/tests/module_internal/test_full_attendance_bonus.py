@@ -39,6 +39,22 @@ def _calc(required: float, actual: float) -> dict:
     return SalaryService._calculate(_report(required, actual), _profile(), Decimal("0"))
 
 
+def test_absence_deduction_starts_in_december_and_can_exceed_performance():
+    report = _report(25, 23)
+    report.absent_days = 2
+    profile = _profile()
+    profile.performance_base = Decimal("40")
+    report.month = "2026-11"
+    previous = SalaryService._calculate(report, profile, Decimal("10"))
+    report.month = "2026-12"
+    current = SalaryService._calculate(report, profile, Decimal("10"))
+    assert previous["absent_days"] is None
+    assert previous["performance_amount"] == 30
+    assert current["absent_days"] == 2
+    assert current["performance_amount"] == -70
+    assert current["net_amount"] == previous["net_amount"] - 100
+
+
 def test_equal_days_gets_full_award() -> None:
     """A == R：常规全勤，折算等于档案基础工资。"""
     result = _calc(22, 22)

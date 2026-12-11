@@ -29,40 +29,43 @@
         </ElForm>
 
         <ElTable v-loading="payslipLoading" :data="payslipRows" border size="small">
-          <ElTableColumn prop="month" label="月份" width="90" fixed />
-          <ElTableColumn v-if="canManage" prop="user_name" label="姓名" width="100" fixed />
-          <ElTableColumn prop="required_days" label="应出勤" width="80" />
-          <ElTableColumn prop="actual_days" label="实出勤" width="80" />
-          <ElTableColumn label="基础工资" width="105" align="right">
+          <ElTableColumn header-align="center" prop="month" label="月份" align="center" width="90" fixed />
+          <ElTableColumn header-align="center" v-if="canManage" prop="user_name" label="姓名" width="100" fixed />
+          <ElTableColumn header-align="center" prop="required_days" label="应出勤" align="center" width="80" />
+          <ElTableColumn header-align="center" prop="actual_days" label="实出勤" align="center" width="80" />
+          <ElTableColumn header-align="center" label="基础工资" width="105" align="right">
             <template #default="{ row }">{{ money(row.base_salary) }}</template>
           </ElTableColumn>
-          <ElTableColumn label="折算工资" width="105" align="right">
+          <ElTableColumn header-align="center" label="折算工资" width="105" align="right">
             <template #default="{ row }">{{ money(row.prorated_base) }}</template>
           </ElTableColumn>
-          <ElTableColumn label="全勤奖" width="95" align="right">
+          <ElTableColumn header-align="center" label="全勤奖" width="95" align="right">
             <template #default="{ row }">{{ money(row.full_attendance_award) }}</template>
           </ElTableColumn>
-          <ElTableColumn label="补贴" width="95" align="right">
+          <ElTableColumn header-align="center" label="补贴" width="95" align="right">
             <template #default="{ row }">{{ money(row.allowance) }}</template>
           </ElTableColumn>
-          <ElTableColumn label="实际绩效" width="100" align="right">
+          <ElTableColumn header-align="center" prop="absent_days" label="旷工天数" width="85" align="center">
+            <template #default="{ row }">{{ row.absent_days ?? 0 }}</template>
+          </ElTableColumn>
+          <ElTableColumn header-align="center" label="实际绩效" width="100" align="right">
             <template #default="{ row }">{{ money(row.performance_amount) }}</template>
           </ElTableColumn>
-          <ElTableColumn prop="missing_count" label="缺卡次数" width="85" />
-          <ElTableColumn label="缺卡扣款" width="100" align="right">
+          <ElTableColumn header-align="center" prop="missing_count" label="缺卡次数" align="center" width="85" />
+          <ElTableColumn header-align="center" label="缺卡扣款" width="100" align="right">
             <template #default="{ row }">-{{ money(row.missing_deduction) }}</template>
           </ElTableColumn>
-          <ElTableColumn label="实发工资" width="115" align="right" fixed="right">
+          <ElTableColumn header-align="center" label="实发工资" width="115" align="right" fixed="right">
             <template #default="{ row }"><strong>{{ money(row.net_amount) }}</strong></template>
           </ElTableColumn>
-          <ElTableColumn label="状态" width="130" fixed="right">
+          <ElTableColumn header-align="center" label="状态" align="center" width="130" fixed="right">
             <template #default="{ row }">
               <ElTag :type="row.generation_source === 'dismissal' ? 'info' : row.status === 1 ? 'success' : 'warning'">
                 {{ row.generation_source === 'dismissal' ? "离职结算单" : row.status === 1 ? "已确认" : "未确认" }}
               </ElTag>
             </template>
           </ElTableColumn>
-          <ElTableColumn v-if="isSuperuser" label="操作" width="90" fixed="right">
+          <ElTableColumn header-align="center" v-if="isSuperuser" label="操作" align="center" width="90" fixed="right">
             <template #default="{ row }">
               <ElButton v-if="row.status === 0 && row.generation_source !== 'dismissal'" link type="primary" @click="handleConfirm(row)">确认</ElButton>
             </template>

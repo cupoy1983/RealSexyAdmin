@@ -668,6 +668,12 @@ class SalaryService:
         prorated_base = _money(base_salary * actual / required) if required > 0 else Decimal("0.00")
         full_award = full_bonus if required > 0 and actual >= required else Decimal("0.00")
         performance_amount = _money(max(performance_base - performance_deduction, Decimal("0")))
+        absent_days = None
+        if getattr(report, "month", "") >= "2026-12":
+            absent_days = int(getattr(report, "absent_days", 0) or 0)
+            absence_deduction = Decimal(50) * absent_days
+            performance_amount -= absence_deduction
+            performance_deduction += absence_deduction
         missing_count = int(report.missing_checkin_count or 0) + int(report.missing_checkout_count or 0)
         missing_deduction = _money(Decimal(10 * missing_count * missing_count))
         gross = _money(prorated_base + full_award + allowance + performance_amount)
@@ -676,6 +682,7 @@ class SalaryService:
             "required_days": float(required),
             "actual_days": float(actual),
             "missing_count": missing_count,
+            "absent_days": absent_days,
             "base_salary": base_salary,
             "full_attendance_bonus": full_bonus,
             "allowance": allowance,

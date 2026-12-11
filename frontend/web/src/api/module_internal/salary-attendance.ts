@@ -337,6 +337,7 @@ export interface PayslipTable {
   required_days?: number;
   actual_days?: number;
   missing_count?: number;
+  absent_days?: number | null;
   base_salary?: number;
   full_attendance_bonus?: number;
   allowance?: number;

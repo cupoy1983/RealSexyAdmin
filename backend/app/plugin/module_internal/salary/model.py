@@ -55,6 +55,7 @@ class PayslipModel(ModelMixin, UserMixin):
     group_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="考勤组名称快照")
     required_days: Mapped[float] = mapped_column(Float, default=0, nullable=False, comment="应出勤天数")
     actual_days: Mapped[float] = mapped_column(Float, default=0, nullable=False, comment="实际出勤天数")
+    absent_days: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="生成工资条时的旷工天数")
     missing_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="缺卡总次数")
     base_salary: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False, comment="基础工资基准快照")
     full_attendance_bonus: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False, comment="全勤奖基准快照")
