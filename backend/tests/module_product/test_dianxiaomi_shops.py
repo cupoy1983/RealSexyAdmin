@@ -11,7 +11,8 @@ from app.modules.system.user.model import UserModel
 from app.plugin.module_ecommerce.store.model import StoreModel, StoreTagModel, TagModel
 from app.plugin.module_ecommerce.store.schema import StoreUpdateSchema
 from app.plugin.module_ecommerce.store.service import StoreService
-from app.plugin.module_product.archive.model import ItemModel
+from app.plugin.module_product.archive.model import ItemModel, ItemSellerCatModel, ItemSkuModel
+from app.plugin.module_product.archive.service import ProductArchiveService
 from app.plugin.module_product.capture import pool_service
 from app.plugin.module_product.capture import service as capture_service
 from app.plugin.module_product.capture.pool_model import CapturedProduct
@@ -105,7 +106,8 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
         async with engine.begin() as connection:
             for table in (
                 UserModel.__table__, StoreModel.__table__, TagModel.__table__, StoreTagModel.__table__,
-                ItemModel.__table__, SourceModel.__table__, MirrorModel.__table__, CapturedProduct.__table__,
+                ItemModel.__table__, ItemSellerCatModel.__table__, ItemSkuModel.__table__,
+                SourceModel.__table__, MirrorModel.__table__, CapturedProduct.__table__,
             ):
                 await connection.run_sync(table.create)
         async with AsyncSession(engine) as db:
@@ -119,6 +121,7 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
                            dianxiaomi_enabled=True),
                 StoreModel(id=5, kuaimai_shop_id="test-5", store_name="测试店 a", platform="速卖通全托管", status=0),
                 ItemModel(sys_item_id=1, outer_id="TEST01", title="测试商品"),
+                ItemSkuModel(item_id=1, sku_outer_id="TEST01-01", properties_name="测试规格"),
                 SourceModel(id=1, product_id="1", source_url=url, sys_item_id=1, outer_id="TEST01", title="1688 原标题"),
                 MirrorModel(id="mirror-1", product_id="1", payload={
                     "title": "测试商品", "images": "//cbu01.alicdn.com/img/ibank/test.jpg",
@@ -131,10 +134,14 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             store = await service.ensure_store(kuaimai_shop_id="test-1", store_name="原全称", platform="速卖通全托管")
             assert store.store_name == "测试店 A"
             assert [shop["id"] for shop in await batch_service.eligible_shops(auth, db)] == [1]
-            assert [(shop["id"], shop["disabled"]) for shop in await batch_service.shop_options(auth, db)] == [
+            ordinary_user = SimpleNamespace(user=SimpleNamespace(id=2, is_superuser=False))
+            assert [(shop["id"], shop["disabled"]) for shop in await batch_service.shop_options(ordinary_user, db)] == [
                 (1, False), (2, True),
             ]
-            assert await batch_service.source_options(auth, db, "原标题") == [
+            archive = await ProductArchiveService(ordinary_user, db, None).page(1, 10)
+            assert [item.outer_id for item in archive.items] == ["TEST01"]
+            assert [sku.sku_outer_id for sku in archive.items[0].skus] == ["TEST01-01"]
+            assert await batch_service.source_options(ordinary_user, db, "原标题") == [
                 {"id": 1, "title": "1688 原标题", "image": "https://cbu01.alicdn.com/img/ibank/test.jpg",
                  "code": "TEST01", "source_url": url},
             ]
@@ -147,12 +154,12 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             with pytest.raises(CustomException, match="Coupang 暂停新任务入队"):
                 await batch_service.submit_batch(auth, db, [1], [1, 2], "test-coupang")
             prepare_batch.assert_not_awaited()
-            await batch_service.submit_batch(auth, db, [1], [1], "test-batch", sku_selections=[
+            await batch_service.submit_batch(ordinary_user, db, [1], [1], "test-batch", sku_selections=[
                 SimpleNamespace(id=1, from_pool=False, sku_codes=["TEST01-01"]),
             ])
-            prepare_batch.assert_awaited_once_with(auth, db, {url: (1, False)}, {(1, False): ["TEST01-01"]}, redis=None)
+            prepare_batch.assert_awaited_once_with(ordinary_user, db, {url: (1, False)}, {(1, False): ["TEST01-01"]}, redis=None)
             request.assert_awaited_once_with(
-                "POST", "dianxiaomi/jobs", headers={"Idempotency-Key": "dx:1:test-batch"},
+                "POST", "dianxiaomi/jobs", headers={"Idempotency-Key": "dx:2:test-batch"},
                 json={"source_urls": [url], "listings": prepared, "shops": [
                     {"platform": "aliexpress_full", "name": "测试店 A", "draft_name": "测试店 A"},
                 ]},
@@ -171,6 +178,12 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             assert (await batch_service.batch_result(db, "fixture"))["items"][0]["image"] == (
                 "https://cbu01.alicdn.com/img/ibank/test.jpg"
             )
+            db.add(CapturedProduct(source_id="2", source_url="https://detail.1688.com/offer/2.html",
+                                   title="库内商品", category_code="TEST", sequence=1, code="TEST0001",
+                                   snapshot={"title": "库内原始标题"}))
+            await db.flush()
+            pool_options = await batch_service.source_options(ordinary_user, db, "2")
+            assert [(row["code"], row["from_pool"]) for row in pool_options] == [("TEST0001", True)]
     finally:
         await engine.dispose()
 

@@ -4,7 +4,7 @@ from collections import Counter
 from sqlalchemy import select
 
 from app.core.exceptions import CustomException
-from app.plugin.module_ecommerce.store.crud import StoreCRUD
+from app.plugin.module_ecommerce.store.model import StoreModel
 from app.plugin.module_product.archive.crud import ItemCRUD
 from app.plugin.module_product.capture.config import capture_settings
 from app.plugin.module_product.capture.pool_model import CapturedProduct
@@ -117,8 +117,11 @@ async def source_options(auth, db, keyword=""):
 
 
 async def shop_options(auth, db):
-    stores = await StoreCRUD(auth, db).get_list(
-        search={"status": 0, "dianxiaomi_enabled": True}, order_by=[{"id": "asc"}],
+    # 采集权限由入口校验；打标店铺是共享目标，只读取选择器需要的字段。
+    stores = await db.execute(
+        select(StoreModel.id, StoreModel.store_name, StoreModel.platform)
+        .where(StoreModel.is_deleted.is_(False), StoreModel.status == 0, StoreModel.dianxiaomi_enabled.is_(True))
+        .order_by(StoreModel.id)
     )
     return [
         {"id": store.id, "name": store.store_name.strip(), "platform": platform,
