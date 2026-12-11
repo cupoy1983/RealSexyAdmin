@@ -60,7 +60,7 @@ def test_no_job_does_not_open_browser(tmp_path, monkeypatch):
 
 def test_upload_denied_keeps_observation_and_stops(tmp_path, monkeypatch):
     request = CollectionRequest(keyword="sample")
-    result = CollectionResult(request=request, finished_at=datetime.now(UTC))
+    result = CollectionResult(request=request, status="completed", pages_collected=1, finished_at=datetime.now(UTC))
     monkeypatch.setattr(worker, "execute", AsyncMock(return_value=result))
 
     def transport(req):
@@ -81,7 +81,7 @@ def test_upload_denied_keeps_observation_and_stops(tmp_path, monkeypatch):
 
 def test_completed_collection_is_saved_if_heartbeat_fails_at_same_time(tmp_path, monkeypatch):
     request = CollectionRequest(keyword="sample")
-    result = CollectionResult(request=request, finished_at=datetime.now(UTC))
+    result = CollectionResult(request=request, status="completed", pages_collected=1, finished_at=datetime.now(UTC))
     monkeypatch.setattr(worker, "execute", AsyncMock(return_value=result))
 
     async def fail_heartbeat(*args):

@@ -19,9 +19,10 @@ case "${1:-start}" in
         printf '%s\n' 'Credentials saved. Run: sh collector.sh start'
         ;;
     start) docker compose up -d collector ;;
+    replace) docker compose up -d --no-deps --no-build --force-recreate collector ;;
     backup) docker compose --profile backup up -d backup ;;
     status) docker compose --profile backup ps ;;
     logs) docker compose logs --tail 100 -f collector ;;
     stop) docker compose --profile backup stop ;;
-    *) printf '%s\n' 'Usage: sh collector.sh prepare|credentials|start|backup|status|logs|stop'; exit 2 ;;
+    *) printf '%s\n' 'Usage: sh collector.sh prepare|credentials|start|replace|backup|status|logs|stop'; exit 2 ;;
 esac

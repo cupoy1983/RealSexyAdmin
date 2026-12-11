@@ -1,6 +1,6 @@
 import sys
 from types import ModuleType, SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -45,6 +45,7 @@ async def test_delivery_timeout_requires_fresh_confirmed_postal_code(confirmed):
 @pytest.mark.parametrize("confirmed", [True, False])
 async def test_operator_resume_cannot_accept_wrong_delivery(monkeypatch, confirmed):
     page = AsyncMock()
+    page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
     page.screenshot.return_value = b"\xff\xd8\xff\xd9"
@@ -55,6 +56,7 @@ async def test_operator_resume_cannot_accept_wrong_delivery(monkeypatch, confirm
     ]
     browser = SimpleNamespace(page=page, verify_host=lambda url: None, evaluate=AsyncMock(side_effect=checks))
     helper = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
+    helper.cooldown_after_verification = AsyncMock()
     commands = [{"id": "resume", "action": "resume"}]
     if not confirmed:
         commands.append({"id": "stop", "action": "stop"})
@@ -129,3 +131,68 @@ async def test_delivery_reload_opens_challenge_assistance(monkeypatch, resolved)
     callback.assert_awaited_once_with(browser, "human_verification")
     page.reload.assert_awaited_once()
     assert page.wait_for_function.await_count == (3 if resolved else 2)
+
+
+@pytest.mark.parametrize("second_action", ["resume", "stop"])
+async def test_same_batch_reopens_assistance_after_successful_challenge(monkeypatch, second_action):
+    monkeypatch.setattr(module, "frame", AsyncMock(return_value={"frame_id": "a" * 32}))
+    browser = SimpleNamespace(
+        page=object(), verify_host=lambda url: None,
+        evaluate=AsyncMock(side_effect=[
+            {"blocked": "captcha"}, {"blocked": None},
+            {"blocked": "human_verification"}, {"blocked": None},
+        ]),
+    )
+    helper = HumanAssistance(None, "45/runs/48", "fixture")
+    helper.cooldown_after_verification = AsyncMock()
+    helper.exchange = AsyncMock(side_effect=[
+        {"id": "first", "action": "resume"}, None,
+        {"id": "second", "action": second_action}, None,
+    ])
+    assert await helper(browser, "captcha") is True
+    assert await helper(browser, "human_verification") is (second_action == "resume")
+    assert helper.used and helper.resolved is (second_action == "resume")
+    assert [call.args[0]["state"] for call in helper.exchange.await_args_list] == [
+        "waiting", "closed", "waiting", "closed",
+    ]
+
+
+@pytest.mark.parametrize(("initial","reply","expected"), [(0, None, 300), (480, None, 480), (120, "720", 720), (300, "100000", 100000)])
+async def test_verified_cooldown_waits_before_resuming_same_browser(monkeypatch, initial, reply, expected):
+    events = []
+    def listen(_name, callback):
+        if reply:
+            callback(SimpleNamespace(url="https://www.amazon.com/challenge", frame=page.main_frame,
+                                     headers={"retry-after": reply},
+                                     request=SimpleNamespace(is_navigation_request=lambda: True)))
+
+    page = SimpleNamespace(main_frame=object(), on=Mock(side_effect=listen), remove_listener=Mock())
+    browser = SimpleNamespace(page=page, verify_host=lambda url: None,
+                              navigation_info={"retry_after_seconds": initial},
+                              evaluate=AsyncMock(side_effect=[{"blocked": "captcha"}, {"blocked": None}]))
+    helper = HumanAssistance(None, "45/runs/49", "fixture")
+    helper.handler_deadline = Mock(when=Mock(return_value=1000))
+
+    async def exchange(payload=None):
+        events.append(payload["state"] if payload else "lease")
+        return {"id": "confirmed", "action": "resume"} if payload and payload["state"] == "waiting" else None
+
+    async def sleep(seconds):
+        events.append(seconds)
+
+    helper.exchange = AsyncMock(side_effect=exchange)
+    monkeypatch.setattr(module, "frame", AsyncMock(return_value={"frame_id": "a" * 32}))
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    assert await helper(browser, "captcha")
+    assert events == ["waiting", "closed", expected, "lease"]
+    helper.handler_deadline.reschedule.assert_called_once_with(1000 + expected)
+    page.remove_listener.assert_called_once_with("response", page.on.call_args.args[1])
+
+
+async def test_verified_cooldown_rejects_expired_lease(monkeypatch):
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    helper = HumanAssistance(None, "45/runs/49", "fixture")
+    helper.exchange = AsyncMock(side_effect=RuntimeError("fixture lease rejected"))
+    with pytest.raises(RuntimeError, match="无法确认采集租约"):
+        await helper.cooldown_after_verification(0)
+    helper.exchange.assert_awaited_once_with()

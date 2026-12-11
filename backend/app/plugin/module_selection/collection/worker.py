@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,7 +27,7 @@ from .runtime import (
     NAVIGATION_COOLDOWN_SECONDS,
     cooldown_result,
 )
-from .schema import CollectionIssue, CollectionRequest, CollectionResult
+from .schema import RETRY_REASON_PATTERN, CollectionIssue, CollectionRequest, CollectionResult
 from .service import collect
 from .spool import Spool, single_instance
 
@@ -88,27 +89,41 @@ async def execute_with_navigation_retry(
 ) -> CollectionResult:
     first = await execute(request, browser_path)
     assistance = CURRENT_ASSISTANCE.get()
+    codes = [issue.code for issue in first.issues]
+    transient_http = bool(codes) and all(re.fullmatch(r"http_(?:408|5[0-9]{2})", code) for code in codes)
     if (
-        first.status != "failed" or first.products or first.pages_collected
-        or first.assistance_requested or (assistance and assistance.used)
-        or len(first.issues) != 1
-        or (first.issues[0].stage, first.issues[0].code) != ("browser", "navigation_timeout")
-        or first.issues[0].retry_after_seconds is not None
+        (first.status != "failed" and not (first.status == "blocked" and transient_http))
+        or first.products or first.pages_collected or first.assistance_requested
+        or (assistance and assistance.used)
+        or any(re.fullmatch(r"http_4[0-9]{2}", code) and code != "http_408" for code in codes)
     ):
         return first
 
     gate = CURRENT_GATE.get()
     cooldown_result(gate, first)
-    delay = max(NAVIGATION_COOLDOWN_SECONDS, gate.remaining) if gate is not None else NAVIGATION_COOLDOWN_SECONDS
-    issue = first.issues[0]
-    print(f"{path}：初始导航超时，同批次等待 {delay:.0f} 秒后重试一次。诊断编号 {issue.diagnostic_ref or '未留档'}")
+    reason = next((code for code in codes if re.fullmatch(RETRY_REASON_PATTERN, code)), "collection_failed")
+    retry_after = max((issue.retry_after_seconds or 0 for issue in first.issues), default=0)
+    delay = max(NAVIGATION_COOLDOWN_SECONDS, retry_after, gate.remaining if gate else 0)
+    lease = {"token": token}
+    original_reason = re.fullmatch(r"navigation_timeout|navigation_network_error|http_5[0-9]{2}", reason)
+    if getattr(client, "reliability_version", None) == 1 and (
+        original_reason or getattr(client, "retry_reason_codes", False)
+    ):
+        lease["retry_notice"] = reason
+        first.retry_reason = reason
+        try:
+            await api(client, path + "/heartbeat", lease)
+        except (httpx.HTTPError, RuntimeError):
+            print(f"{path}：首次失败通知暂未送达后台，结果回传时补报")
+    reference = next((i.diagnostic_ref for i in first.issues if i.diagnostic_ref), "未留档")
+    print(f"{path}：{reason}，同批次等待 {delay:.0f} 秒后重试一次。诊断编号 {reference}")
     await asyncio.sleep(delay)
     try:
         # During the wait the regular heartbeat keeps the lease. Confirm it once more
         # before opening a browser, including when the backend was temporarily unreachable.
-        await api(client, path + "/heartbeat", {"token": token})
+        await api(client, path + "/heartbeat", lease)
     except (httpx.HTTPError, RuntimeError):
-        print(f"{path}：重试前无法确认租约，保留首次超时结果")
+        print(f"{path}：重试前无法确认租约，保留首次失败结果")
         return first
 
     recorder = CURRENT_DIAGNOSTICS.get()
@@ -120,6 +135,7 @@ async def execute_with_navigation_retry(
     finally:
         CURRENT_DIAGNOSTICS.reset(marker)
     final.started_at = first.started_at
+    final.retry_reason = first.retry_reason
     return final
 
 
@@ -156,6 +172,9 @@ async def run_once(client: httpx.AsyncClient, directory: Path, browser_path: str
         return True
     gate = getattr(client, "traffic_gate", None)
     if gate is not None and gate.remaining > 0:
+        if getattr(client, "reliability_version", None) == 1:
+            response = await client.get("capabilities")
+            response.raise_for_status()
         return False
     claim_body = {"protocol_version": 2, "sources": ["amazon"], "markets": ["amazon:US"]}
     claim_body["features"] = [name for name in ("search_cursor_v1", "product_watch_v1")
@@ -284,6 +303,8 @@ async def run(args) -> int:
                 raise ValueError("后台尚未支持采集协议 2，请先部署匹配的选品后台版本")
             client.collection_features = (supported.get("data") or {}).get("features", [])
             client.assistance_version = (supported.get("data") or {}).get("assistance_version")
+            client.reliability_version = (supported.get("data") or {}).get("reliability_version")
+            client.retry_reason_codes = (supported.get("data") or {}).get("retry_reason_codes") is True
             while True:
                 try:
                     found = await run_once(client, directory, args.browser, spool)

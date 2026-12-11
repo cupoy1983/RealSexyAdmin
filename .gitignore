@@ -78,6 +78,12 @@ CLAUDE.md
 .agent
 .workbuddy
 
+# 选品内网 HTTPS 的本地回退与生产配置
+selection-collector-lan-https/
+selection-openresty-20261211/
+selection-collector-lan.conf
+**/selection-prod-release-dec08/lan-tls/
+
 # 本地备份与临时验证
 .backup_*
 .tmp_*.py

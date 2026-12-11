@@ -10,12 +10,8 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from app.core.logger import logger
-from app.plugin.infra.integration.dingtalk_ai_notifications import (
-    load_ai_notification_config,
-    notification_group_id,
-    send_ai_group_notice,
-)
 from app.plugin.module_selection.collection.schema import CollectionResult
+from app.plugin.module_selection.collector.reliability import deliver, enqueue, first_failure
 
 
 def reminder_text(task_id: int, run_id: int, deadline: float) -> str:
@@ -45,52 +41,52 @@ async def notify_verification(redis, image_key, task_id, run_id):
             or frame["deadline"] <= now
         ):
             return
-        config = load_ai_notification_config()
-        if config is None:
-            return
-        key = f"selection:assistance:{task_id}:{run_id}:dingtalk"
-        # Claim before the network call. A timed-out request may have reached DingTalk.
-        if await redis.set(key, "claimed", nx=True, ex=3600):
-            await send_ai_group_notice(redis, config, reminder_text(task_id, run_id, frame["deadline"]))
-            logger.info(f"采集验证钉钉通知已发送：任务 {task_id}，批次 {run_id}")
+        member = await enqueue(
+            redis, f"batch:{task_id}:{run_id}:verification:{int(frame['deadline'] * 1000)}",
+            reminder_text(task_id, run_id, frame["deadline"]),
+        )
+        await deliver(redis, member)
     except Exception as exc:
         logger.warning(f"采集验证钉钉通知失败：任务 {task_id}，批次 {run_id}，{type(exc).__name__}")
 
 
-async def notify_batch_issues(redis, task_id: int, run_id: int, result: CollectionResult) -> None:
+async def queue_batch_issues(redis, task_id: int, run_id: int, result: CollectionResult) -> list[str]:
     states = {"failed": "失败", "blocked": "访问受阻", "partial": "部分完成", "completed": "已完成"}
-    if not result.issues and result.status not in {"failed", "partial", "blocked"}:
-        return
+    retry_reason = getattr(result, "retry_reason", None)
+    if not retry_reason and not result.issues and result.status not in {"failed", "partial", "blocked"}:
+        return []
+    pending = []
+    if retry_reason:
+        pending.append(await first_failure(redis, task_id, run_id, retry_reason))
+    counts = Counter(
+        i.code if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", i.code) else "other"
+        for i in result.issues
+    )
+    labels = {
+        "navigation_failed": "初始页面导航失败",
+        "navigation_timeout": "初始页面导航超时",
+        "navigation_network_error": "初始页面连接错误",
+        "detail_asin_missing": "详情页主商品 ASIN 缺失",
+        "detail_asin_mismatch": "详情页主商品 ASIN 不符",
+        "human_verification": "人机验证",
+        "captcha": "人机验证",
+    }
+    reasons = "、".join(f"{labels.get(code, code)} × {count}" for code, count in counts.most_common(8))
+    completed = sum(product.detail_status == "completed" for product in result.products)
+    title = "选品采集重试结果" if retry_reason else "选品采集异常"
+    member = await enqueue(
+        redis, f"batch:{task_id}:{run_id}:final",
+        f"{title}｜任务 {task_id}，批次 {run_id}，{states[result.status]}\n"
+        f"已保留 {len(result.products)} 件商品，{completed} 件详情完整。\n"
+        f"异常共 {len(result.issues)} 项：{reasons or ('无' if result.status == 'completed' else '查看批次记录')}。",
+    )
+    return [*pending, member]
+
+
+async def notify_batch_issues(redis, task_id: int, run_id: int, result: CollectionResult) -> None:
     try:
-        config = load_ai_notification_config()
-        if config is None:
-            return
-        key = f"selection:batch:{task_id}:{run_id}:dingtalk"
-        # Duplicate result submissions and concurrent callbacks must not send the same alert.
-        if not await redis.set(key, "claimed", nx=True, ex=7 * 86400):
-            return
-        counts = Counter(
-            i.code if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", i.code) else "other"
-            for i in result.issues
-        )
-        labels = {
-            "navigation_failed": "初始页面导航失败",
-            "navigation_timeout": "初始页面导航超时",
-            "navigation_network_error": "初始页面连接错误",
-            "detail_asin_missing": "详情页主商品 ASIN 缺失",
-            "detail_asin_mismatch": "详情页主商品 ASIN 不符",
-            "human_verification": "人机验证",
-            "captcha": "人机验证",
-        }
-        reasons = "、".join(f"{labels.get(code, code)} × {count}" for code, count in counts.most_common(8))
-        completed = sum(product.detail_status == "completed" for product in result.products)
-        await send_ai_group_notice(
-            redis, config,
-            f"选品采集异常｜任务 {task_id}，批次 {run_id}，{states[result.status]}\n"
-            f"已保留 {len(result.products)} 件商品，{completed} 件详情完整。\n"
-            f"异常共 {len(result.issues)} 项：{reasons or '查看批次记录'}。",
-        )
-        logger.info(f"采集批次异常钉钉通知已发送：任务 {task_id}，批次 {run_id}")
+        for member in await queue_batch_issues(redis, task_id, run_id, result):
+            await deliver(redis, member)
     except Exception as exc:
         logger.warning(f"采集批次异常钉钉通知失败：任务 {task_id}，批次 {run_id}，{type(exc).__name__}")
 
@@ -99,7 +95,6 @@ _pending_notifications: set[asyncio.Task] = set()
 
 
 def schedule_verification(redis, image_key, task_id, run_id):
-    if notification_group_id():
-        notification = asyncio.create_task(notify_verification(redis, image_key, task_id, run_id))
-        _pending_notifications.add(notification)
-        notification.add_done_callback(_pending_notifications.discard)
+    notification = asyncio.create_task(notify_verification(redis, image_key, task_id, run_id))
+    _pending_notifications.add(notification)
+    notification.add_done_callback(_pending_notifications.discard)

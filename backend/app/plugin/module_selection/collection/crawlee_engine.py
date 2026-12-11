@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from app.plugin.infra.crawler.diagnostics import exception_facts
-from app.plugin.infra.crawler.http import retry_after_seconds
+from app.plugin.infra.crawler.http import MAX_VERIFICATION_RETRY_AFTER_SECONDS, retry_after_seconds
 
 from .authorized_session import configured_session
 from .diagnostics import capture_failure
@@ -68,9 +68,14 @@ class PlaywrightPageBrowser:
                 break
             chain.append(url)
             previous = getattr(previous, "redirected_from", None)
-        self.navigation_info = {"requested_url": requested_url, "http_status": getattr(response, "status", None),
-                                "redirects": list(reversed(chain)),
-                                "retry_after_seconds": retry_after_seconds(getattr(response, "headers", {}).get("retry-after")) if response else None}
+        retry_after = getattr(response, "headers", {}).get("retry-after") if response else None
+        self.navigation_info = {
+            "requested_url": requested_url,
+            "http_status": getattr(response, "status", None),
+            "redirects": list(reversed(chain)),
+            "retry_after_seconds": retry_after_seconds(retry_after),
+            "verification_retry_after_seconds": retry_after_seconds(retry_after, limit=MAX_VERIFICATION_RETRY_AFTER_SECONDS),
+        }
 
     def verify_host(self, target: str):
         expected = (urlsplit(target).hostname or "").removeprefix("www.")
@@ -196,6 +201,11 @@ def navigation_failure(
     code, message = "navigation_failed", "初始页面加载失败，未取得明确原因"
     if known_status:
         code, message = f"http_{status}", f"目标站入口返回 HTTP {status}，本批已停止，请检查目标站访问与网络条件"
+    elif facts["browser_failure"]:
+        code = facts["browser_failure"]
+        message = {"browser_closed": "采集浏览器提前关闭", "page_crashed": "采集页面崩溃"}[code]
+    elif initial_navigation and facts["network_code"] == "ERR_TIMED_OUT":
+        code, message = "navigation_timeout", "初始页面导航超时，未取得 HTTP 状态码"
     elif facts["network_code"]:
         code, message = "navigation_network_error", f"初始页面导航出现连接错误（{facts['network_code']}）"
     elif "TimeoutError" in facts["exception_chain"]:
@@ -227,7 +237,11 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
                 saved_session = await bootstrap_guest(request, store)
     except CollectionBlocked as error:
         return navigation_failure(request, error, started)
-    assistance_budget = 600 if CURRENT_ASSISTANCE.get() is not None else 0
+    # Leave room for verification at both the search entry and a subsequent page.
+    assistance = CURRENT_ASSISTANCE.get()
+    assistance_budget = 1200 if assistance is not None else 0
+    navigation_steps = request.max_pages + request.max_products + 4
+    handler_budget = navigation_steps * (request.interval_seconds + 45) * 2 + assistance_budget
     entry_page = None
     handler_started = False
 
@@ -238,7 +252,7 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
         entry_page = context.page
         await pace(request.interval_seconds)
 
-    async def handle(context):
+    async def collect_request(context):
         nonlocal handler_started
         handler_started = True
         browser = PlaywrightPageBrowser(context.page, preloaded_url=entry_url(request), market_request=request)
@@ -264,6 +278,16 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
                 store.discard()
         return result
 
+    async def handle(context):
+        if assistance is None:
+            return await collect_request(context)
+        async with asyncio.timeout(handler_budget) as deadline:
+            assistance.handler_deadline = deadline
+            try:
+                return await collect_request(context)
+            finally:
+                assistance.handler_deadline = None
+
     async def failed(context, error):
         result = navigation_failure(request, error, started, initial_navigation=not handler_started)
         if store:
@@ -279,7 +303,7 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
         entry_url(request), handle, prepare=prepare, on_error=failed,
         options=BrowserJobOptions(executable=executable, storage_state=saved_session,
             navigation_wait_until='commit', navigation_timeout_seconds=60,
-            handler_timeout_seconds=(request.max_pages + request.max_products + 4) * (request.interval_seconds + 45) * 2 + assistance_budget),
+            handler_timeout_seconds=handler_budget + (MAX_VERIFICATION_RETRY_AFTER_SECONDS if assistance is not None else 0)),
     )
     result.protocol_version, result.engine = 2, "crawlee"
     return result

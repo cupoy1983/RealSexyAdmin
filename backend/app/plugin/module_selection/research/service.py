@@ -136,10 +136,13 @@ class ResearchService:
                     "platform": row.platform, "country": row.country, "data_source": "amazon", "protocol_version": 2}
         return None
 
-    async def lease(self, task_id: int, run_id: int, token: str) -> ResearchRunModel:
-        run = await self.db.scalar(select(ResearchRunModel).where(
+    async def lease(self, task_id: int, run_id: int, token: str, *, for_update: bool = False) -> ResearchRunModel:
+        query = select(ResearchRunModel).where(
             ResearchRunModel.id == run_id, ResearchRunModel.task_id == task_id,
-        ).execution_options(populate_existing=True))
+        ).execution_options(populate_existing=True)
+        if for_update:
+            query = query.with_for_update()
+        run = await self.db.scalar(query)
         if run is None or run.created_id != self.auth.user.id or not secrets.compare_digest(
             run.lease_hash, hashlib.sha256(token.encode()).hexdigest(),
         ):
@@ -147,7 +150,9 @@ class ResearchService:
         return run
 
     async def heartbeat(self, task_id: int, run_id: int, token: str) -> None:
-        run = await self.lease(task_id, run_id, token)
+        # Regular heartbeat and verification frames can arrive concurrently.
+        # Lock before reading to avoid MariaDB's stale-snapshot write error.
+        run = await self.lease(task_id, run_id, token, for_update=True)
         row = await self.task(task_id)
         if run.status != "running" or row.status != "running" or row.active_run_id != run.id:
             raise conflict("执行批次已结束或失效")

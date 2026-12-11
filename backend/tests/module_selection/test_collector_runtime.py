@@ -102,7 +102,16 @@ def test_rejected_old_batches_are_quarantined_without_claiming_or_overwriting(tm
     ("navigation_timeout", None, False),
     ("human_verification", None, True),
     ("http_429", None, True),
-    ("navigation_network_error", None, True),
+    ("navigation_network_error", "completed", True),
+    ("http_503", "completed", True),
+    ("http_403", None, True),
+    ("http_404", None, True),
+    ("http_408", "completed", True),
+    ("browser_closed", "completed", True),
+    ("page_crashed", "failed", True),
+    ("navigation_failed", "completed", True),
+    ("new_runtime_failure", "completed", True),
+    ("login_required", None, True),
 ])
 async def test_navigation_retry_stays_with_one_claim_and_one_final_result(
     tmp_path, monkeypatch, first_code, second_status, renewal_ok,
@@ -112,10 +121,13 @@ async def test_navigation_retry_stays_with_one_claim_and_one_final_result(
     conditions = CollectionRequest(keyword="fixture")
     batch = {"task_id": 7, "run_id": 11, "token": "fixture-lease", "request": conditions.model_dump(mode="json")}
     started = datetime.now(UTC)
-    blocked = first_code in {"human_verification", "http_429"}
+    blocked = first_code in {"human_verification", "login_required", "http_429", "http_403", "http_503"}
+    retried = second_status is not None or not renewal_ok
+    delay = 480 if first_code == "http_503" else 300
     first = CollectionResult(
         request=conditions, status="blocked" if blocked else "failed", started_at=started, finished_at=started,
-        issues=[CollectionIssue(stage="browser", code=first_code, message="fixture")],
+        issues=[CollectionIssue(stage="browser", code=first_code, message="fixture",
+                                retry_after_seconds=480 if first_code == "http_503" else None)],
     )
     results = [first]
     if second_status is not None:
@@ -134,7 +146,7 @@ async def test_navigation_retry_stays_with_one_claim_and_one_final_result(
         await asyncio.Event().wait()
 
     async def wait_for_retry(seconds):
-        assert seconds == 300
+        assert seconds == delay
         assert loop_heartbeat_started.is_set()
         assert [row["run_id"] for row in spool.rows("collecting")] == [11]
         assert not spool.rows("pending") and not directory.exists()
@@ -153,13 +165,15 @@ async def test_navigation_retry_stays_with_one_claim_and_one_final_result(
         return httpx.Response(200, json={"code": 0, "data": batch if endpoint == "claim" else None})
 
     async with httpx.AsyncClient(base_url=ROOT + "/", transport=httpx.MockTransport(respond)) as client:
+        client.reliability_version = 1
+        client.retry_reason_codes = True
         assert await worker.run_once(client, directory, spool=spool)
 
     expected_paths = ["claim"]
-    if first_code == "navigation_timeout":
-        sleep.assert_awaited_once_with(300)
-        expected_paths.append("7/runs/11/heartbeat")
-        assert calls[1][1] == {"token": "fixture-lease"}
+    if retried:
+        sleep.assert_awaited_once_with(delay)
+        expected_paths.extend(["7/runs/11/heartbeat"] * 2)
+        assert all(body == {"token": "fixture-lease", "retry_notice": first_code} for _, body in calls[1:3])
     else:
         sleep.assert_not_awaited()
     assert [path for path, _ in calls] == [*expected_paths, "7/runs/11/result"]
@@ -167,6 +181,7 @@ async def test_navigation_retry_stays_with_one_claim_and_one_final_result(
     assert [row["run_id"] for row in spool.rows("sent")] == [11]
     assert len(list(directory.glob("*.json"))) == 1
     outcome = CollectionResult.model_validate(calls[-1][1]["result"])
+    assert outcome.retry_reason == (first_code if retried else None)
     assert outcome.started_at == started
     assert outcome.status == (second_status or first.status)
 
@@ -282,6 +297,8 @@ def test_navigation_failure_keeps_http_reason_and_valid_batch_times(status, expe
     (TimeoutError(), "navigation_timeout"),
     (RuntimeError("Page.goto: net::ERR_CONNECTION_RESET"), "navigation_network_error"),
     (RuntimeError("unknown failure"), "navigation_failed"),
+    (RuntimeError("Page.wait_for_selector: Target page, context or browser has been closed"), "browser_closed"),
+    (RuntimeError("Page.goto: Page crashed"), "page_crashed"),
 ])
 def test_navigation_failure_distinguishes_timeout_and_connection_error(cause, expected):
     outer = RuntimeError("crawler wrapper")
@@ -363,3 +380,41 @@ def test_incremental_backup_excludes_private_queue_and_can_restore(tmp_path):
     restore_backup(archive, tmp_path / "restored")
     assert (tmp_path / "restored" / path.name).read_bytes() == path.read_bytes()
     assert len(spool.rows("pending")) == 1
+
+
+async def test_collector_serializes_verification_and_regular_heartbeats():
+    from app.plugin.module_selection.collection.credentials import CollectorClient
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        data = json.loads(request.content)
+        calls.append(data)
+        if len(calls) == 1:
+            entered.set()
+            await release.wait()
+        return httpx.Response(200)
+
+    async with CollectorClient(ROOT, "fixture", transport=httpx.MockTransport(respond)) as client:
+        url = "7/runs/11/heartbeat"
+        frame = asyncio.create_task(client.post(url, json={"secret": {"state": "waiting"}}))
+        await entered.wait()
+        regular = asyncio.create_task(client.post(url, json={"token": "fixture"}))
+        await asyncio.sleep(0)
+        assert calls == [{"secret": {"state": "waiting"}}]
+        release.set()
+        await asyncio.gather(frame, regular)
+    assert calls == [{"secret": {"state": "waiting"}}, {"token": "fixture"}]
+
+
+@pytest.mark.parametrize("status,pages,assisted", [("failed", 1, False), ("partial", 0, False), ("failed", 0, True)])
+async def test_existing_observation_or_assistance_prevents_worker_retry(monkeypatch, status, pages, assisted):
+    request = CollectionRequest(keyword="fixture")
+    first = CollectionResult(request=request, status=status, pages_collected=pages, assistance_requested=assisted)
+    attempt = AsyncMock(return_value=first)
+    monkeypatch.setattr(worker, "execute", attempt)
+    async with httpx.AsyncClient() as client:
+        assert await worker.execute_with_navigation_retry(client, "7/runs/11", "fixture", request, None) is first
+    attempt.assert_awaited_once()

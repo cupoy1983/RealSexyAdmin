@@ -54,6 +54,7 @@ class CollectorClient(httpx.AsyncClient):
             kwargs["trust_env"] = False
         self.root, self.credentials_file = root, credentials_file
         self.refresh_lock = asyncio.Lock()
+        self.heartbeat_lock = asyncio.Lock()
         self.machine_mode = False
         if credentials_file:
             credentials = read_credentials(credentials_file, root)
@@ -92,6 +93,9 @@ class CollectorClient(httpx.AsyncClient):
         return await super().request(method, url, **kwargs)
 
     async def post(self, url, **kwargs):
+        if str(url).endswith("/heartbeat"):
+            async with self.heartbeat_lock:
+                return await self.authenticated_request("POST", url, **kwargs)
         return await self.authenticated_request("POST", url, **kwargs)
 
     async def get(self, url, **kwargs):

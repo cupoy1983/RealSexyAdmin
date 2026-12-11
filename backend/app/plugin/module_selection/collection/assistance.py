@@ -3,10 +3,14 @@
 import asyncio
 import contextlib
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
+from app.plugin.infra.crawler.http import MAX_VERIFICATION_RETRY_AFTER_SECONDS, retry_after_seconds
 from app.plugin.infra.crawler.interactive import frame, interact
+
+from .runtime import CURRENT_GATE, NAVIGATION_COOLDOWN_SECONDS
 
 
 class HumanAssistance:
@@ -15,9 +19,13 @@ class HumanAssistance:
         self.used = False
         self.resolved = False
         self.outcome = None
+        self.handler_deadline: asyncio.Timeout | None = None
 
-    async def exchange(self, payload):
-        response = await self.client.post(self.path + "/heartbeat", json={"token": self.token, "secret": payload})
+    async def exchange(self, payload=None):
+        body = {"token": self.token}
+        if payload is not None:
+            body["secret"] = payload
+        response = await self.client.post(self.path + "/heartbeat", json=body)
         response.raise_for_status()
         body = response.json()
         if body.get("code") != 0:
@@ -26,14 +34,33 @@ class HumanAssistance:
 
     async def __call__(self, browser, code, *, postal_code=None):
         page = getattr(browser, "page", None)
-        if self.used or page is None:
+        if page is None or (self.used and not self.resolved):
             return False
         self.used = True
+        self.resolved = False
         self.outcome = "timeout"
         deadline, seen = time.monotonic() + self.timeout, set()
         message = (f"请在当前页面确认美国配送邮编 {postal_code}，然后点击继续采集"
                    if postal_code else "请在当前页面完成人工验证，然后点击继续采集")
         from .service import EXTRACT
+
+        previous_navigation = getattr(browser, "navigation_info", {})
+        retry_after = previous_navigation.get("verification_retry_after_seconds") or previous_navigation.get("retry_after_seconds") or 0
+
+        def capture_retry_after(response):
+            nonlocal retry_after
+            host = urlsplit(response.url).hostname or ""
+            if (
+                (host == "amazon.com" or host.endswith(".amazon.com"))
+                and response.request.is_navigation_request()
+                and response.frame == page.main_frame
+            ):
+                advised = retry_after_seconds(response.headers.get("retry-after"), limit=MAX_VERIFICATION_RETRY_AFTER_SECONDS)
+                retry_after = max(retry_after, advised or 0)
+
+        observe = callable(getattr(page, "on", None)) and callable(getattr(page, "remove_listener", None))
+        if observe:
+            page.on("response", capture_retry_after)
         try:
             while time.monotonic() < deadline:
                 browser.verify_host("https://www.amazon.com/")
@@ -62,7 +89,7 @@ class HumanAssistance:
                         if not checked.get("blocked") and delivery_matches:
                             self.resolved = True
                             self.outcome = "resolved"
-                            return True
+                            break
                         message = (f"页面尚未确认配送邮编 {postal_code}，请处理完成后再点击继续"
                                    if not delivery_matches else "页面仍需要验证，请处理完成后再点击继续")
                     else:
@@ -72,6 +99,27 @@ class HumanAssistance:
             self.outcome = "local_error"
             return False
         finally:
+            if observe:
+                page.remove_listener("response", capture_retry_after)
             with contextlib.suppress(httpx.HTTPError, RuntimeError):
                 await self.exchange({"state": "closed", "code": code})
-        return False
+        if not self.resolved:
+            return False
+        await self.cooldown_after_verification(retry_after)
+        return True
+
+    async def cooldown_after_verification(self, retry_after: int) -> None:
+        gate = CURRENT_GATE.get()
+        delay = max(NAVIGATION_COOLDOWN_SECONDS, retry_after, gate.remaining if gate is not None else 0)
+        if gate is not None:
+            gate.cooldown(delay, "verification_resolved")
+        if self.handler_deadline is not None:
+            deadline = self.handler_deadline.when()
+            if deadline is not None:
+                self.handler_deadline.reschedule(deadline + delay)
+        print(f"{self.path}：验证已通过，等待 {delay:.0f} 秒后继续同一批次。", flush=True)
+        await asyncio.sleep(delay)
+        try:
+            await self.exchange()
+        except (httpx.HTTPError, RuntimeError) as error:
+            raise RuntimeError("验证通过后无法确认采集租约，已停止续采") from error

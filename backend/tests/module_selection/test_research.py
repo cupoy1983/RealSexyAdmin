@@ -43,6 +43,8 @@ def machine(research, monkeypatch, tmp_path):
 
     client, sessions, auth = research
     client.app.include_router(CollectorRouter, prefix="/selection")
+    client.app.state.redis = AsyncMock()
+    client.app.state.redis.exists.return_value = 0
     key = "selw_" + "a" * 43
     registry = tmp_path / "workers.json"
     record = {"id": "fixture", "user_id": 1, "enabled": True, "token_sha256": hashlib.sha256(key.encode()).hexdigest()}
@@ -81,14 +83,12 @@ def test_machine_lease_and_result_reuse_research_protocol(machine):
 @pytest.mark.parametrize("machine_route", [False, True])
 def test_batch_alert_sent_once_after_result_commit(machine, tmp_path, monkeypatch, machine_route):
     from app.plugin.infra.integration.dingtalk_ai_notifications import AIGroupNotification
-    from app.plugin.module_selection.research import assistance_notification
+    from app.plugin.module_selection.collector import reliability
 
     client, sessions, _, _, headers = machine
-    cache = AsyncMock()
-    cache.set.return_value = True
-    client.app.state.redis = cache
+    cache = client.app.state.redis = notification_cache()
     config = AIGroupNotification("fixture", ("fixture-app", "fixture-secret"))
-    monkeypatch.setattr(assistance_notification, "load_ai_notification_config", lambda: config)
+    monkeypatch.setattr(reliability, "load_ai_notification_config", lambda: config)
     assert client.post(BASE + "/create", json=FORM).status_code == 200
     base = "/selection/collector" if machine_route else BASE
     headers = headers if machine_route else {}
@@ -105,9 +105,10 @@ def test_batch_alert_sent_once_after_result_commit(machine, tmp_path, monkeypatc
         async with sessions() as db:
             row = await db.get(ResearchRunModel, job["run_id"])
             committed_states.append(row.status if row else None)
+        return "fixture-receipt"
 
     send = AsyncMock(side_effect=verify_commit)
-    monkeypatch.setattr(assistance_notification, "send_ai_group_notice", send)
+    monkeypatch.setattr(reliability, "send_ai_group_notice", send)
     assert client.post(path, headers=headers, json=body).status_code == 200
     assert client.post(path, headers=headers, json=body).json()["data"]["replayed"]
     send.assert_awaited_once()
@@ -115,7 +116,7 @@ def test_batch_alert_sent_once_after_result_commit(machine, tmp_path, monkeypatc
     _, target, message = send.await_args.args
     assert target == config
     assert "主商品 ASIN 缺失" in message and "private diagnostic" not in message
-    cache.set.assert_awaited_once()
+    assert sum(key.startswith("selection:collector:reliability:sent:") for key in cache.values) == 1
 
 
 def test_machine_revocation_expiry_and_disabled_user(machine):
@@ -188,7 +189,7 @@ def research(tmp_path, monkeypatch):
         async with sessions.begin() as db:
             yield db
     app = FastAPI()
-    app.state.redis = AsyncMock()
+    app.state.redis = notification_cache()
     app.include_router(ResearchRouter, prefix="/selection")
     app.include_router(CategoryRouter, prefix="/selection")
     app.dependency_overrides[db_getter] = database
@@ -219,7 +220,7 @@ class AssistanceCache:
         return self.values.get(key)
 
     async def set(self, key, value, ex=None, nx=False):
-        assert ex is not None and ex <= 610
+        assert ex is None or ex <= 610 or ":sent:" in key
         if nx and key in self.values:
             return None
         self.values[key] = value
@@ -231,6 +232,28 @@ class AssistanceCache:
     async def delete(self, *keys):
         for key in keys:
             self.values.pop(key, None)
+
+
+def notification_cache():
+    from fakeredis.aioredis import FakeRedis
+
+    class Cache(FakeRedis):
+        def lock(self, *args, **kwargs):
+            lock = AsyncMock()
+            lock.acquire.return_value = True
+            return lock
+
+        @property
+        def values(self):
+            return self._values
+
+        async def set(self, key, value, **kwargs):
+            self._values[key] = value
+            return await super().set(key, value, **kwargs)
+
+    cache = Cache(decode_responses=True)
+    cache._values = {}
+    return cache
 
 
 def assistance_frame(frame_id="a" * 32):
@@ -1268,27 +1291,20 @@ def test_tracking_and_discovery_alternate(research):
     assert job["request"]["target_asins"] == ["A000000002"]
 
 
-async def test_live_verification_alert_is_sent_once_per_batch(monkeypatch, tmp_path):
+async def test_live_verification_alert_is_sent_once_per_window(monkeypatch, tmp_path):
     import asyncio
     from unittest.mock import AsyncMock
 
     from app.plugin.infra.integration.dingtalk_ai_notifications import AIGroupNotification
+    from app.plugin.module_selection.collector import reliability
     from app.plugin.module_selection.research import assistance, assistance_notification
     from app.plugin.module_selection.research.assistance_schema import AssistanceFrame
 
-    class NotificationCache(AssistanceCache):
-        async def set(self, key, value, ex=None, nx=False):
-            if key.endswith(":dingtalk"):
-                assert ex == 3600
-                ex = 610
-            return await super().set(key, value, ex=ex, nx=nx)
-
     config = AIGroupNotification("fixture", ("fixture-app", "fixture-secret"))
-    monkeypatch.setattr(assistance_notification, "notification_group_id", lambda: config.conversation_id)
-    monkeypatch.setattr(assistance_notification, "load_ai_notification_config", lambda: config)
-    send = AsyncMock()
-    monkeypatch.setattr(assistance_notification, "send_ai_group_notice", send)
-    service = assistance.AssistanceService(None, None, NotificationCache())
+    monkeypatch.setattr(reliability, "load_ai_notification_config", lambda: config)
+    send = AsyncMock(return_value="fixture-receipt")
+    monkeypatch.setattr(reliability, "send_ai_group_notice", send)
+    service = assistance.AssistanceService(None, None, notification_cache())
     monkeypatch.setattr(service, "active", AsyncMock())
 
     async def publish(**frame):
@@ -1303,6 +1319,14 @@ async def test_live_verification_alert_is_sent_once_per_batch(monkeypatch, tmp_p
     send.assert_awaited_once()
     assert send.await_args.args[1] == config
     assert "任务 1，批次 2" in send.await_args.args[2]
+    from unittest.mock import Mock
+
+    later = assistance.time.time() + 2
+    monkeypatch.setattr(assistance, "time", Mock(time=lambda: later))
+    monkeypatch.setattr(assistance_notification, "time", Mock(time=lambda: later))
+    await publish(**assistance_frame("c" * 32))
+    await publish(**assistance_frame("d" * 32))
+    assert send.await_count == 2
 
 
 @pytest.mark.parametrize("issue_code", ["detail_asin_missing", "human_verification"])

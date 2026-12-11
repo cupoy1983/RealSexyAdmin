@@ -1,7 +1,7 @@
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -32,6 +32,11 @@ async def test_all_ai_notifications_share_existing_oa_environment(tmp_path, monk
     monkeypatch.setattr(dingtalk_client, "request_json", send)
     cache = AsyncMock()
     cache.set.return_value = True
+    cache.exists.return_value = 0
+    cache.zscore.return_value = 1
+    lock = AsyncMock()
+    lock.acquire.return_value = True
+    cache.lock = MagicMock(return_value=lock)
     now = time.time()
     cache.get.return_value = json.dumps({"code": "captcha", "received_at": now, "deadline": now + 180})
 

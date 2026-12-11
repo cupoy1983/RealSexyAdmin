@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.plugin.module_selection.collection.schema import CollectionRequest, CollectionResult
+from app.plugin.module_selection.collection.schema import RETRY_REASON_PATTERN, CollectionRequest, CollectionResult
 
 from .assistance_schema import AssistanceFrame
 
@@ -28,6 +28,7 @@ class LeaseSchema(BaseModel):
 
     token: str = Field(min_length=32, max_length=128)
     secret: AssistanceFrame | None = None
+    retry_notice: str | None = Field(default=None, pattern=RETRY_REASON_PATTERN)
 
 
 class ClaimSchema(BaseModel):

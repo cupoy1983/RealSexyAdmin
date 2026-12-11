@@ -1,0 +1,7 @@
+[Unit]
+Description=Check production Selection Collector availability and retry group notices
+
+[Service]
+Type=oneshot
+TimeoutStartSec=50s
+ExecStart=/usr/bin/docker exec realsexy-admin-backend python -B -m app.plugin.module_selection.collector.watchdog

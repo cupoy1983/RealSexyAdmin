@@ -115,7 +115,16 @@ class CollectionIssue(BaseModel):
     diagnostic_ref: str | None = Field(default=None, max_length=160, pattern=r"^task-\d+/run-\d+/[A-Za-z0-9_-]+$")
 
 
+RETRY_REASON_PATTERN = r"^[a-z][a-z0-9_]{0,47}$"
+
+
 class CollectionResult(BaseModel):
+    retry_reason: str | None = Field(
+        default=None,
+        pattern=RETRY_REASON_PATTERN,
+        exclude_if=lambda value: value is None,
+    )
+
     assistance_requested: bool = False
     assistance_resolved: bool = False
     assistance_outcome: Literal["resolved", "timeout", "local_error", "stopped", "blocked"] | None = None

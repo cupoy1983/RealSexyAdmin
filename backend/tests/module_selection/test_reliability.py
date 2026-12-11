@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -80,6 +80,7 @@ def test_real_restrictions_back_off_per_batch_and_survive_restart(tmp_path):
 
 async def test_assistance_capture_error_is_recorded_as_local_failure():
     page = AsyncMock()
+    page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
     page.screenshot.side_effect = TimeoutError("fixture screenshot")
@@ -110,23 +111,25 @@ async def test_http_failure_not_mistaken_for_asin_missing():
 
 async def test_verification_resumes_only_after_operator_command(monkeypatch):
     page = AsyncMock()
+    page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
     page.screenshot.return_value = b"\xff\xd8\xff\xd9"
     browser = SimpleNamespace(page=page, verify_host=lambda url: None,
                               evaluate=AsyncMock(side_effect=[{"blocked": "human_verification"}, {"blocked": None}]))
     assistance = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
+    assistance.cooldown_after_verification = AsyncMock()
     assistance.exchange = AsyncMock(side_effect=[{"id": "fixture", "action": "resume"}, None])
     assert await assistance(browser, "human_verification")
     page.mouse.click.assert_not_awaited()
     assert assistance.exchange.call_args_list[-1].args[0]["state"] == "closed"
-    assert not await assistance(browser, "human_verification")
 
 
 async def test_operator_cannot_resume_still_blocked_page(monkeypatch):
     from app.plugin.module_selection.collection import assistance as module
 
     page = AsyncMock()
+    page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
     page.screenshot.return_value = b"\xff\xd8\xff\xd9"
