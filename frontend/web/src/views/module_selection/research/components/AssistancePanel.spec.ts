@@ -3,8 +3,25 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent } from "vue";
 import AssistancePanel from "./AssistancePanel.vue";
 
-const api = vi.hoisted(() => ({ assistance: vi.fn(), control: vi.fn() }));
+const api = vi.hoisted(() => ({
+  assistance: vi.fn(),
+  control: vi.fn(),
+  desktop: vi.fn(),
+  desktopSocket: vi.fn(),
+}));
+const connections = vi.hoisted(() => [] as EventTarget[]);
 vi.mock("@/api/module_selection/research", () => ({ default: api }));
+vi.mock("@novnc/novnc", () => ({
+  default: class extends EventTarget {
+    constructor() {
+      super();
+      connections.push(this);
+    }
+    disconnect() {
+      this.dispatchEvent(new Event("disconnect"));
+    }
+  },
+}));
 const Container = defineComponent({ template: "<div><slot /></div>" });
 const Button = defineComponent({
   props: ["disabled"],
@@ -29,6 +46,7 @@ function open() {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  connections.length = 0;
   api.assistance.mockResolvedValue({
     data: {
       data: {
@@ -49,6 +67,39 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("采集端人工接管", () => {
+  it("断开实时窗口后仍能接回同一批次，并只在操作员确认时提交复核", async () => {
+    api.assistance.mockResolvedValue({
+      data: { data: { secret: { state: "desktop", message: "等待验证" } } },
+    });
+    api.desktop.mockResolvedValue({
+      data: { data: { secret: { window: "local-fixture", ticket: "local-ticket" } } },
+    });
+    api.desktopSocket.mockReturnValue("wss://fixture.invalid");
+    const wrapper = open();
+    await flushPromises();
+    const button = (label: string) =>
+      wrapper.findAll("button").find((item) => item.text() === label)!;
+    await button("打开实时接管").trigger("click");
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    connections[0]!.dispatchEvent(new Event("connect"));
+    connections[0]!.dispatchEvent(new Event("disconnect"));
+    await wrapper.vm.$nextTick();
+    await button("打开实时接管").trigger("click");
+    await flushPromises();
+    connections[1]!.dispatchEvent(new Event("connect"));
+    await wrapper.vm.$nextTick();
+    expect(api.desktop.mock.calls).toEqual([
+      [1, 2],
+      [1, 2],
+    ]);
+    expect(api.control).not.toHaveBeenCalled();
+    await button("验证完成，继续采集").trigger("click");
+    await flushPromises();
+    expect(api.control).toHaveBeenCalledWith(1, 2, { action: "resume" });
+    wrapper.unmount();
+  });
+
   it("展示页面但不自动点击或继续，只有人工按继续才发送命令", async () => {
     const wrapper = open();
     await flushPromises();

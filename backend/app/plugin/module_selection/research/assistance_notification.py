@@ -14,18 +14,20 @@ from app.plugin.module_selection.collection.schema import CollectionResult
 from app.plugin.module_selection.collector.reliability import deliver, enqueue, first_failure
 
 
-def reminder_text(task_id: int, run_id: int, deadline: float) -> str:
-    deadline_text = datetime.fromtimestamp(deadline, timezone(timedelta(hours=8))).strftime("%m-%d %H:%M:%S")
+def reminder_text(task_id: int, run_id: int, deadline: float | None) -> str:
     entry = os.environ.get("SELECTION_RESEARCH_URL", "").strip()
     if entry:
         parsed = urlsplit(entry)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query:
             entry = ""
     entry = entry or "http://127.0.0.1:5174/web/#/selection/research"
-    return (
-        f"选品采集需要人工验证\n任务 {task_id}，批次 {run_id}，截止北京时间 {deadline_text}。\n"
-        f"请打开 {entry} ，找到该任务，点「查看批次」。完成验证后点「验证完成，继续采集」。"
-    )
+    if deadline is None:
+        wait = "批次正在等待，实时操作窗口可随时打开，每次最多 10 分钟。"
+    else:
+        deadline_text = datetime.fromtimestamp(deadline, timezone(timedelta(hours=8))).strftime("%m-%d %H:%M:%S")
+        wait = f"截止北京时间 {deadline_text}。"
+    return (f"选品采集需要人工验证\n任务 {task_id}，批次 {run_id}，{wait}\n"
+            f"请打开 {entry} ，找到该任务，点「查看批次」。完成验证后点「验证完成，继续采集」。")
 
 
 async def notify_verification(redis, image_key, task_id, run_id):
@@ -37,15 +39,15 @@ async def notify_verification(redis, image_key, task_id, run_id):
         now = time.time()
         if (
             frame["code"] not in {"captcha", "human_verification"}
-            or frame.get("state") not in {"preparing", "waiting", "frame_unavailable"}
+            or frame.get("state") not in {"preparing", "waiting", "frame_unavailable", "desktop"}
             or now - frame["received_at"] > 8
-            or frame["deadline"] <= now
+            or (frame.get("deadline") is not None and frame["deadline"] <= now)
         ):
             return
-        member = await enqueue(
-            redis, f"batch:{task_id}:{run_id}:verification:{int(frame['deadline'] * 1000)}",
-            reminder_text(task_id, run_id, frame["deadline"]),
-        )
+        deadline = frame.get("deadline")
+        occurrence = int(deadline * 1000) if deadline else f"desktop:{frame.get('episode') or 1}"
+        event = f"batch:{task_id}:{run_id}:verification:{occurrence}"
+        member = await enqueue(redis, event, reminder_text(task_id, run_id, deadline))
         await deliver(redis, member)
     except Exception as exc:
         logger.warning(f"采集验证钉钉通知失败：任务 {task_id}，批次 {run_id}，{type(exc).__name__}")

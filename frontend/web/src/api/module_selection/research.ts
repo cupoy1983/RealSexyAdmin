@@ -105,7 +105,7 @@ export interface AssistanceFrame {
 export type AssistanceStatus =
   | (AssistanceFrame & { state: "waiting"; reload_supported?: boolean })
   | {
-      state: "preparing" | "frame_unavailable" | "cooldown" | "closed";
+      state: "preparing" | "frame_unavailable" | "desktop" | "cooldown" | "closed";
       deadline?: number;
       resume_at?: number;
       reload_supported?: boolean;
@@ -155,6 +155,18 @@ const ResearchAPI = {
       method: "post",
       data,
     });
+  },
+  desktop(taskId: number, runId: number) {
+    return request<ApiResponse<{ secret: { window: string; ticket: string } }>>({
+      url: `${RESEARCH_API_PATH}/${taskId}/runs/${runId}/assistance/desktop`,
+      method: "post",
+    });
+  },
+  desktopSocket(taskId: number, runId: number, window: string) {
+    const base = new URL(import.meta.env.VITE_APP_BASE_API || "/api/v1", location.origin);
+    base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+    base.pathname = `${base.pathname.replace(/\/$/, "")}${RESEARCH_API_PATH}/${taskId}/runs/${runId}/assistance/desktop/${window}/viewer`;
+    return base.toString();
   },
   transition(id: number, action: "retry" | "cancel") {
     return request<ApiResponse<ResearchTask>>({

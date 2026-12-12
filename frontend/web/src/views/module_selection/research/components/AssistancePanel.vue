@@ -1,7 +1,25 @@
 <template>
   <ElCard style="margin: 12px 0">
-    <template #header>人工验证</template>
-    <template v-if="frame">
+    <template #header>{{ status?.state === "desktop" ? "等待人工验证" : "人工验证" }}</template>
+    <template v-if="status?.state === 'desktop'">
+      <ElAlert :title="status.message" type="warning" :closable="false" />
+      <p>每次接管最多开放 10 分钟。窗口断开后，可以重新打开同一浏览器。</p>
+      <div
+        v-show="desktopOpen"
+        ref="desktopTarget"
+        style="width: 100%; height: min(70vh, 720px)"
+      ></div>
+      <ElSpace wrap style="margin-top: 12px">
+        <ElButton v-if="!desktopOpen" :loading="opening" @click="openDesktop"
+          >打开实时接管</ElButton
+        >
+        <ElButton v-else @click="closeDesktop">关闭接管窗口</ElButton>
+        <ElButton type="primary" :disabled="busy || !desktopConnected" @click="send('resume')">
+          验证完成，继续采集
+        </ElButton>
+      </ElSpace>
+    </template>
+    <template v-else-if="frame">
       <ElAlert :title="frame.message" type="warning" :closable="false" />
       <p>
         在图片中完成验证，并点击图片内的确认按钮；出现正常商品页面后，点击下方“验证完成，继续采集”。等待截止时间：{{
@@ -58,6 +76,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import type RFB from "@novnc/novnc";
 import ResearchAPI, {
   type AssistanceStatus,
   type AssistanceCommand,
@@ -99,9 +118,53 @@ const text = ref("");
 const busy = ref(false);
 const notice = ref("");
 const showKeyboard = ref(false);
+const desktopTarget = ref<HTMLElement>();
+const desktopOpen = ref(false);
+const desktopConnected = ref(false);
+const opening = ref(false);
+let desktop: RFB | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let stopped = false;
 let fetching = false;
+
+function closeDesktop() {
+  const connection = desktop;
+  desktop = undefined;
+  desktopOpen.value = false;
+  desktopConnected.value = false;
+  connection?.disconnect();
+}
+
+async function openDesktop() {
+  if (!props.runId || !desktopTarget.value || opening.value || desktop) return;
+  opening.value = true;
+  notice.value = "";
+  try {
+    const { default: RemoteFrame } = await import("@novnc/novnc");
+    const response = await ResearchAPI.desktop(props.taskId, props.runId);
+    const { window, ticket } = response.data.data.secret;
+    if (stopped || !desktopTarget.value || status.value?.state !== "desktop") return;
+    const socket = ResearchAPI.desktopSocket(props.taskId, props.runId, window);
+    const connection = new RemoteFrame(desktopTarget.value, socket, { wsProtocols: [ticket] });
+    desktop = connection;
+    desktopOpen.value = true;
+    connection.scaleViewport = true;
+    connection.addEventListener("connect", () => {
+      if (desktop === connection) desktopConnected.value = true;
+    });
+    connection.addEventListener("disconnect", () => {
+      if (desktop !== connection) return;
+      desktop = undefined;
+      desktopOpen.value = false;
+      desktopConnected.value = false;
+      notice.value = "接管已断开。批次仍在等待时，可以重新打开原浏览器。";
+    });
+  } catch {
+    notice.value = "暂时无法打开接管窗口，请稍后重试。";
+  } finally {
+    opening.value = false;
+  }
+}
 
 async function refreshPicture() {
   if (timer) clearTimeout(timer);
@@ -115,7 +178,17 @@ async function refresh() {
   nowSeconds.value = Date.now() / 1000;
   try {
     const response = await ResearchAPI.assistance(props.taskId, props.runId);
-    if (!stopped) status.value = response.data.data.secret;
+    if (!stopped) {
+      const latest = response.data.data.secret;
+      if (
+        status.value?.state === "desktop" &&
+        (latest?.state !== "desktop" || latest.message !== status.value.message)
+      ) {
+        notice.value = "";
+      }
+      status.value = latest;
+      if (status.value?.state !== "desktop") closeDesktop();
+    }
   } catch {
     status.value = null;
     notice.value = "暂时无法取得验证状态，正在重试。";
@@ -126,7 +199,14 @@ async function refresh() {
 }
 
 async function send(action: AssistanceCommand["action"], coordinates?: { x: number; y: number }) {
-  if (!props.runId || busy.value || (action === "reload" ? !canReload.value : !frame.value)) return;
+  const liveResume =
+    status.value?.state === "desktop" && action === "resume" && desktopConnected.value;
+  if (
+    !props.runId ||
+    busy.value ||
+    (!liveResume && (action === "reload" ? !canReload.value : !frame.value))
+  )
+    return;
   busy.value = true;
   notice.value = "";
   try {
@@ -137,10 +217,13 @@ async function send(action: AssistanceCommand["action"], coordinates?: { x: numb
       ...(action === "text" ? { secret: text.value } : {}),
     });
     text.value = "";
-    notice.value = "操作已发送，请等待采集页面刷新。";
+    notice.value = liveResume
+      ? "正在复核商品详情页和配送邮编。"
+      : "操作已发送，请等待采集页面刷新。";
   } catch {
-    notice.value =
-      "操作未被接受。请点“刷新画面”，等新画面出现后再操作；若接管已到期，请等待任务恢复。";
+    notice.value = liveResume
+      ? "复核请求未被接受，请检查接管是否还连接，再重试。"
+      : "操作未被接受。请点“刷新画面”，等新画面出现后再操作；若接管已到期，请等待任务恢复。";
   } finally {
     busy.value = false;
   }
@@ -165,6 +248,7 @@ function clickPage(event: MouseEvent) {
 onMounted(refresh);
 onUnmounted(() => {
   stopped = true;
+  closeDesktop();
   clearTimeout(timer);
   status.value = null;
   text.value = "";

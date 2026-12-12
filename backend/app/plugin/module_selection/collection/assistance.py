@@ -1,6 +1,7 @@
 """只在真人明确操作时处理验证，持续使用当前页面及有效批次。"""
 
 import asyncio
+import re
 import time
 from urllib.parse import urlsplit
 
@@ -9,16 +10,34 @@ import httpx
 from app.plugin.infra.crawler.http import MAX_VERIFICATION_RETRY_AFTER_SECONDS, retry_after_seconds
 from app.plugin.infra.crawler.interactive import frame, interact
 
+from .desktop import relay_display
 from .runtime import CURRENT_GATE, NAVIGATION_COOLDOWN_SECONDS
 
 ASSISTANCE_RETRY_REASON = "assistance_local_error"
 ASSISTANCE_RETRY_SECONDS = 5
 ASSISTANCE_FRAME_TIMEOUT_MS = 12000
+DETAIL_PATH = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:/|$)")
 
 
 def log_local_error(path, phase, error):
     status = f"，HTTP {error.response.status_code}" if isinstance(error, httpx.HTTPStatusError) else ""
     print(f"{path}：人工验证协助异常，阶段 {phase}，{type(error).__name__}{status}。", flush=True)
+
+
+def verification_message(data, expected_postal, *, detail_required, current_url, requested_url):
+    if data.get("blocked"):
+        return "页面仍需要验证，请处理后再点击继续"
+    if expected_postal and expected_postal not in (data.get("delivery") or ""):
+        return f"请在原浏览器确认配送邮编 {expected_postal} 后再点击继续"
+    if detail_required:
+        current = DETAIL_PATH.search(urlsplit(current_url).path)
+        requested = DETAIL_PATH.search(urlsplit(requested_url).path)
+        detail = data.get("detail") or {}
+        if not (current and detail.get("title") and detail.get("asin") == current[1]):
+            return "请在原浏览器打开可正常访问的 Amazon 商品详情页后再点击继续"
+        if requested and current[1] != requested[1]:
+            return f"请打开本批次正在采集的商品 {requested[1]} 后再点击继续"
+    return None
 
 
 class HumanAssistance:
@@ -29,6 +48,8 @@ class HumanAssistance:
         self.outcome = None
         self.retry_reason = None
         self.handler_deadline: asyncio.Timeout | None = None
+        self.live_desktop = getattr(client, "live_desktop", False) is True
+        self.desktop_episode = 0
 
     async def exchange(self, payload=None, *, retry_notice=None):
         body = {"token": self.token}
@@ -62,15 +83,26 @@ class HumanAssistance:
         self.resolved = False
         self.outcome = "timeout"
         deadline, seen = time.monotonic() + self.timeout, set()
+        desktop = None
+        if self.live_desktop:
+            self.desktop_episode += 1
+        last_contact = time.monotonic()
+        timer = self.handler_deadline
+        remaining = None
+        if self.live_desktop and timer is not None and timer.when() is not None:
+            remaining = max(0, timer.when() - asyncio.get_running_loop().time())
+            timer.reschedule(None)
         announced = False
         resume_pending = False
         continued = False
         expected_postal = postal_code or getattr(getattr(browser, "market_request", None), "postal_code", None)
+        detail_required = code in {"captcha", "human_verification"}
         message = (f"请在当前页面确认美国配送邮编 {postal_code}，然后点击继续采集"
-                   if postal_code else "请在当前页面完成人工验证，然后点击继续采集")
+                   if postal_code else "请在原浏览器完成人工验证，打开正常商品详情页后点击继续采集")
         from .service import EXTRACT
 
         previous_navigation = getattr(browser, "navigation_info", {})
+        requested_url = previous_navigation.get("requested_url") or getattr(page, "url", "")
         retry_after = previous_navigation.get("verification_retry_after_seconds") or previous_navigation.get("retry_after_seconds") or 0
 
         def capture_retry_after(response):
@@ -88,11 +120,41 @@ class HumanAssistance:
         if observe:
             page.on("response", capture_retry_after)
         try:
-            while time.monotonic() < deadline:
+            while self.live_desktop or time.monotonic() < deadline:
                 try:
+                    if self.live_desktop and not resume_pending:
+                        phase = "desktop_wait"
+                        if page.is_closed():
+                            raise RuntimeError("原采集浏览器已退出")
+                        if desktop is not None and desktop.done():
+                            result, = await asyncio.gather(desktop, return_exceptions=True)
+                            if isinstance(result, Exception):
+                                log_local_error(self.path, "desktop_connection", result)
+                                message = "实时接管连接失败，请重新打开窗口。原批次仍在等待验证。"
+                            desktop = None
+                        command = await self.publish_status(
+                            "desktop", code, message=message, episode=self.desktop_episode,
+                        )
+                        last_contact = time.monotonic()
+                        if command and command.get("action") == "desktop" and desktop is None:
+                            desktop = asyncio.create_task(
+                                relay_display(self.client.root, self.path, command["window"], command["ticket"])
+                            )
+                        elif command and command.get("action") == "resume":
+                            if desktop:
+                                desktop.cancel()
+                                await asyncio.gather(desktop, return_exceptions=True)
+                                desktop = None
+                            resume_pending = True
+                            continue
+                        elif command and command.get("action") == "stop":
+                            self.outcome = "stopped"
+                            return False
+                        await asyncio.sleep(2)
+                        continue
                     phase = "verify_host"
                     browser.verify_host("https://www.amazon.com/")
-                    if not announced:
+                    if not announced and not self.live_desktop:
                         phase = "announce"
                         await self.publish_status("preparing", code, message="正在准备原验证页面")
                         announced = True
@@ -100,13 +162,16 @@ class HumanAssistance:
                     data = await browser.evaluate(EXTRACT)
                     if resume_pending:
                         resume_pending = False
-                        delivery_matches = expected_postal is None or expected_postal in (data.get("delivery") or "")
-                        if not data.get("blocked") and delivery_matches:
+                        message = verification_message(
+                            data, expected_postal, detail_required=detail_required,
+                            current_url=getattr(page, "url", ""), requested_url=requested_url,
+                        )
+                        if message is None:
                             self.resolved = True
                             self.outcome = "resolved"
                             break
-                        message = ("页面仍需要验证，请处理后再点击继续" if data.get("blocked")
-                                   else f"请在原页面确认配送邮编 {expected_postal} 后再点击继续")
+                        if self.live_desktop:
+                            continue
                     if data.get("blocked") not in {None, "captcha", "human_verification"}:
                         self.outcome = "blocked"
                         return False
@@ -141,7 +206,15 @@ class HumanAssistance:
                     await asyncio.sleep(2)
                 except Exception as error:
                     log_local_error(self.path, phase, error)
+                    if self.live_desktop and phase == "desktop_wait" and isinstance(error, httpx.TransportError):
+                        if time.monotonic() - last_contact < 270:
+                            await asyncio.sleep(ASSISTANCE_RETRY_SECONDS)
+                            continue
                     if phase == "verify_host":
+                        if self.live_desktop:
+                            resume_pending = False
+                            message = "请回到正常的 Amazon 商品详情页，再点击继续采集"
+                            continue
                         self.outcome = "blocked"
                         return False
                     rejected_lease = (
@@ -149,9 +222,8 @@ class HumanAssistance:
                         and error.response.status_code in {401, 403, 404, 409}
                     )
                     retryable = phase == "capture_frame" or self.retry_reason is None
-                    can_retry = (
-                        retryable and not rejected_lease
-                        and time.monotonic() + ASSISTANCE_RETRY_SECONDS < deadline
+                    can_retry = not rejected_lease and retryable and (
+                        self.live_desktop or time.monotonic() + ASSISTANCE_RETRY_SECONDS < deadline
                     )
                     if not can_retry:
                         self.outcome = "local_error"
@@ -182,9 +254,18 @@ class HumanAssistance:
                         except Exception as reload_error:
                             log_local_error(self.path, "human_action", reload_error)
             if self.resolved:
+                if remaining is not None:
+                    timer.reschedule(asyncio.get_running_loop().time() + remaining)
                 await self.cooldown_after_verification(retry_after, code=code)
+                if detail_required and requested_url and requested_url != getattr(page, "url", ""):
+                    await browser.navigate(requested_url)
                 continued = True
         finally:
+            if desktop:
+                desktop.cancel()
+                await asyncio.gather(desktop, return_exceptions=True)
+            if remaining is not None and timer.when() is None:
+                timer.reschedule(asyncio.get_running_loop().time() + remaining)
             if observe:
                 page.remove_listener("response", capture_retry_after)
             try:

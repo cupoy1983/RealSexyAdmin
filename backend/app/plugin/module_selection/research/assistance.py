@@ -6,6 +6,7 @@ import time
 from math import ceil
 
 from .assistance_notification import schedule_verification
+from .desktop import collector_offer, offer, revoke
 from .model import ResearchRunModel
 from .service import ResearchService, conflict, utcnow
 
@@ -30,10 +31,20 @@ class AssistanceService:
         image_key, command_key, deadline_key, status_key = self.keys(task_id, run_id)
         now = time.time()
         if frame.state in {"closed", "cooldown"}:
+            await revoke(self.redis, task_id, run_id)
             await self.redis.delete(image_key, command_key, deadline_key)
             ttl = ceil(max((frame.resume_at or now) - now, 0)) + 600
             await self.redis.set(status_key, frame.model_dump_json(exclude={"image", "frame_id"}), ex=ttl)
             return None
+        if frame.state == "desktop":
+            status = frame.model_dump(exclude={"image", "frame_id"})
+            status["received_at"] = now
+            await self.redis.set(status_key, json.dumps(status), ex=30)
+            schedule_verification(self.redis, status_key, task_id, run_id)
+            command = await self.redis.getdel(command_key)
+            if command:
+                return json.loads(command)
+            return await collector_offer(self.redis, task_id, run_id)
         await self.redis.set(deadline_key, str(now + 600), ex=610, nx=True)
         deadline = float(await self.redis.get(deadline_key))
         if deadline <= now:
@@ -83,7 +94,10 @@ class AssistanceService:
 
     async def command(self, task_id, run_id, data):
         frame = await self.view(task_id, run_id)
-        if data.action == "reload":
+        if frame and frame["state"] == "desktop":
+            if data.action not in {"resume", "stop"}:
+                raise conflict("请在实时窗口中操作浏览器")
+        elif data.action == "reload":
             if not frame or not frame.get("reload_supported") or frame["state"] not in {"waiting", "frame_unavailable"}:
                 raise conflict("原验证页面已无法刷新")
         elif not frame or not data.frame_id or frame.get("frame_id") != data.frame_id or time.time() - frame["received_at"] > 8:
@@ -98,3 +112,9 @@ class AssistanceService:
         )
         if not accepted:
             raise conflict("前一操作尚在处理，请等待页面刷新")
+
+    async def desktop(self, task_id, run_id):
+        status = await self.view(task_id, run_id)
+        if not status or status["state"] != "desktop":
+            raise conflict("当前批次没有等待实时接管")
+        return await offer(self.redis, task_id, run_id)

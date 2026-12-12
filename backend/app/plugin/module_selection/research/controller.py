@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, Path, Query, Security
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Path, Query, Security, WebSocket
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +13,7 @@ from app.modules.system.auth.service import LoginService
 from .assistance import AssistanceService
 from .assistance_notification import notify_batch_issues
 from .assistance_schema import AssistanceCommand
+from .desktop import Peer, relay
 from .maintenance import MaintenanceService
 from .plan import FEATURE, PlanService
 from .products import ProductService
@@ -96,6 +97,17 @@ async def assistance_view(auth: Auth, db: DB, task_id: TaskID, run_id: RunID, re
 async def assistance_command(auth: Auth, db: DB, task_id: TaskID, run_id: RunID, data: AssistanceCommand, redis: Annotated[Redis, Depends(redis_getter)]):
     await AssistanceService(auth, db, redis).command(task_id, run_id, data)
     return SuccessResponse()
+
+
+@ResearchRouter.post("/{task_id}/runs/{run_id}/assistance/desktop", summary="打开本批次的实时接管窗口")
+async def assistance_desktop(auth: Auth, db: DB, task_id: TaskID, run_id: RunID, redis: Annotated[Redis, Depends(redis_getter)]):
+    result = await AssistanceService(auth, db, redis).desktop(task_id, run_id)
+    return SuccessResponse(data={"secret": result})
+
+
+@ResearchRouter.websocket("/{task_id}/runs/{run_id}/assistance/desktop/{window}/{peer}")
+async def assistance_socket(socket: WebSocket, task_id: int, run_id: int, window: str, peer: Peer):
+    await relay(socket, task_id, run_id, window, peer)
 
 
 @ResearchRouter.post("/{task_id}/runs/{run_id}/result", summary="回传不可覆盖的观测批次")

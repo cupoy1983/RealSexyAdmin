@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class AssistanceFrame(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    state: str = Field(pattern=r"^(preparing|waiting|frame_unavailable|cooldown|closed)$")
+    state: str = Field(pattern=r"^(preparing|waiting|frame_unavailable|desktop|cooldown|closed)$")
     code: str = Field(pattern=r"^(captcha|human_verification|delivery_unverified)$")
     frame_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     image: str | None = Field(default=None, max_length=700000)
@@ -14,6 +14,7 @@ class AssistanceFrame(BaseModel):
     message: str = Field(default="等待人工处理", max_length=160)
     resume_at: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     reload_supported: bool = False
+    episode: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def image_format(self):

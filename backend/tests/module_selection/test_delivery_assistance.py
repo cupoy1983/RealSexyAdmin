@@ -136,11 +136,12 @@ async def test_delivery_reload_opens_challenge_assistance(monkeypatch, resolved)
 @pytest.mark.parametrize("second_action", ["resume", "stop"])
 async def test_same_batch_reopens_assistance_after_successful_challenge(monkeypatch, second_action):
     monkeypatch.setattr(module, "frame", AsyncMock(return_value={"frame_id": "a" * 32}))
+    detail = {"blocked": None, "detail": {"asin": "B000000001", "title": "Fixture"}}
     browser = SimpleNamespace(
-        page=object(), verify_host=lambda url: None,
+        page=SimpleNamespace(url="https://www.amazon.com/dp/B000000001"), verify_host=lambda url: None,
         evaluate=AsyncMock(side_effect=[
-            {"blocked": "captcha"}, {"blocked": None},
-            {"blocked": "human_verification"}, {"blocked": None},
+            {"blocked": "captcha"}, detail,
+            {"blocked": "human_verification"}, detail,
         ]),
     )
     helper = HumanAssistance(None, "45/runs/48", "fixture")
@@ -166,10 +167,14 @@ async def test_verified_cooldown_waits_before_resuming_same_browser(monkeypatch,
                                      headers={"retry-after": reply},
                                      request=SimpleNamespace(is_navigation_request=lambda: True)))
 
-    page = SimpleNamespace(main_frame=object(), on=Mock(side_effect=listen), remove_listener=Mock())
+    page = SimpleNamespace(url="https://www.amazon.com/dp/B000000001", main_frame=object(),
+                           on=Mock(side_effect=listen), remove_listener=Mock())
     browser = SimpleNamespace(page=page, verify_host=lambda url: None,
                               navigation_info={"retry_after_seconds": initial},
-                              evaluate=AsyncMock(side_effect=[{"blocked": "captcha"}, {"blocked": None}]))
+                              evaluate=AsyncMock(side_effect=[
+                                  {"blocked": "captcha"},
+                                  {"blocked": None, "detail": {"asin": "B000000001", "title": "Fixture"}},
+                              ]))
     helper = HumanAssistance(None, "45/runs/49", "fixture")
     helper.handler_deadline = Mock(when=Mock(return_value=1000))
 
@@ -203,26 +208,96 @@ async def test_manual_reload_and_continue_use_original_page_and_confirm_postal(m
         url="https://www.amazon.com/s?k=fixture",
         reload=AsyncMock(),
     )
+    original_url = page.url
+
+    def evaluate(_script):
+        return next(snapshots)
+
+    def accept_detail(payload):
+        command = next(commands)
+        if command and command["id"] == "check-right":
+            page.url = "https://www.amazon.com/dp/B000000001"
+        return command
+
+    snapshots = iter([
+        {"blocked": "human_verification"},
+        {"blocked": None, "delivery": "China"},
+        {"blocked": None, "delivery": "China"},
+        {"blocked": None, "delivery": "New York 10001", "detail": {"asin": "B000000001", "title": "Fixture"}},
+    ])
+    commands = iter([
+        None, {"id": "reload", "action": "reload"}, None,
+        {"id": "check-wrong", "action": "resume"}, {"id": "check-right", "action": "resume"}, None,
+    ])
     browser = SimpleNamespace(
         page=page, verify_host=Mock(), record_navigation=Mock(),
         market_request=SimpleNamespace(postal_code="10001"),
-        evaluate=AsyncMock(side_effect=[
-            {"blocked": "human_verification"},
-            {"blocked": None, "delivery": "China"},
-            {"blocked": None, "delivery": "China"},
-            {"blocked": None, "delivery": "New York 10001"},
-        ]),
+        evaluate=AsyncMock(side_effect=evaluate), navigate=AsyncMock(),
     )
     monkeypatch.setattr(module, "frame", AsyncMock(return_value={"frame_id": "a" * 32}))
     monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
     helper = HumanAssistance(None, "75/runs/80", "fixture")
-    helper.exchange = AsyncMock(side_effect=[
-        None, {"id": "reload", "action": "reload"}, None,
-        {"id": "check-wrong", "action": "resume"}, {"id": "check-right", "action": "resume"}, None,
-    ])
+    helper.exchange = AsyncMock(side_effect=accept_detail)
     helper.cooldown_after_verification = AsyncMock()
 
     assert await helper(browser, "human_verification")
     page.reload.assert_awaited_once_with(wait_until="commit", timeout=20000)
     assert "10001" in helper.exchange.await_args_list[4].args[0]["message"]
     helper.cooldown_after_verification.assert_awaited_once_with(0, code="human_verification")
+    browser.navigate.assert_awaited_once_with(original_url)
+
+
+def test_verification_does_not_accept_a_search_page_or_an_unrelated_product():
+    data = {"blocked": None, "delivery": "New York 10001", "detail": {"asin": "B000000001", "title": "Fixture"}}
+    assert "商品详情页" in module.verification_message(
+        data, "10001", detail_required=True, current_url="https://www.amazon.com/s?k=fixture", requested_url="",
+    )
+    assert "B000000002" in module.verification_message(
+        data, "10001", detail_required=True, current_url="https://www.amazon.com/dp/B000000001",
+        requested_url="https://www.amazon.com/dp/B000000002",
+    )
+
+
+async def test_realtime_window_can_reopen_after_its_timeout_without_ending_the_batch(monkeypatch):
+    original_sleep = module.asyncio.sleep
+    first_closed = module.asyncio.Event()
+    relaunched = module.asyncio.Event()
+    started = []
+
+    async def relay(root, path, window, ticket):
+        started.append(window)
+        if window == "first":
+            first_closed.set()
+            return
+        relaunched.set()
+        await module.asyncio.Future()
+
+    async def sleep(_seconds):
+        await original_sleep(0)
+
+    async def exchange(payload=None, **_kwargs):
+        if payload["state"] != "desktop":
+            return None
+        if not started:
+            return {"action": "desktop", "window": "first", "ticket": "first-ticket"}
+        if len(started) == 1 and first_closed.is_set():
+            return {"action": "desktop", "window": "second", "ticket": "second-ticket"}
+        if relaunched.is_set():
+            return {"action": "resume"}
+        return None
+
+    monkeypatch.setattr(module, "relay_display", relay)
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    helper = HumanAssistance(SimpleNamespace(live_desktop=True, root="https://fixture"), "75/runs/80", "fixture", timeout=0)
+    helper.exchange = AsyncMock(side_effect=exchange)
+    helper.cooldown_after_verification = AsyncMock()
+    page = SimpleNamespace(url="https://www.amazon.com/dp/B000000001", is_closed=lambda: False)
+    browser = SimpleNamespace(
+        page=page, verify_host=Mock(),
+        evaluate=AsyncMock(return_value={"blocked": None, "detail": {"asin": "B000000001", "title": "Fixture"}}),
+    )
+
+    assert await module.asyncio.wait_for(helper(browser, "captcha"), timeout=2)
+    assert started == ["first", "second"]
+    browser.evaluate.assert_awaited_once()
+    helper.cooldown_after_verification.assert_awaited_once_with(0, code="captcha")

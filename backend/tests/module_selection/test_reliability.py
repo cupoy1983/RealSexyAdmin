@@ -118,6 +118,7 @@ async def test_assistance_wait_expiry_is_not_verification_success():
 
 async def test_two_screenshot_timeouts_do_not_close_verification_window(monkeypatch):
     page = AsyncMock()
+    page.url = "https://www.amazon.com/dp/B000000001"
     page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
@@ -129,7 +130,7 @@ async def test_two_screenshot_timeouts_do_not_close_verification_window(monkeypa
             {"blocked": "human_verification"},
             {"blocked": "human_verification"},
             {"blocked": "human_verification"},
-            {"blocked": None},
+            {"blocked": None, "detail": {"asin": "B000000001", "title": "Fixture"}},
         ]),
     )
     monkeypatch.setattr("app.plugin.module_selection.collection.assistance.asyncio.sleep", AsyncMock())
@@ -166,12 +167,16 @@ async def test_http_failure_not_mistaken_for_asin_missing():
 
 async def test_verification_resumes_only_after_operator_command(monkeypatch):
     page = AsyncMock()
+    page.url = "https://www.amazon.com/dp/B000000001"
     page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
     page.screenshot.return_value = b"\xff\xd8\xff\xd9"
     browser = SimpleNamespace(page=page, verify_host=lambda url: None,
-                              evaluate=AsyncMock(side_effect=[{"blocked": "human_verification"}, {"blocked": None}]))
+                              evaluate=AsyncMock(side_effect=[
+                                  {"blocked": "human_verification"},
+                                  {"blocked": None, "detail": {"asin": "B000000001", "title": "Fixture"}},
+                              ]))
     assistance = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
     assistance.cooldown_after_verification = AsyncMock()
     assistance.exchange = AsyncMock(side_effect=[None, {"id": "fixture", "action": "resume"}, None])
@@ -211,13 +216,17 @@ async def test_assistance_recovers_frame_after_notification_network_failure(monk
     import httpx
 
     page = AsyncMock()
+    page.url = "https://www.amazon.com/dp/B000000001"
     page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
     page.screenshot.side_effect = [TimeoutError("fixture"), b"jpeg"]
     browser = SimpleNamespace(
         page=page, verify_host=lambda url: None,
-        evaluate=AsyncMock(side_effect=[{"blocked": "captcha"}, {"blocked": "captcha"}, {"blocked": None}]),
+        evaluate=AsyncMock(side_effect=[
+            {"blocked": "captcha"}, {"blocked": "captcha"},
+            {"blocked": None, "detail": {"asin": "B000000001", "title": "Fixture"}},
+        ]),
     )
     helper = HumanAssistance(None, "74/runs/78", "fixture")
     helper.exchange = AsyncMock(side_effect=[
@@ -263,13 +272,17 @@ async def test_expired_lease_does_not_publish_another_assistance_frame(monkeypat
 
 async def test_assistance_retries_read_only_recheck_without_replaying_resume(monkeypatch, capsys):
     page = AsyncMock()
+    page.url = "https://www.amazon.com/dp/B000000001"
     page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
     page.screenshot.return_value = b"jpeg"
     browser = SimpleNamespace(
         page=page, verify_host=lambda url: None,
-        evaluate=AsyncMock(side_effect=[{"blocked": "captcha"}, TimeoutError("private URL"), {"blocked": None}]),
+        evaluate=AsyncMock(side_effect=[
+            {"blocked": "captcha"}, TimeoutError("private URL"),
+            {"blocked": None, "detail": {"asin": "B000000001", "title": "Fixture"}},
+        ]),
     )
     helper = HumanAssistance(None, "74/runs/78", "fixture")
     helper.exchange = AsyncMock(side_effect=[None, {"id": "resume", "action": "resume"}, None, None, None])

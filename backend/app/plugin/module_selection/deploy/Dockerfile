@@ -6,7 +6,7 @@ WORKDIR /opt/collector
 COPY backend/app/plugin/module_selection/deploy/requirements.txt /tmp/collector-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/collector-requirements.txt \
     && python -m playwright install --with-deps chromium \
-    && apt-get update && apt-get install -y --no-install-recommends xvfb xauth \
+    && apt-get update && apt-get install -y --no-install-recommends xvfb xauth x11vnc \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home collector \
     && mkdir -p /data/batches /data/private /backup \

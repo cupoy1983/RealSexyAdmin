@@ -130,7 +130,7 @@ class CollectionResult(BaseModel):
     assistance_outcome: Literal["resolved", "timeout", "local_error", "stopped", "blocked"] | None = None
     protocol_version: Literal[1, 2] = 1
     data_source: Literal["amazon"] = "amazon"
-    engine: Literal["edge", "crawlee"] = "edge"
+    engine: Literal["edge", "crawlee", "playwright"] = "edge"
     request: CollectionRequest
     status: Literal["completed", "partial", "blocked", "failed"] = "failed"
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

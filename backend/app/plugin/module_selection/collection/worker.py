@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import re
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -80,7 +81,8 @@ async def execute(request: CollectionRequest, browser_path: str | None) -> Colle
         )])
     result.finished_at = result.finished_at or datetime.now(UTC)
     result.protocol_version = 2
-    result.engine = "edge" if os.environ.get("SELECTION_ENGINE", "crawlee") == "edge" else "crawlee"
+    if result.engine != "playwright":
+        result.engine = "edge" if os.environ.get("SELECTION_ENGINE", "crawlee") == "edge" else "crawlee"
     return result
 
 
@@ -305,6 +307,10 @@ async def run(args) -> int:
                 raise ValueError("后台尚未支持采集协议 2，请先部署匹配的选品后台版本")
             client.collection_features = (supported.get("data") or {}).get("features", [])
             client.assistance_version = (supported.get("data") or {}).get("assistance_version")
+            client.live_desktop = (
+                engine == "crawlee" and "assistance_desktop_v1" in client.collection_features
+                and bool(os.environ.get("DISPLAY")) and shutil.which("x11vnc") is not None
+            )
             client.reliability_version = (supported.get("data") or {}).get("reliability_version")
             client.retry_reason_codes = (supported.get("data") or {}).get("retry_reason_codes") is True
             while True:

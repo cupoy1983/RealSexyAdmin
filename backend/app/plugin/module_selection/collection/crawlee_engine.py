@@ -1,8 +1,9 @@
-"""由 Crawlee 管理单个批次的浏览器生命周期，复用已验证的 Amazon 解析流程。"""
+"""为单个批次管理浏览器生命周期，复用 Amazon 解析流程。"""
 
 import asyncio
 import os
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from app.plugin.infra.crawler.diagnostics import exception_facts
@@ -15,6 +16,38 @@ from .schema import CollectionIssue, CollectionRequest, CollectionResult
 from .service import EXTRACT, CollectionBlocked, collect, entry_url, snapshot, verify_delivery
 
 SEARCH_READY = "[data-component-type='s-search-result'] h2,#captchacharacters,form[action*='checkpoint'],form[action*='validateCaptcha'],#search .s-no-results"
+
+
+async def run_retained_browser(url, handle, *, prepare, on_error, options):
+    """Own the page until the batch ends, including a paused handler clock."""
+    from playwright.async_api import async_playwright
+
+    from app.plugin.infra.crawler.engine import direct_browser_environment
+
+    async with async_playwright() as playwright:
+        browser = None
+        context = SimpleNamespace(page=None, response=None)
+        try:
+            browser = await playwright.chromium.launch(
+                executable_path=options.executable, headless=False,
+                args=list(options.launch_args), env=direct_browser_environment(),
+            )
+            session = await browser.new_context(locale=options.locale, storage_state=options.storage_state)
+            context.page = await session.new_page()
+            await prepare(context)
+            context.response = await context.page.goto(
+                url, wait_until=options.navigation_wait_until, timeout=options.navigation_timeout_seconds * 1000,
+            )
+            if context.response is not None and context.response.status >= 400:
+                headers = context.response.headers
+                if headers.get("x-amzn-waf-action") != "captcha":
+                    raise NavigationHTTPError(context.response.status, retry_after_seconds(headers.get("retry-after")))
+            return await handle(context)
+        except Exception as error:
+            return await on_error(context, error)
+        finally:
+            if browser:
+                await browser.close()
 
 class NavigationHTTPError(RuntimeError):
     def __init__(self, status_code: int, retry_after=None) -> None:
@@ -299,11 +332,13 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
         )
         return result
 
-    result = await run_browser_job(
+    retains_page = getattr(assistance, "live_desktop", False) is True
+    runner = run_retained_browser if retains_page else run_browser_job
+    result = await runner(
         entry_url(request), handle, prepare=prepare, on_error=failed,
         options=BrowserJobOptions(executable=executable, storage_state=saved_session,
             navigation_wait_until='commit', navigation_timeout_seconds=60,
             handler_timeout_seconds=handler_budget + (MAX_VERIFICATION_RETRY_AFTER_SECONDS if assistance is not None else 0)),
     )
-    result.protocol_version, result.engine = 2, "crawlee"
+    result.protocol_version, result.engine = 2, "playwright" if retains_page else "crawlee"
     return result

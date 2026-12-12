@@ -29,7 +29,7 @@ RunID = Annotated[int, Path(ge=1)]
 @CollectorRouter.get("/capabilities", summary="采集端协议与来源能力")
 async def capabilities(auth: Machine, redis: Cache):
     await record_alive(redis)
-    return SuccessResponse(data={"protocol_versions": [1, 2], "sources": ["amazon"], "markets": ["amazon:US"], "features": [FEATURE, "product_watch_v1"], "lease_seconds": 300, "assistance_version": 1, "reliability_version": 1, "retry_reason_codes": True})
+    return SuccessResponse(data={"protocol_versions": [1, 2], "sources": ["amazon"], "markets": ["amazon:US"], "features": [FEATURE, "product_watch_v1", "assistance_desktop_v1"], "lease_seconds": 300, "assistance_version": 1, "reliability_version": 1, "retry_reason_codes": True})
 
 
 @CollectorRouter.post("/claim", summary="机器凭据领取研究任务")
