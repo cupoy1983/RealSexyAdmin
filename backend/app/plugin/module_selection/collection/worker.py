@@ -211,6 +211,8 @@ async def run_once(client: httpx.AsyncClient, directory: Path, browser_path: str
         result.assistance_requested = bool(assistance and assistance.used)
         result.assistance_resolved = bool(assistance and assistance.resolved)
         result.assistance_outcome = assistance.outcome if assistance and assistance.used else None
+        if assistance and assistance.retry_reason:
+            result.retry_reason = assistance.retry_reason
         # 回传之前先落盘。回传失败也保留可备份的观测，不记录租约或账号令牌。
         output = save_result(directory, result, name)
         if spool:

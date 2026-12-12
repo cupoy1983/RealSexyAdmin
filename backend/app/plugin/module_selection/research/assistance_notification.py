@@ -53,6 +53,9 @@ async def notify_verification(redis, image_key, task_id, run_id):
 async def queue_batch_issues(redis, task_id: int, run_id: int, result: CollectionResult) -> list[str]:
     states = {"failed": "失败", "blocked": "访问受阻", "partial": "部分完成", "completed": "已完成"}
     retry_reason = getattr(result, "retry_reason", None)
+    local_error = result.assistance_outcome == "local_error"
+    if local_error and not retry_reason:
+        retry_reason = "assistance_local_error"
     if not retry_reason and not result.issues and result.status not in {"failed", "partial", "blocked"}:
         return []
     pending = []
@@ -73,7 +76,9 @@ async def queue_batch_issues(redis, task_id: int, run_id: int, result: Collectio
     }
     reasons = "、".join(f"{labels.get(code, code)} × {count}" for code, count in counts.most_common(8))
     completed = sum(product.detail_status == "completed" for product in result.products)
-    title = "选品采集重试结果" if retry_reason else "选品采集异常"
+    if local_error:
+        reasons = f"人工验证协助发生技术错误；{reasons}" if reasons else "人工验证协助发生技术错误"
+    title = "选品采集重试结果" if result.retry_reason else "选品采集异常"
     member = await enqueue(
         redis, f"batch:{task_id}:{run_id}:final",
         f"{title}｜任务 {task_id}，批次 {run_id}，{states[result.status]}\n"

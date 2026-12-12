@@ -78,18 +78,25 @@ def test_real_restrictions_back_off_per_batch_and_survive_restart(tmp_path):
     assert gate.remaining == 60
 
 
-async def test_assistance_capture_error_is_recorded_as_local_failure():
+async def test_assistance_capture_error_is_recorded_as_local_failure(monkeypatch, capsys):
     page = AsyncMock()
     page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
-    page.screenshot.side_effect = TimeoutError("fixture screenshot")
+    monkeypatch.setattr("app.plugin.module_selection.collection.assistance.asyncio.sleep", AsyncMock())
+    page.screenshot.side_effect = TimeoutError("fixture screenshot secret")
     browser = SimpleNamespace(page=page, verify_host=lambda url: None,
                               evaluate=AsyncMock(return_value={"blocked": "human_verification"}))
     helper = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
     helper.exchange = AsyncMock()
     assert not await helper(browser, "human_verification")
     assert helper.outcome == "local_error"
+    assert helper.retry_reason == "assistance_local_error"
+    assert page.screenshot.await_count == 2
+    assert any(call.kwargs.get("retry_notice") == "assistance_local_error" for call in helper.exchange.call_args_list)
+    diagnostics = capsys.readouterr().out
+    assert "1/runs/2" in diagnostics and "capture_frame" in diagnostics and "TimeoutError" in diagnostics
+    assert "fixture screenshot secret" not in diagnostics
 
 
 async def test_assistance_wait_expiry_is_not_verification_success():
@@ -150,3 +157,80 @@ async def test_snapshot_rechecks_after_manual_resolution():
     finally:
         CURRENT_ASSISTANCE.reset(marker)
     callback.assert_awaited_once_with(browser, "captcha")
+
+
+async def test_assistance_recovers_frame_after_notification_network_failure(monkeypatch):
+    import httpx
+
+    page = AsyncMock()
+    page.on, page.remove_listener = Mock(), Mock()
+    page.locator = lambda selector: None
+    page.evaluate.return_value = {"width": 100, "height": 100}
+    page.screenshot.side_effect = [TimeoutError("fixture"), b"jpeg"]
+    browser = SimpleNamespace(
+        page=page, verify_host=lambda url: None,
+        evaluate=AsyncMock(side_effect=[{"blocked": "captcha"}, {"blocked": "captcha"}, {"blocked": None}]),
+    )
+    helper = HumanAssistance(None, "74/runs/78", "fixture")
+    helper.exchange = AsyncMock(side_effect=[
+        httpx.ConnectError("fixture"), None, {"id": "resume", "action": "resume"}, None,
+    ])
+    helper.cooldown_after_verification = AsyncMock()
+    sleep = AsyncMock()
+    monkeypatch.setattr("app.plugin.module_selection.collection.assistance.asyncio.sleep", sleep)
+
+    assert await helper(browser, "captcha")
+    assert helper.resolved and helper.retry_reason == "assistance_local_error"
+    assert helper.exchange.call_args_list[0].kwargs == {"retry_notice": "assistance_local_error"}
+    assert helper.exchange.call_args_list[1].args == ()
+    helper.cooldown_after_verification.assert_awaited_once_with(0)
+    sleep.assert_awaited_once_with(5)
+    page.mouse.click.assert_not_awaited()
+
+
+async def test_expired_lease_does_not_publish_another_assistance_frame(monkeypatch, capsys):
+    import httpx
+
+    page = AsyncMock()
+    page.on, page.remove_listener = Mock(), Mock()
+    page.locator = lambda selector: None
+    page.evaluate.return_value = {"width": 100, "height": 100}
+    page.screenshot.return_value = b"jpeg"
+    browser = SimpleNamespace(page=page, verify_host=lambda url: None,
+                              evaluate=AsyncMock(return_value={"blocked": "captcha"}))
+    helper = HumanAssistance(None, "74/runs/78", "fixture")
+    denied = httpx.Response(409, request=httpx.Request("POST", "https://fixture"))
+    helper.exchange = AsyncMock(side_effect=[httpx.HTTPStatusError("fixture secret", request=denied.request,
+                                                                   response=denied), None])
+    sleep = AsyncMock()
+    monkeypatch.setattr("app.plugin.module_selection.collection.assistance.asyncio.sleep", sleep)
+
+    assert not await helper(browser, "captcha")
+    assert helper.outcome == "local_error" and helper.retry_reason is None
+    assert "publish_frame" in (diagnostics := capsys.readouterr().out) and "HTTP 409" in diagnostics
+    assert "fixture secret" not in diagnostics
+    sleep.assert_not_awaited()
+    page.screenshot.assert_awaited_once()
+
+
+async def test_assistance_retries_read_only_recheck_without_replaying_resume(monkeypatch, capsys):
+    page = AsyncMock()
+    page.on, page.remove_listener = Mock(), Mock()
+    page.locator = lambda selector: None
+    page.evaluate.return_value = {"width": 100, "height": 100}
+    page.screenshot.return_value = b"jpeg"
+    browser = SimpleNamespace(
+        page=page, verify_host=lambda url: None,
+        evaluate=AsyncMock(side_effect=[{"blocked": "captcha"}, TimeoutError("private URL"), {"blocked": None}]),
+    )
+    helper = HumanAssistance(None, "74/runs/78", "fixture")
+    helper.exchange = AsyncMock(side_effect=[{"id": "resume", "action": "resume"}, None, None, None])
+    helper.cooldown_after_verification = AsyncMock()
+    monkeypatch.setattr("app.plugin.module_selection.collection.assistance.asyncio.sleep", AsyncMock())
+
+    assert await helper(browser, "captcha")
+    assert helper.resolved and helper.retry_reason == "assistance_local_error"
+    page.screenshot.assert_awaited_once()
+    page.mouse.click.assert_not_awaited()
+    assert "recheck_verification" in (diagnostics := capsys.readouterr().out)
+    assert "private URL" not in diagnostics

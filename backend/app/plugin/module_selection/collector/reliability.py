@@ -61,6 +61,12 @@ async def deliver(redis, member):
 
 
 async def first_failure(redis, task_id, run_id, reason):
+    if reason == "assistance_local_error":
+        return await enqueue(
+            redis, f"batch:{task_id}:{run_id}:assistance-error",
+            f"选品人工验证协助故障｜任务 {task_id}，批次 {run_id}。"
+            "租约有效时恢复原浏览器的验证画面，仍需人工完成验证。",
+        )
     return await enqueue(
         redis, f"batch:{task_id}:{run_id}:first",
         f"选品采集首次失败｜任务 {task_id}，批次 {run_id}，{reason}。"

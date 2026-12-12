@@ -1607,3 +1607,46 @@ def test_collector_rotation_recovers_interrupted_switch(machine, tmp_path, commi
         assert remaining == [old]
         assert read_credentials(credentials, original["api_url"]) == original
         alert.assert_awaited_once()
+
+
+def test_local_assistance_failure_does_not_pause_daily_plan(research, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from app.plugin.module_selection.research import plan as module
+
+    client, _, _ = research
+    second = client.post("/selection/category/create", json={
+        "code": "second", "name": "Second fixture", "search_keyword": "second fixture",
+    }).json()["data"]["id"]
+    enable_plan(client, category_ids=[1, second])
+    manual = client.post(BASE + "/claim").json()["data"]
+    assert client.post(endpoint(manual), json=result_body(manual)).status_code == 200
+    first = client.post(BASE + "/claim", json=CURSOR_CAPABILITIES).json()["data"]
+    body = result_body(first, status="blocked", issues=[
+        {"stage": "market_context", "code": "human_verification", "message": "Fixture"},
+    ])
+    body["result"].update(
+        products=[], assistance_requested=True, assistance_resolved=False, assistance_outcome="local_error",
+    )
+    saved = client.post(endpoint(first), json=body)
+    assert saved.status_code == 200, saved.text
+    plan = client.get(BASE + "/plan").json()["data"]
+    assert plan["paused_reason"] is None
+    assert next(p for p in plan["subplans"] if p["category_id"] == 1)["next_page"] == 1
+    next_job = client.post(BASE + "/claim", json=CURSOR_CAPABILITIES).json()["data"]
+    assert next_job["request"]["keyword"] == "second fixture"
+    second_result = result_body(next_job, status="completed", search_exhausted=True, next_page=2)
+    second_result["result"]["products"][0].update(asin="A000000002", url="https://www.amazon.com/dp/A000000002")
+    submitted = client.post(endpoint(next_job), json=second_result)
+    assert submitted.status_code == 200, submitted.text
+    assert client.post(BASE + "/claim", json=CURSOR_CAPABILITIES).json()["data"] is None
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=301)
+
+    monkeypatch.setattr(module, "datetime", Later)
+    retried = client.post(BASE + "/claim", json=CURSOR_CAPABILITIES).json()["data"]
+    assert retried["request"]["keyword"] == first["request"]["keyword"]
+    assert retried["request"]["start_page"] == first["request"]["start_page"]

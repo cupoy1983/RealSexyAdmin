@@ -15,6 +15,7 @@ from app.plugin.module_selection.collection.schema import CollectionRequest
 from .model import CollectionPlanModel, DailyProductModel, ResearchRunModel, ResearchTaskModel
 
 FEATURE = "search_cursor_v1"
+ASSISTANCE_DEFER_SECONDS = 300
 BUSINESS_ZONE = ZoneInfo("Asia/Shanghai")
 # These failures retain the trusted search card and are retried by product maintenance.
 RECOVERABLE_DETAIL_CODES = frozenset({"detail_asin_missing", "detail_asin_mismatch", "detail_failed"})
@@ -204,6 +205,8 @@ class PlanService:
             node = categories[child["category_id"]]
             key = child["id"]
             cursor = keyword_cursor(cursors, node["id"], child["keyword"])
+            if cursor.get("assistance_retry_at", 0) > datetime.now(UTC).timestamp():
+                continue
             excluded = list((await self.db.scalars(select(DailyProductModel.product_id).where(
                 DailyProductModel.platform == "amazon", DailyProductModel.business_day == day,
             ).order_by(DailyProductModel.product_id))).all())
@@ -256,6 +259,23 @@ class PlanService:
             and len(result.issues) == 1 and result.issues[0].stage == "worker"
             and result.issues[0].code == "process_interrupted"
         ):
+            return
+        local_assistance_failure = (
+            result.status in {"blocked", "partial"}
+            and result.assistance_requested
+            and not result.assistance_resolved
+            and result.assistance_outcome == "local_error"
+            and bool(result.issues)
+            and all(issue.code in {"captcha", "human_verification"} for issue in result.issues)
+        )
+        if local_assistance_failure:
+            if task.origin != "automatic" or task.plan_day != plan.cursor_day or task.plan_day != business_day():
+                return
+            cursors = dict(plan.cursors)
+            key = subplan_key(task.category_id, task.request["keyword"])
+            cursor = keyword_cursor(cursors, task.category_id, task.request["keyword"])
+            cursors[key] = {**cursor, "assistance_retry_at": int(datetime.now(UTC).timestamp()) + ASSISTANCE_DEFER_SECONDS}
+            plan.cursors = cursors
             return
         can_continue = result.status == "completed" or can_continue_after_detail_failures(result)
         if not can_continue:
