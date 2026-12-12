@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from fakeredis.aioredis import FakeRedis
 from fastapi import WebSocketDisconnect
 
+from app.plugin.module_selection.collection.desktop import desktop_url
 from app.plugin.module_selection.research.desktop import (
     active_key,
     collector_offer,
@@ -39,6 +40,15 @@ class TestPeer:
 
     async def close(self, code=1000):
         self.closed = code
+
+
+def test_collector_reuses_its_existing_private_api_prefix():
+    assert desktop_url("https://worker.fixture/api/v1/selection/collector/", "1/runs/2", "window") == (
+        "wss://worker.fixture/api/v1/selection/collector/1/runs/2/assistance/desktop/window"
+    )
+    assert desktop_url("https://legacy.fixture/api/v1/selection/research-task/", "1/runs/2", "window") == (
+        "wss://legacy.fixture/api/v1/selection/research-task/1/runs/2/assistance/desktop/window/collector"
+    )
 
 
 async def test_batch_scoped_one_use_tickets_and_reconnect():

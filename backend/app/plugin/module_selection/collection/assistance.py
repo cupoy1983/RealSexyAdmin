@@ -138,7 +138,7 @@ class HumanAssistance:
                         last_contact = time.monotonic()
                         if command and command.get("action") == "desktop" and desktop is None:
                             desktop = asyncio.create_task(
-                                relay_display(self.client.root, self.path, command["window"], command["ticket"])
+                                relay_display(str(self.client.base_url), self.path, command["window"], command["ticket"])
                             )
                         elif command and command.get("action") == "resume":
                             if desktop:

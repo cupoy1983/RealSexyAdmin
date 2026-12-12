@@ -7,12 +7,19 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 
+def desktop_url(root: str, path: str, window: str) -> str:
+    endpoint = urlsplit(root)
+    prefix = endpoint.path.rstrip("/")
+    is_machine_path = prefix.endswith("/selection/collector")
+    suffix = "" if is_machine_path else "/collector"
+    return urlunsplit(("wss" if endpoint.scheme == "https" else "ws", endpoint.netloc,
+                       f"{prefix}/{path}/assistance/desktop/{window}{suffix}", "", ""))
+
+
 async def relay_display(root: str, path: str, window: str, ticket: str) -> None:
     from websockets.asyncio.client import connect
 
-    root_url = urlsplit(root)
-    url = urlunsplit(("wss" if root_url.scheme == "https" else "ws", root_url.netloc,
-                      f"{root_url.path.rstrip('/')}/selection/research-task/{path}/assistance/desktop/{window}/collector", "", ""))
+    url = desktop_url(root, path, window)
     with tempfile.TemporaryDirectory(prefix="selection-vnc-") as directory:
         endpoint = str(Path(directory) / "rfb")
         process = await asyncio.create_subprocess_exec(

@@ -288,7 +288,7 @@ async def test_realtime_window_can_reopen_after_its_timeout_without_ending_the_b
 
     monkeypatch.setattr(module, "relay_display", relay)
     monkeypatch.setattr(module.asyncio, "sleep", sleep)
-    helper = HumanAssistance(SimpleNamespace(live_desktop=True, root="https://fixture"), "75/runs/80", "fixture", timeout=0)
+    helper = HumanAssistance(SimpleNamespace(live_desktop=True, base_url="https://fixture/selection/collector/"), "75/runs/80", "fixture", timeout=0)
     helper.exchange = AsyncMock(side_effect=exchange)
     helper.cooldown_after_verification = AsyncMock()
     page = SimpleNamespace(url="https://www.amazon.com/dp/B000000001", is_closed=lambda: False)

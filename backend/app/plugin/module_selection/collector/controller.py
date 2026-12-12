@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, Path, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Path, Request, WebSocket
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,7 @@ from app.core.dependencies import db_getter, redis_getter
 from app.core.router_class import OperationLogRoute
 from app.plugin.module_selection.research.assistance import AssistanceService
 from app.plugin.module_selection.research.assistance_notification import queue_batch_issues
+from app.plugin.module_selection.research.desktop import relay
 from app.plugin.module_selection.research.plan import FEATURE
 from app.plugin.module_selection.research.schema import ClaimSchema, LeaseSchema, ResultSubmitSchema
 from app.plugin.module_selection.research.service import ResearchService
@@ -50,6 +51,12 @@ async def heartbeat(auth: Machine, db: DB, task_id: TaskID, run_id: RunID, data:
         background.add_task(deliver, redis, member)
     command = await AssistanceService(auth, db, redis).publish(task_id, run_id, data.secret) if data.secret else None
     return SuccessResponse(data={"secret": command})
+
+
+@CollectorRouter.websocket("/{task_id}/runs/{run_id}/assistance/desktop/{window}")
+async def desktop_socket(socket: WebSocket, task_id: int, run_id: int, window: str):
+    # The Collector receives its one-time ticket through an authenticated lease heartbeat.
+    await relay(socket, task_id, run_id, window, "collector")
 
 
 @CollectorRouter.post("/{task_id}/runs/{run_id}/result", summary="机器凭据回传采集结果")
