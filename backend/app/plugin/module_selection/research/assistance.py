@@ -117,4 +117,4 @@ class AssistanceService:
         status = await self.view(task_id, run_id)
         if not status or status["state"] != "desktop":
             raise conflict("当前批次没有等待实时接管")
-        return await offer(self.redis, task_id, run_id)
+        return await offer(self.redis, task_id, run_id, http_transport=status.get("http_transport", False))

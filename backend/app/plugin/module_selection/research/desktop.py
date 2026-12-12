@@ -11,6 +11,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 
+from .assistance_schema import DesktopPacket
 from .service import conflict
 
 WINDOW_SECONDS = 600
@@ -28,7 +29,7 @@ async def revoke(redis: Redis, task_id: int, run_id: int) -> None:
     await redis.delete(active_key(task_id, run_id))
 
 
-async def offer(redis: Redis, task_id: int, run_id: int) -> dict:
+async def offer(redis: Redis, task_id: int, run_id: int, *, http_transport: bool = False) -> dict:
     active = active_key(task_id, run_id)
     window = secrets.token_hex(16)
     viewer = f"selection.{secrets.token_hex(32)}"
@@ -38,7 +39,10 @@ async def offer(redis: Redis, task_id: int, run_id: int) -> dict:
     try:
         async with redis.pipeline() as transaction:
             transaction.set(f"{active}:{window}:viewer", viewer, ex=TICKET_SECONDS)
-            transaction.set(f"{active}:{window}:collector", collector, ex=TICKET_SECONDS)
+            if http_transport:
+                transaction.set(f"{active}:{window}:http", collector, ex=WINDOW_SECONDS + TICKET_SECONDS)
+            else:
+                transaction.set(f"{active}:{window}:collector", collector, ex=TICKET_SECONDS)
             transaction.set(f"{active}:{window}:launch", collector, ex=TICKET_SECONDS)
             await transaction.execute()
     except Exception:
@@ -74,6 +78,37 @@ async def update_if_current(redis: Redis, key: str, expected: str, *, ttl: int |
             return False
 
 
+async def exchange_http(redis: Redis, task_id: int, run_id: int, window: str, packet: DesktopPacket) -> str | None:
+    active = active_key(task_id, run_id)
+    if not WINDOW.fullmatch(window) or await redis.get(active) != window:
+        raise conflict("实时接管窗口已关闭")
+    channel = f"{active}:{window}"
+    ticket = await redis.get(f"{channel}:http")
+    if not ticket or not secrets.compare_digest(ticket, packet.ticket):
+        raise conflict("实时接管窗口授权无效")
+    if packet.action == "open":
+        if not await redis.set(f"{channel}:connected", "1", ex=WINDOW_SECONDS, nx=True):
+            raise conflict("实时接管窗口已连接")
+    elif packet.action == "close":
+        await update_if_current(redis, active, window)
+    elif not await redis.get(f"{channel}:connected"):
+        raise conflict("实时接管尚未连接")
+    elif packet.action == "receive":
+        message = await redis.blpop(f"{channel}:input", timeout=1)
+        if message and await redis.get(active) == window:
+            return message[1]
+    else:
+        try:
+            data = base64.b64decode(packet.data or "", validate=True)
+        except ValueError:
+            raise conflict("实时接管帧编码无效") from None
+        if not data or len(data) > 64 * 1024:
+            raise conflict("实时接管帧长度无效")
+        if not await redis.publish(f"{channel}:viewer", packet.data):
+            raise conflict("实时接管客户端已断开")
+    return None
+
+
 async def relay(socket: WebSocket, task_id: int, run_id: int, window: str, peer: Peer) -> None:
     """Pair the authenticated viewer and Collector across backend processes."""
     redis: Redis = socket.app.state.redis
@@ -88,6 +123,7 @@ async def relay(socket: WebSocket, task_id: int, run_id: int, window: str, peer:
         return
 
     channel = f"{active}:{window}"
+    http_transport = peer == "viewer" and bool(await redis.exists(f"{channel}:http"))
     other = "viewer" if peer == "collector" else "collector"
     incoming, outgoing = f"{channel}:{peer}", f"{channel}:{other}"
     async with redis.pubsub() as stream:
@@ -119,7 +155,16 @@ async def relay(socket: WebSocket, task_id: int, run_id: int, window: str, peer:
                 data = await socket.receive_bytes()
                 if len(data) > 1024 * 1024 or await redis.get(active) != window:
                     return
-                if not await redis.publish(outgoing, base64.b64encode(data)):
+                encoded = base64.b64encode(data)
+                if http_transport:
+                    queue = f"{channel}:input"
+                    if await redis.llen(queue) >= 128:
+                        return
+                    async with redis.pipeline() as transaction:
+                        transaction.rpush(queue, encoded)
+                        transaction.expire(queue, TICKET_SECONDS)
+                        await transaction.execute()
+                elif not await redis.publish(outgoing, encoded):
                     return
 
         tasks = [asyncio.create_task(from_peer()), asyncio.create_task(to_peer())]

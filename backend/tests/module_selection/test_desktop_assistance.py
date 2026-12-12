@@ -1,13 +1,16 @@
 import asyncio
+import base64
 from types import SimpleNamespace
 
 from fakeredis.aioredis import FakeRedis
 from fastapi import WebSocketDisconnect
 
 from app.plugin.module_selection.collection.desktop import desktop_url
+from app.plugin.module_selection.research.assistance_schema import DesktopPacket
 from app.plugin.module_selection.research.desktop import (
     active_key,
     collector_offer,
+    exchange_http,
     offer,
     relay,
     update_if_current,
@@ -42,10 +45,7 @@ class TestPeer:
         self.closed = code
 
 
-def test_collector_reuses_its_existing_private_api_prefix():
-    assert desktop_url("https://worker.fixture/api/v1/selection/collector/", "1/runs/2", "window") == (
-        "wss://worker.fixture/api/v1/selection/collector/1/runs/2/assistance/desktop/window"
-    )
+def test_interactive_research_session_can_use_websocket_transport():
     assert desktop_url("https://legacy.fixture/api/v1/selection/research-task/", "1/runs/2", "window") == (
         "wss://legacy.fixture/api/v1/selection/research-task/1/runs/2/assistance/desktop/window/collector"
     )
@@ -84,3 +84,26 @@ async def test_batch_scoped_one_use_tickets_and_reconnect():
         assert second["window"] != first["window"]
         assert not await update_if_current(redis, active_key(1, 2), first["window"])
         assert await redis.get(active_key(1, 2)) == second["window"]
+
+
+async def test_machine_http_packets_reuse_public_viewer_and_allow_reconnect():
+    async with FakeRedis(decode_responses=True) as redis, asyncio.timeout(5):
+        first = await offer(redis, 1, 2, http_transport=True)
+        viewer = TestPeer(redis, first["ticket"])
+        task = asyncio.create_task(relay(viewer, 1, 2, first["window"], "viewer"))
+        await viewer.accepted.wait()
+        machine = await collector_offer(redis, 1, 2)
+
+        async def packet(action, data=None):
+            value = DesktopPacket(ticket=machine["ticket"], action=action, data=data)
+            return await exchange_http(redis, 1, 2, first["window"], value)
+
+        await packet("open")
+        await packet("send", base64.b64encode(b"RFB frame").decode())
+        assert await viewer.written.get() == b"RFB frame"
+        await viewer.read.put(b"keyboard event")
+        assert base64.b64decode(await packet("receive")) == b"keyboard event"
+        await packet("close")
+        await task
+        second = await offer(redis, 1, 2, http_transport=True)
+        assert second["window"] != first["window"]

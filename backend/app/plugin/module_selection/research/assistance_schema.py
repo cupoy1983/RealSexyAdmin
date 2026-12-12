@@ -1,4 +1,5 @@
 import base64
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -15,6 +16,7 @@ class AssistanceFrame(BaseModel):
     resume_at: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     reload_supported: bool = False
     episode: int | None = Field(default=None, ge=1)
+    http_transport: bool = False
 
     @model_validator(mode="after")
     def image_format(self):
@@ -41,3 +43,15 @@ class AssistanceCommand(BaseModel):
     x: int | None = Field(default=None, ge=0, le=4095)
     y: int | None = Field(default=None, ge=0, le=2159)
     secret: str | None = Field(default=None, max_length=256)
+
+
+class DesktopPacket(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["open", "send", "receive", "close"]
+    ticket: str = Field(pattern=r"^selection\.[a-f0-9]{64}$")
+    data: str | None = Field(default=None, max_length=87500)
+
+
+class DesktopExchange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    secret: DesktopPacket

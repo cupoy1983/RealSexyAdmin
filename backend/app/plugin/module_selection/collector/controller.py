@@ -1,6 +1,7 @@
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, Path, Request, WebSocket
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Path, Request
+from fastapi.routing import APIRoute
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +11,8 @@ from app.core.dependencies import db_getter, redis_getter
 from app.core.router_class import OperationLogRoute
 from app.plugin.module_selection.research.assistance import AssistanceService
 from app.plugin.module_selection.research.assistance_notification import queue_batch_issues
-from app.plugin.module_selection.research.desktop import relay
+from app.plugin.module_selection.research.assistance_schema import DesktopExchange
+from app.plugin.module_selection.research.desktop import exchange_http
 from app.plugin.module_selection.research.plan import FEATURE
 from app.plugin.module_selection.research.schema import ClaimSchema, LeaseSchema, ResultSubmitSchema
 from app.plugin.module_selection.research.service import ResearchService
@@ -53,10 +55,14 @@ async def heartbeat(auth: Machine, db: DB, task_id: TaskID, run_id: RunID, data:
     return SuccessResponse(data={"secret": command})
 
 
-@CollectorRouter.websocket("/{task_id}/runs/{run_id}/assistance/desktop/{window}")
-async def desktop_socket(socket: WebSocket, task_id: int, run_id: int, window: str):
-    # The Collector receives its one-time ticket through an authenticated lease heartbeat.
-    await relay(socket, task_id, run_id, window, "collector")
+async def desktop_exchange(auth: Machine, redis: Cache, task_id: TaskID, run_id: RunID, window: str, data: DesktopExchange):
+    return SuccessResponse(data={"secret": await exchange_http(redis, task_id, run_id, window, data.secret)})
+
+
+CollectorRouter.add_api_route(
+    "/{task_id}/runs/{run_id}/assistance/desktop/{window}", desktop_exchange,
+    methods=["POST"], summary="传输本批次的实时接管数据", route_class_override=APIRoute,
+)
 
 
 @CollectorRouter.post("/{task_id}/runs/{run_id}/result", summary="机器凭据回传采集结果")
