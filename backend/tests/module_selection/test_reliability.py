@@ -79,21 +79,31 @@ def test_real_restrictions_back_off_per_batch_and_survive_restart(tmp_path):
 
 
 async def test_assistance_capture_error_is_recorded_as_local_failure(monkeypatch, capsys):
+    from app.plugin.module_selection.collection import assistance as module
+
     page = AsyncMock()
     page.on, page.remove_listener = Mock(), Mock()
     page.locator = lambda selector: None
     page.evaluate.return_value = {"width": 100, "height": 100}
-    monkeypatch.setattr("app.plugin.module_selection.collection.assistance.asyncio.sleep", AsyncMock())
+    now = 0
+
+    async def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(module.asyncio, "sleep", advance)
     page.screenshot.side_effect = TimeoutError("fixture screenshot secret")
     browser = SimpleNamespace(page=page, verify_host=lambda url: None,
                               evaluate=AsyncMock(return_value={"blocked": "human_verification"}))
-    helper = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
-    helper.exchange = AsyncMock()
+    helper = HumanAssistance(None, "1/runs/2", "fixture-lease-token", timeout=20)
+    helper.exchange = AsyncMock(return_value=None)
     assert not await helper(browser, "human_verification")
     assert helper.outcome == "local_error"
     assert helper.retry_reason == "assistance_local_error"
-    assert page.screenshot.await_count == 2
-    assert any(call.kwargs.get("retry_notice") == "assistance_local_error" for call in helper.exchange.call_args_list)
+    assert page.screenshot.await_count == 4
+    assert sum(call.kwargs.get("retry_notice") == "assistance_local_error"
+               for call in helper.exchange.call_args_list) == 1
     diagnostics = capsys.readouterr().out
     assert "1/runs/2" in diagnostics and "capture_frame" in diagnostics and "TimeoutError" in diagnostics
     assert "fixture screenshot secret" not in diagnostics
@@ -104,6 +114,44 @@ async def test_assistance_wait_expiry_is_not_verification_success():
     helper.exchange = AsyncMock()
     assert not await helper(SimpleNamespace(page=object()), "captcha")
     assert helper.outcome == "timeout" and not helper.resolved
+
+
+async def test_two_screenshot_timeouts_do_not_close_verification_window(monkeypatch):
+    page = AsyncMock()
+    page.on, page.remove_listener = Mock(), Mock()
+    page.locator = lambda selector: None
+    page.evaluate.return_value = {"width": 100, "height": 100}
+    page.screenshot.side_effect = [TimeoutError(), TimeoutError(), b"jpeg"]
+    browser = SimpleNamespace(
+        page=page,
+        verify_host=lambda url: None,
+        evaluate=AsyncMock(side_effect=[
+            {"blocked": "human_verification"},
+            {"blocked": "human_verification"},
+            {"blocked": "human_verification"},
+            {"blocked": None},
+        ]),
+    )
+    monkeypatch.setattr("app.plugin.module_selection.collection.assistance.asyncio.sleep", AsyncMock())
+    helper = HumanAssistance(None, "75/runs/80", "fixture")
+    helper.cooldown_after_verification = AsyncMock()
+
+    async def exchange(payload=None, *, retry_notice=None):
+        if payload and payload["state"] == "waiting":
+            return {"id": "resume", "action": "resume"}
+
+    helper.exchange = AsyncMock(side_effect=exchange)
+
+    assert await helper(browser, "human_verification")
+    assert page.screenshot.await_count == 3
+    assert all(call.kwargs["timeout"] == 12000 for call in page.screenshot.await_args_list)
+    waiting = [call.args[0] for call in helper.exchange.call_args_list
+               if call.args and call.args[0]["state"] == "waiting"]
+    assert len(waiting) == 1 and waiting[0]["image"]
+    assert [call.args[0]["state"] for call in helper.exchange.call_args_list if call.args] == [
+        "preparing", "frame_unavailable", "frame_unavailable", "waiting", "closed",
+    ]
+    helper.cooldown_after_verification.assert_awaited_once_with(0, code="human_verification")
 
 
 async def test_http_failure_not_mistaken_for_asin_missing():
@@ -126,7 +174,7 @@ async def test_verification_resumes_only_after_operator_command(monkeypatch):
                               evaluate=AsyncMock(side_effect=[{"blocked": "human_verification"}, {"blocked": None}]))
     assistance = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
     assistance.cooldown_after_verification = AsyncMock()
-    assistance.exchange = AsyncMock(side_effect=[{"id": "fixture", "action": "resume"}, None])
+    assistance.exchange = AsyncMock(side_effect=[None, {"id": "fixture", "action": "resume"}, None])
     assert await assistance(browser, "human_verification")
     page.mouse.click.assert_not_awaited()
     assert assistance.exchange.call_args_list[-1].args[0]["state"] == "closed"
@@ -142,7 +190,7 @@ async def test_operator_cannot_resume_still_blocked_page(monkeypatch):
     page.screenshot.return_value = b"\xff\xd8\xff\xd9"
     browser = SimpleNamespace(page=page, verify_host=lambda url: None, evaluate=AsyncMock(return_value={"blocked": "captcha"}))
     assistance = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
-    assistance.exchange = AsyncMock(side_effect=[{"id": "fixture1", "action": "resume"}, {"id": "fixture2", "action": "stop"}, None])
+    assistance.exchange = AsyncMock(side_effect=[None, {"id": "fixture1", "action": "resume"}, {"id": "fixture2", "action": "stop"}, None])
     monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
     assert not await assistance(browser, "captcha")
     page.mouse.click.assert_not_awaited()
@@ -173,7 +221,7 @@ async def test_assistance_recovers_frame_after_notification_network_failure(monk
     )
     helper = HumanAssistance(None, "74/runs/78", "fixture")
     helper.exchange = AsyncMock(side_effect=[
-        httpx.ConnectError("fixture"), None, {"id": "resume", "action": "resume"}, None,
+        None, httpx.ConnectError("fixture"), None, {"id": "resume", "action": "resume"}, None,
     ])
     helper.cooldown_after_verification = AsyncMock()
     sleep = AsyncMock()
@@ -181,9 +229,9 @@ async def test_assistance_recovers_frame_after_notification_network_failure(monk
 
     assert await helper(browser, "captcha")
     assert helper.resolved and helper.retry_reason == "assistance_local_error"
-    assert helper.exchange.call_args_list[0].kwargs == {"retry_notice": "assistance_local_error"}
-    assert helper.exchange.call_args_list[1].args == ()
-    helper.cooldown_after_verification.assert_awaited_once_with(0)
+    assert helper.exchange.call_args_list[1].kwargs == {"retry_notice": "assistance_local_error"}
+    assert helper.exchange.call_args_list[2].args[0]["state"] == "frame_unavailable"
+    helper.cooldown_after_verification.assert_awaited_once_with(0, code="captcha")
     sleep.assert_awaited_once_with(5)
     page.mouse.click.assert_not_awaited()
 
@@ -200,7 +248,7 @@ async def test_expired_lease_does_not_publish_another_assistance_frame(monkeypat
                               evaluate=AsyncMock(return_value={"blocked": "captcha"}))
     helper = HumanAssistance(None, "74/runs/78", "fixture")
     denied = httpx.Response(409, request=httpx.Request("POST", "https://fixture"))
-    helper.exchange = AsyncMock(side_effect=[httpx.HTTPStatusError("fixture secret", request=denied.request,
+    helper.exchange = AsyncMock(side_effect=[None, httpx.HTTPStatusError("fixture secret", request=denied.request,
                                                                    response=denied), None])
     sleep = AsyncMock()
     monkeypatch.setattr("app.plugin.module_selection.collection.assistance.asyncio.sleep", sleep)
@@ -224,7 +272,7 @@ async def test_assistance_retries_read_only_recheck_without_replaying_resume(mon
         evaluate=AsyncMock(side_effect=[{"blocked": "captcha"}, TimeoutError("private URL"), {"blocked": None}]),
     )
     helper = HumanAssistance(None, "74/runs/78", "fixture")
-    helper.exchange = AsyncMock(side_effect=[{"id": "resume", "action": "resume"}, None, None, None])
+    helper.exchange = AsyncMock(side_effect=[None, {"id": "resume", "action": "resume"}, None, None, None])
     helper.cooldown_after_verification = AsyncMock()
     monkeypatch.setattr("app.plugin.module_selection.collection.assistance.asyncio.sleep", AsyncMock())
 

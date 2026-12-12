@@ -102,9 +102,19 @@ export interface AssistanceFrame {
   code: string;
 }
 
+export type AssistanceStatus =
+  | (AssistanceFrame & { state: "waiting"; reload_supported?: boolean })
+  | {
+      state: "preparing" | "frame_unavailable" | "cooldown" | "closed";
+      deadline?: number;
+      resume_at?: number;
+      reload_supported?: boolean;
+      message: string;
+    };
+
 export interface AssistanceCommand {
-  action: "click" | "text" | "enter" | "backspace" | "tab" | "resume" | "stop";
-  frame_id: string;
+  action: "click" | "text" | "enter" | "backspace" | "tab" | "resume" | "stop" | "reload";
+  frame_id?: string;
   x?: number;
   y?: number;
   secret?: string;
@@ -135,7 +145,7 @@ const ResearchAPI = {
     return request<ApiResponse<ResearchTask>>({ url: `${RESEARCH_API_PATH}/detail/${id}` });
   },
   assistance(taskId: number, runId: number) {
-    return request<ApiResponse<{ secret: AssistanceFrame | null }>>({
+    return request<ApiResponse<{ secret: AssistanceStatus | null }>>({
       url: `${RESEARCH_API_PATH}/${taskId}/runs/${runId}/assistance`,
     });
   },

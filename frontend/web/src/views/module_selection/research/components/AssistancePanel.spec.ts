@@ -33,6 +33,7 @@ beforeEach(() => {
     data: {
       data: {
         secret: {
+          state: "waiting",
           frame_id: "a".repeat(32),
           image: "fixture",
           width: 100,
@@ -86,16 +87,46 @@ describe("采集端人工接管", () => {
     expect(api.assistance).toHaveBeenCalledTimes(1);
   });
 
-  it("批次失效后清除旧截图并停止轮询", async () => {
+  it("临时读取失败时清除旧截图并继续轮询", async () => {
     const wrapper = open();
     await flushPromises();
     api.assistance.mockRejectedValueOnce(new Error("expired"));
     await vi.advanceTimersByTimeAsync(2000);
     await flushPromises();
     expect(wrapper.find("img").exists()).toBe(false);
-    expect(wrapper.text()).toContain("批次已结束");
-    await vi.advanceTimersByTimeAsync(6000);
-    expect(api.assistance).toHaveBeenCalledTimes(2);
+    expect(wrapper.text()).toContain("正在重试");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.assistance).toHaveBeenCalledTimes(3);
+    expect(wrapper.find("img").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("截图失败时仍能手动刷新原页面，冷却期间只显示继续时间", async () => {
+    api.assistance.mockResolvedValueOnce({
+      data: {
+        data: {
+          secret: {
+            state: "frame_unavailable",
+            message: "画面暂不可用",
+            reload_supported: true,
+          },
+        },
+      },
+    });
+    const wrapper = open();
+    await flushPromises();
+    expect(wrapper.find("img").exists()).toBe(false);
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "刷新 Amazon 页面")!
+      .trigger("click");
+    expect(api.control).toHaveBeenCalledWith(1, 2, { action: "reload" });
+    api.assistance.mockResolvedValueOnce({
+      data: { data: { secret: { state: "cooldown", resume_at: 1800000000 } } },
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(wrapper.text()).toContain("自动继续同一批次");
+    expect(wrapper.text()).not.toContain("刷新 Amazon 页面");
     wrapper.unmount();
   });
 });

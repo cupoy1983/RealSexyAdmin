@@ -4,9 +4,9 @@ import base64
 from uuid import uuid4
 
 
-async def frame(page, mask_selector="input[type=password],input[type=email]"):
+async def frame(page, mask_selector="input[type=password],input[type=email]", *, timeout_ms=5000):
     viewport = await page.evaluate("({width:innerWidth,height:innerHeight})")
-    image = await page.screenshot(type="jpeg", quality=55, full_page=False, scale="css", timeout=5000,
+    image = await page.screenshot(type="jpeg", quality=55, full_page=False, scale="css", timeout=timeout_ms,
                                   mask=[page.locator(mask_selector)])
     if len(image) > 512000:
         raise ValueError("人工接管截图超过大小限制")

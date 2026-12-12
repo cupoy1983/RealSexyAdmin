@@ -37,6 +37,7 @@ async def notify_verification(redis, image_key, task_id, run_id):
         now = time.time()
         if (
             frame["code"] not in {"captcha", "human_verification"}
+            or frame.get("state") not in {"preparing", "waiting", "frame_unavailable"}
             or now - frame["received_at"] > 8
             or frame["deadline"] <= now
         ):

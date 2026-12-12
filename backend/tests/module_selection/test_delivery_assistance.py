@@ -60,7 +60,7 @@ async def test_operator_resume_cannot_accept_wrong_delivery(monkeypatch, confirm
     commands = [{"id": "resume", "action": "resume"}]
     if not confirmed:
         commands.append({"id": "stop", "action": "stop"})
-    helper.exchange = AsyncMock(side_effect=[*commands, None])
+    helper.exchange = AsyncMock(side_effect=[None, *commands, None])
     monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
     assert await helper(browser, "delivery_unverified", postal_code="10001") is confirmed
     assert helper.resolved is confirmed
@@ -80,7 +80,7 @@ async def test_verification_masks_promotional_header_without_hiding_delivery_con
     browser = SimpleNamespace(page=object(), verify_host=lambda url: None,
                               evaluate=AsyncMock(return_value={"blocked": "human_verification"}))
     helper = HumanAssistance(None, "1/runs/2", "fixture-lease-token")
-    helper.exchange = AsyncMock(side_effect=[{"id": "stop", "action": "stop"}, None])
+    helper.exchange = AsyncMock(side_effect=[None, {"id": "stop", "action": "stop"}, None])
     assert await helper(browser, "human_verification", postal_code=postal_code) is False
     selectors = capture.await_args.args[1].split(",")
     assert ("#navbar" in selectors) is (postal_code is None)
@@ -146,14 +146,14 @@ async def test_same_batch_reopens_assistance_after_successful_challenge(monkeypa
     helper = HumanAssistance(None, "45/runs/48", "fixture")
     helper.cooldown_after_verification = AsyncMock()
     helper.exchange = AsyncMock(side_effect=[
-        {"id": "first", "action": "resume"}, None,
-        {"id": "second", "action": second_action}, None,
+        None, {"id": "first", "action": "resume"}, None,
+        None, {"id": "second", "action": second_action}, None,
     ])
     assert await helper(browser, "captcha") is True
     assert await helper(browser, "human_verification") is (second_action == "resume")
     assert helper.used and helper.resolved is (second_action == "resume")
     assert [call.args[0]["state"] for call in helper.exchange.await_args_list] == [
-        "waiting", "closed", "waiting", "closed",
+        "preparing", "waiting", "closed", "preparing", "waiting", "closed",
     ]
 
 
@@ -184,7 +184,7 @@ async def test_verified_cooldown_waits_before_resuming_same_browser(monkeypatch,
     monkeypatch.setattr(module, "frame", AsyncMock(return_value={"frame_id": "a" * 32}))
     monkeypatch.setattr(module.asyncio, "sleep", sleep)
     assert await helper(browser, "captcha")
-    assert events == ["waiting", "closed", expected, "lease"]
+    assert events == ["preparing", "waiting", "cooldown", expected, "lease", "closed"]
     helper.handler_deadline.reschedule.assert_called_once_with(1000 + expected)
     page.remove_listener.assert_called_once_with("response", page.on.call_args.args[1])
 
@@ -196,3 +196,33 @@ async def test_verified_cooldown_rejects_expired_lease(monkeypatch):
     with pytest.raises(RuntimeError, match="无法确认采集租约"):
         await helper.cooldown_after_verification(0)
     helper.exchange.assert_awaited_once_with()
+
+
+async def test_manual_reload_and_continue_use_original_page_and_confirm_postal(monkeypatch):
+    page = SimpleNamespace(
+        url="https://www.amazon.com/s?k=fixture",
+        reload=AsyncMock(),
+    )
+    browser = SimpleNamespace(
+        page=page, verify_host=Mock(), record_navigation=Mock(),
+        market_request=SimpleNamespace(postal_code="10001"),
+        evaluate=AsyncMock(side_effect=[
+            {"blocked": "human_verification"},
+            {"blocked": None, "delivery": "China"},
+            {"blocked": None, "delivery": "China"},
+            {"blocked": None, "delivery": "New York 10001"},
+        ]),
+    )
+    monkeypatch.setattr(module, "frame", AsyncMock(return_value={"frame_id": "a" * 32}))
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    helper = HumanAssistance(None, "75/runs/80", "fixture")
+    helper.exchange = AsyncMock(side_effect=[
+        None, {"id": "reload", "action": "reload"}, None,
+        {"id": "check-wrong", "action": "resume"}, {"id": "check-right", "action": "resume"}, None,
+    ])
+    helper.cooldown_after_verification = AsyncMock()
+
+    assert await helper(browser, "human_verification")
+    page.reload.assert_awaited_once_with(wait_until="commit", timeout=20000)
+    assert "10001" in helper.exchange.await_args_list[4].args[0]["message"]
+    helper.cooldown_after_verification.assert_awaited_once_with(0, code="human_verification")

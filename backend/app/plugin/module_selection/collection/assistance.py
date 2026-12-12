@@ -11,9 +11,9 @@ from app.plugin.infra.crawler.interactive import frame, interact
 
 from .runtime import CURRENT_GATE, NAVIGATION_COOLDOWN_SECONDS
 
-
 ASSISTANCE_RETRY_REASON = "assistance_local_error"
 ASSISTANCE_RETRY_SECONDS = 5
+ASSISTANCE_FRAME_TIMEOUT_MS = 12000
 
 
 def log_local_error(path, phase, error):
@@ -43,6 +43,17 @@ class HumanAssistance:
             raise RuntimeError("后台拒绝人工接管续约")
         return (body.get("data") or {}).get("secret")
 
+    async def publish_status(self, state, code, **fields):
+        return await self.exchange({"state": state, "code": code, "reload_supported": True, **fields})
+
+    async def reload_original(self, browser, code):
+        await self.publish_status("preparing", code, message="正在刷新原验证页面")
+        browser.verify_host("https://www.amazon.com/")
+        page = browser.page
+        response = await page.reload(wait_until="commit", timeout=20000)
+        browser.record_navigation(response, page.url)
+        browser.verify_host("https://www.amazon.com/")
+
     async def __call__(self, browser, code, *, postal_code=None):
         page = getattr(browser, "page", None)
         if page is None or (self.used and not self.resolved):
@@ -51,7 +62,10 @@ class HumanAssistance:
         self.resolved = False
         self.outcome = "timeout"
         deadline, seen = time.monotonic() + self.timeout, set()
+        announced = False
         resume_pending = False
+        continued = False
+        expected_postal = postal_code or getattr(getattr(browser, "market_request", None), "postal_code", None)
         message = (f"请在当前页面确认美国配送邮编 {postal_code}，然后点击继续采集"
                    if postal_code else "请在当前页面完成人工验证，然后点击继续采集")
         from .service import EXTRACT
@@ -78,29 +92,36 @@ class HumanAssistance:
                 try:
                     phase = "verify_host"
                     browser.verify_host("https://www.amazon.com/")
+                    if not announced:
+                        phase = "announce"
+                        await self.publish_status("preparing", code, message="正在准备原验证页面")
+                        announced = True
                     phase = "recheck_verification" if resume_pending else "inspect_page"
                     data = await browser.evaluate(EXTRACT)
                     if resume_pending:
                         resume_pending = False
-                        delivery_matches = postal_code is None or postal_code in (data.get("delivery") or "")
+                        delivery_matches = expected_postal is None or expected_postal in (data.get("delivery") or "")
                         if not data.get("blocked") and delivery_matches:
                             self.resolved = True
                             self.outcome = "resolved"
                             break
-                        message = (f"页面尚未确认配送邮编 {postal_code}，请处理完成后再点击继续"
-                                   if not delivery_matches else "页面仍需要验证，请处理完成后再点击继续")
+                        message = ("页面仍需要验证，请处理后再点击继续" if data.get("blocked")
+                                   else f"请在原页面确认配送邮编 {expected_postal} 后再点击继续")
                     if data.get("blocked") not in {None, "captcha", "human_verification"}:
                         self.outcome = "blocked"
                         return False
                     masks = "input[type=password],input[type=email],#nav-link-accountList"
-                    if postal_code is None:
+                    if postal_code is None and (
+                        data.get("blocked") or expected_postal is None or expected_postal in (data.get("delivery") or "")
+                    ):
                         # Amazon's promotional countdown changes every second. It
                         # is unrelated to verification but otherwise invalidates
                         # every displayed frame before a human can click it.
                         masks += ",#navbar"
                     phase = "capture_frame"
-                    payload = {"state": "waiting", "code": code, "message": message,
-                               **await frame(page, masks)}
+                    payload = {"state": "waiting", "code": code, "message": message, "reload_supported": True,
+                               **await frame(page, masks, timeout_ms=ASSISTANCE_FRAME_TIMEOUT_MS)}
+                    self.outcome = "timeout"
                     phase = "publish_frame"
                     command = await self.exchange(payload)
                     if command and command.get("id") not in seen:
@@ -113,7 +134,10 @@ class HumanAssistance:
                             resume_pending = True
                             continue
                         phase = "human_action"
-                        await interact(page, command)
+                        if action == "reload":
+                            await self.reload_original(browser, code)
+                        else:
+                            await interact(page, command)
                     await asyncio.sleep(2)
                 except Exception as error:
                     log_local_error(self.path, phase, error)
@@ -124,40 +148,54 @@ class HumanAssistance:
                         isinstance(error, httpx.HTTPStatusError)
                         and error.response.status_code in {401, 403, 404, 409}
                     )
+                    retryable = phase == "capture_frame" or self.retry_reason is None
                     can_retry = (
-                        self.retry_reason is None and not rejected_lease
+                        retryable and not rejected_lease
                         and time.monotonic() + ASSISTANCE_RETRY_SECONDS < deadline
                     )
                     if not can_retry:
                         self.outcome = "local_error"
                         return False
-                    self.retry_reason = ASSISTANCE_RETRY_REASON
-                    try:
-                        await self.exchange(retry_notice=self.retry_reason)
-                    except (httpx.HTTPError, RuntimeError) as notice_error:
-                        # The result carries the notice for later delivery. Verify the lease
-                        # again before publishing a new frame.
-                        log_local_error(self.path, "retry_notice", notice_error)
+                    if self.retry_reason is None:
+                        self.retry_reason = ASSISTANCE_RETRY_REASON
+                        try:
+                            await self.exchange(retry_notice=self.retry_reason)
+                        except (httpx.HTTPError, RuntimeError) as notice_error:
+                            # The result carries the notice for later delivery.
+                            log_local_error(self.path, "retry_notice", notice_error)
+                    if phase == "capture_frame":
+                        self.outcome = "local_error"
                     await asyncio.sleep(ASSISTANCE_RETRY_SECONDS)
                     try:
-                        await self.exchange()
+                        if phase == "capture_frame":
+                            pending = await self.publish_status("frame_unavailable", code, message="画面暂不可用，正在重试截图")
+                        else:
+                            pending = await self.exchange()
                     except (httpx.HTTPError, RuntimeError) as lease_error:
                         log_local_error(self.path, "confirm_retry_lease", lease_error)
                         self.outcome = "local_error"
                         return False
+                    if pending and pending.get("action") == "reload" and pending.get("id") not in seen:
+                        seen.add(pending.get("id"))
+                        try:
+                            await self.reload_original(browser, code)
+                        except Exception as reload_error:
+                            log_local_error(self.path, "human_action", reload_error)
+            if self.resolved:
+                await self.cooldown_after_verification(retry_after, code=code)
+                continued = True
         finally:
             if observe:
                 page.remove_listener("response", capture_retry_after)
             try:
-                await self.exchange({"state": "closed", "code": code})
+                await self.publish_status(
+                    "closed", code, message="验证已完成，已继续同一批次" if continued else "原验证窗口已失效",
+                )
             except (httpx.HTTPError, RuntimeError) as error:
                 log_local_error(self.path, "close_frame", error)
-        if not self.resolved:
-            return False
-        await self.cooldown_after_verification(retry_after)
-        return True
+        return self.resolved
 
-    async def cooldown_after_verification(self, retry_after: int) -> None:
+    async def cooldown_after_verification(self, retry_after: int, *, code=None) -> None:
         gate = CURRENT_GATE.get()
         delay = max(NAVIGATION_COOLDOWN_SECONDS, retry_after, gate.remaining if gate is not None else 0)
         if gate is not None:
@@ -167,6 +205,8 @@ class HumanAssistance:
             if deadline is not None:
                 self.handler_deadline.reschedule(deadline + delay)
         print(f"{self.path}：验证已通过，等待 {delay:.0f} 秒后继续同一批次。", flush=True)
+        if code is not None:
+            await self.publish_status("cooldown", code, resume_at=time.time() + delay, message="验证已通过，等待冷却结束")
         await asyncio.sleep(delay)
         try:
             await self.exchange()

@@ -220,7 +220,7 @@ class AssistanceCache:
         return self.values.get(key)
 
     async def set(self, key, value, ex=None, nx=False):
-        assert ex is None or ex <= 610 or ":sent:" in key
+        assert ex is None or ex <= 610 or ":sent:" in key or key.endswith(":status")
         if nx and key in self.values:
             return None
         self.values[key] = value
@@ -276,8 +276,36 @@ def test_assistance_round_trip_commands_once_and_close(research):
     assert reply["action"] == "click" and reply["x"] == 20
     assert client.post(beat, json=payload).json()["data"]["secret"] is None
     assert client.post(beat, json={"token": job["token"], "secret": {"state": "closed", "code": "human_verification"}}).status_code == 200
-    assert client.get(view).json()["data"]["secret"] is None
-    assert client.app.state.redis.values == {}
+    state = client.get(view).json()["data"]["secret"]
+    assert state["state"] == "closed" and "image" not in state
+    assert all(key.endswith(":status") for key in client.app.state.redis.values)
+
+
+def test_assistance_status_survives_missing_frame_and_cooldown(research):
+    client, _, _ = research
+    client.app.state.redis = AssistanceCache()
+    job = create_claim(client)
+    beat, view = endpoint(job, "heartbeat"), endpoint(job, "assistance")
+
+    def publish(state, **fields):
+        return client.post(beat, json={
+            "token": job["token"],
+            "secret": {"state": state, "code": "human_verification", "reload_supported": True, **fields},
+        })
+
+    assert publish("preparing").status_code == 200
+    assert client.get(view).json()["data"]["secret"]["state"] == "preparing"
+    assert publish("frame_unavailable").status_code == 200
+    assert client.get(view).json()["data"]["secret"]["state"] == "frame_unavailable"
+    assert client.post(view, json={"action": "resume", "frame_id": "a" * 32}).status_code == 409
+    assert client.post(view, json={"action": "reload"}).status_code == 200
+    assert publish("frame_unavailable").json()["data"]["secret"]["action"] == "reload"
+    assert publish("frame_unavailable").json()["data"]["secret"] is None
+    assert publish("cooldown", resume_at=2000000000).status_code == 200
+    status = client.get(view).json()["data"]["secret"]
+    assert status["state"] == "cooldown" and status["resume_at"] == 2000000000
+    assert "image" not in status
+    assert client.post(view, json={"action": "reload"}).status_code == 409
 
 
 def test_assistance_rejects_stale_frame_wrong_lease_and_cancelled_task(research):

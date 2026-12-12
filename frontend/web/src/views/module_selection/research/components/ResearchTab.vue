@@ -204,24 +204,31 @@
             <ElButton
               v-if="
                 !['tracking', 'maintenance'].includes(detail.origin) &&
-                detail.status === 'running' &&
-                detail.runs?.[0]?.lease_expired
+                ((detail.status === 'running' && detail.runs?.[0]?.lease_expired) ||
+                  (detail.status === 'blocked' &&
+                    detail.runs?.[0]?.result?.assistance_requested &&
+                    !detail.runs[0].result?.assistance_resolved))
               "
               type="warning"
               :loading="busy"
               @click="transition(detail.id, 'retry')"
-              >租约已过期，人工重试</ElButton
+              >{{ detail.status === "running" ? "租约已过期，人工重试" : "重新发起采集" }}</ElButton
             >
           </ElSpace>
           <AssistancePanel
-            v-if="
-              detailVisible &&
-              detail.status === 'running' &&
-              detail.runs?.[0] &&
-              !detail.runs[0].lease_expired
-            "
+            v-if="detailVisible"
+            :key="`${detail.id}:${detail.runs?.[0]?.id ?? 0}:${detail.status}:${detail.runs?.[0]?.lease_expired}`"
             :task-id="detail.id"
-            :run-id="detail.runs[0].id"
+            :run-id="detail.runs?.[0]?.id"
+            :active="detail.status === 'running' && !detail.runs?.[0]?.lease_expired"
+            :expired="
+              Boolean(
+                detail.runs?.[0]?.lease_expired ||
+                (!['queued', 'running'].includes(detail.status) &&
+                  detail.runs?.[0]?.result?.assistance_requested &&
+                  !detail.runs?.[0]?.result?.assistance_resolved)
+              )
+            "
           />
           <ElAlert
             title="近期购买提示与排名属于平台展示信号，不代表精确成交销量。缺失字段表示本次未取得证据。"
@@ -538,15 +545,19 @@ async function submit() {
     busy.value = false;
   }
 }
+let detailRequest = 0;
 async function openDetail(id: number) {
+  const requestId = ++detailRequest;
+  if (detail.value?.id !== id) detail.value = undefined;
   detailVisible.value = true;
   detailLoading.value = true;
   try {
     const response = await ResearchAPI.detail(id);
+    if (requestId !== detailRequest || !detailVisible.value) return;
     detail.value = response.data.data;
     expandedRuns.value = detail.value.runs?.[0] ? [detail.value.runs[0].id] : [];
   } finally {
-    detailLoading.value = false;
+    if (requestId === detailRequest) detailLoading.value = false;
   }
 }
 async function transition(id: number, action: "retry" | "cancel") {
@@ -567,5 +578,37 @@ async function transition(id: number, action: "retry" | "cancel") {
     busy.value = false;
   }
 }
+watch(
+  () => [detailVisible.value, detail.value?.id, detail.value?.status] as const,
+  ([visible, id, status], _previous, onCleanup) => {
+    if (!visible || !id || (status !== "queued" && status !== "running")) return;
+    const taskId = id;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refreshDetail() {
+      try {
+        if (!detailLoading.value) {
+          const requestId = detailRequest;
+          const { data } = await ResearchAPI.detail(taskId);
+          if (!cancelled && requestId === detailRequest) {
+            const latestRun = data.data.runs?.[0]?.id;
+            if (latestRun && latestRun !== detail.value?.runs?.[0]?.id)
+              expandedRuns.value = [latestRun];
+            detail.value = data.data;
+          }
+        }
+      } catch {
+        // Keep the entry available during transient request errors.
+      } finally {
+        if (!cancelled) timer = setTimeout(refreshDetail, 4000);
+      }
+    }
+    timer = setTimeout(refreshDetail, 4000);
+    onCleanup(() => {
+      cancelled = true;
+      clearTimeout(timer);
+    });
+  }
+);
 onMounted(() => Promise.all([load(), loadCategories()]));
 </script>

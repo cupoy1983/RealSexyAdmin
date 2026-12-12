@@ -3,6 +3,7 @@
 import json
 import secrets
 import time
+from math import ceil
 
 from .assistance_notification import schedule_verification
 from .model import ResearchRunModel
@@ -22,15 +23,17 @@ class AssistanceService:
     @staticmethod
     def keys(task_id, run_id):
         prefix = f"selection:assistance:{task_id}:{run_id}:"
-        return prefix + "frame", prefix + "command", prefix + "deadline"
+        return prefix + "frame", prefix + "command", prefix + "deadline", prefix + "status"
 
     async def publish(self, task_id, run_id, frame):
         await self.active(task_id, run_id)
-        image_key, command_key, deadline_key = self.keys(task_id, run_id)
-        if frame.state == "closed":
-            await self.redis.delete(image_key, command_key, deadline_key)
-            return None
+        image_key, command_key, deadline_key, status_key = self.keys(task_id, run_id)
         now = time.time()
+        if frame.state in {"closed", "cooldown"}:
+            await self.redis.delete(image_key, command_key, deadline_key)
+            ttl = ceil(max((frame.resume_at or now) - now, 0)) + 600
+            await self.redis.set(status_key, frame.model_dump_json(exclude={"image", "frame_id"}), ex=ttl)
+            return None
         await self.redis.set(deadline_key, str(now + 600), ex=610, nx=True)
         deadline = float(await self.redis.get(deadline_key))
         if deadline <= now:
@@ -38,6 +41,15 @@ class AssistanceService:
             return {"action": "stop", "reason": "人工接管等待超时"}
         value = frame.model_dump()
         value.update(received_at=now, deadline=deadline)
+        status = {key: item for key, item in value.items() if key not in {"image", "frame_id"}}
+        await self.redis.set(status_key, json.dumps(status), ex=ceil(deadline - now) + 10)
+        if frame.code in {"captcha", "human_verification"}:
+            schedule_verification(self.redis, status_key, task_id, run_id)
+        if frame.state != "waiting":
+            await self.redis.delete(image_key)
+            command = await self.redis.getdel(command_key)
+            command = json.loads(command) if command else None
+            return command if command and command["action"] == "reload" else None
         previous = await self.redis.get(image_key)
         if previous:
             previous = json.loads(previous)
@@ -45,26 +57,44 @@ class AssistanceService:
                 previous.get(key) == value.get(key) for key in ("state", "code", "image", "width", "height")
             ):
                 value["frame_id"] = previous["frame_id"]
-        await self.redis.set(image_key, json.dumps(value), ex=12)
-        if frame.code in {"captcha", "human_verification"}:
-            schedule_verification(self.redis, image_key, task_id, run_id)
+        await self.redis.set(image_key, json.dumps(value), ex=8)
         command = await self.redis.getdel(command_key)
-        return json.loads(command) if command else None
+        command = json.loads(command) if command else None
+        if command and command["action"] != "reload" and command["frame_id"] != value["frame_id"]:
+            return None
+        return command
 
     async def view(self, task_id, run_id):
         await self.active(task_id, run_id)
-        raw = await self.redis.get(self.keys(task_id, run_id)[0])
-        return json.loads(raw) if raw else None
+        image_key, _, _, status_key = self.keys(task_id, run_id)
+        raw = await self.redis.get(status_key)
+        if not raw:
+            return None
+        status = json.loads(raw)
+        if status.get("deadline") and status["deadline"] <= time.time():
+            return {**status, "state": "closed", "message": "原验证窗口已失效"}
+        if status["state"] == "waiting":
+            image = await self.redis.get(image_key)
+            if image:
+                return json.loads(image)
+            status["state"] = "frame_unavailable"
+            status["message"] = "画面暂不可用，正在等待最新截图"
+        return status
 
     async def command(self, task_id, run_id, data):
         frame = await self.view(task_id, run_id)
-        if not frame or frame["frame_id"] != data.frame_id or time.time() - frame["received_at"] > 8 or frame["deadline"] <= time.time():
+        if data.action == "reload":
+            if not frame or not frame.get("reload_supported") or frame["state"] not in {"waiting", "frame_unavailable"}:
+                raise conflict("原验证页面已无法刷新")
+        elif not frame or not data.frame_id or frame.get("frame_id") != data.frame_id or time.time() - frame["received_at"] > 8:
             raise conflict("截图已过期，请刷新后操作")
         if data.action == "click" and (data.x is None or data.y is None or data.x >= frame["width"] or data.y >= frame["height"]):
             raise conflict("点击位置超出当前页面")
         if data.action == "text" and not data.secret:
             raise conflict("请填写验证码内容")
         command = {**data.model_dump(), "id": secrets.token_hex(16)}
-        accepted = await self.redis.set(self.keys(task_id, run_id)[1], json.dumps(command), ex=8, nx=True)
+        accepted = await self.redis.set(
+            self.keys(task_id, run_id)[1], json.dumps(command), ex=30 if data.action == "reload" else 8, nx=True,
+        )
         if not accepted:
             raise conflict("前一操作尚在处理，请等待页面刷新")

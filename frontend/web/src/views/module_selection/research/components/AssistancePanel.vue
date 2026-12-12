@@ -1,92 +1,138 @@
 <template>
-  <ElCard v-if="frame" style="margin: 12px 0">
-    <ElAlert :title="frame.message" type="warning" :closable="false" />
-    <p>
-      在图片中完成验证，并点击图片内的确认按钮；出现正常商品页面后，点击下方“验证完成，继续采集”。等待截止时间：{{
-        formatSelectionTime(new Date(frame.deadline * 1000).toISOString())
-      }}。
-    </p>
-    <img
-      :src="`data:image/jpeg;base64,${frame.image}`"
-      alt="当前采集验证页面，点击图片操作"
-      :style="{ maxWidth: '100%', width: `${frame.width}px`, cursor: busy ? 'wait' : 'crosshair' }"
-      @click="clickPage"
-    />
-    <ElSpace wrap style="margin-top: 12px">
-      <ElButton type="primary" :disabled="busy" @click="send('resume')"
-        >验证完成，继续采集</ElButton
-      >
-      <ElButton :disabled="busy" @click="refreshPicture">刷新画面</ElButton>
-      <ElButton link @click="showKeyboard = !showKeyboard">{{
-        showKeyboard ? "收起更多操作" : "更多操作／输入文字"
-      }}</ElButton>
-    </ElSpace>
-    <ElSpace v-if="showKeyboard" wrap style="margin-top: 12px">
-      <ElInput
-        v-model="text"
-        placeholder="需要输入时，先点击页面中的验证码输入框"
-        maxlength="256"
+  <ElCard style="margin: 12px 0">
+    <template #header>人工验证</template>
+    <template v-if="frame">
+      <ElAlert :title="frame.message" type="warning" :closable="false" />
+      <p>
+        在图片中完成验证，并点击图片内的确认按钮；出现正常商品页面后，点击下方“验证完成，继续采集”。等待截止时间：{{
+          formatSelectionTime(new Date(frame.deadline * 1000).toISOString())
+        }}。
+      </p>
+      <img
+        :src="`data:image/jpeg;base64,${frame.image}`"
+        alt="当前采集验证页面，点击图片操作"
+        :style="{
+          maxWidth: '100%',
+          width: `${frame.width}px`,
+          cursor: busy ? 'wait' : 'crosshair',
+        }"
+        @click="clickPage"
       />
-      <ElButton :disabled="busy || !text" @click="send('text')">输入验证码</ElButton>
-      <ElButton :disabled="busy" @click="send('enter')">回车</ElButton>
-      <ElButton :disabled="busy" @click="send('backspace')">退格</ElButton>
-      <ElButton :disabled="busy" @click="send('tab')">切换输入框</ElButton>
-      <ElButton type="warning" :disabled="busy" @click="send('stop')">结束本批并保留结果</ElButton>
+      <ElSpace wrap style="margin-top: 12px">
+        <ElButton type="primary" :disabled="busy" @click="send('resume')"
+          >验证完成，继续采集</ElButton
+        >
+        <ElButton :disabled="busy" @click="refreshPicture">刷新画面</ElButton>
+        <ElButton v-if="canReload" :disabled="busy" @click="send('reload')"
+          >刷新 Amazon 页面</ElButton
+        >
+        <ElButton link @click="showKeyboard = !showKeyboard">{{
+          showKeyboard ? "收起更多操作" : "更多操作／输入文字"
+        }}</ElButton>
+      </ElSpace>
+      <ElSpace v-if="showKeyboard" wrap style="margin-top: 12px">
+        <ElInput
+          v-model="text"
+          placeholder="需要输入时，先点击页面中的验证码输入框"
+          maxlength="256"
+        />
+        <ElButton :disabled="busy || !text" @click="send('text')">输入验证码</ElButton>
+        <ElButton :disabled="busy" @click="send('enter')">回车</ElButton>
+        <ElButton :disabled="busy" @click="send('backspace')">退格</ElButton>
+        <ElButton :disabled="busy" @click="send('tab')">切换输入框</ElButton>
+        <ElButton type="warning" :disabled="busy" @click="send('stop')"
+          >结束本批并保留结果</ElButton
+        >
+      </ElSpace>
+    </template>
+    <ElSpace v-else wrap>
+      <ElText type="info">{{ statusText }}</ElText>
+      <ElButton v-if="active" :disabled="busy" @click="refreshPicture">刷新画面</ElButton>
+      <ElButton v-if="canReload" :disabled="busy" @click="send('reload')"
+        >刷新 Amazon 页面</ElButton
+      >
     </ElSpace>
     <p v-if="notice">{{ notice }}</p>
   </ElCard>
-  <ElSpace v-else wrap>
-    <ElText type="info">{{ notice || "当前没有等待人工处理的页面，正在自动检查。" }}</ElText>
-    <ElButton :disabled="busy" @click="refreshPicture">刷新画面</ElButton>
-  </ElSpace>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import ResearchAPI, {
-  type AssistanceFrame,
+  type AssistanceStatus,
   type AssistanceCommand,
 } from "@/api/module_selection/research";
 import { formatSelectionTime } from "../time";
 
-const props = defineProps<{ taskId: number; runId: number }>();
-const frame = ref<AssistanceFrame | null>(null);
+const props = withDefaults(
+  defineProps<{
+    taskId: number;
+    runId?: number;
+    active?: boolean;
+    expired?: boolean;
+  }>(),
+  { active: true, expired: false }
+);
+const status = ref<AssistanceStatus | null>(null);
+const nowSeconds = ref(Date.now() / 1000);
+const frame = computed(() => (status.value?.state === "waiting" ? status.value : null));
+const canReload = computed(
+  () =>
+    props.active &&
+    status.value?.reload_supported === true &&
+    (status.value.state === "waiting" || status.value.state === "frame_unavailable")
+);
+const statusText = computed(() => {
+  if (props.expired) return "原验证窗口已失效，请查看批次状态。";
+  if (status.value?.state === "closed") return status.value.message;
+  if (!props.active || !props.runId) return "当前没有待处理的人工验证。";
+  if (status.value?.state === "cooldown" && status.value.resume_at) {
+    const remaining = Math.max(0, Math.ceil(status.value.resume_at - nowSeconds.value));
+    const until = formatSelectionTime(new Date(status.value.resume_at * 1000).toISOString());
+    return remaining
+      ? `验证已通过，冷却剩余 ${Math.floor(remaining / 60)} 分 ${remaining % 60} 秒，预计 ${until} 自动继续同一批次。`
+      : "冷却已结束，正在确认租约并自动继续同一批次。";
+  }
+  return status.value?.message || "当前没有等待人工处理的页面，正在自动检查。";
+});
 const text = ref("");
 const busy = ref(false);
 const notice = ref("");
 const showKeyboard = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let stopped = false;
+let fetching = false;
 
 async function refreshPicture() {
   if (timer) clearTimeout(timer);
-  stopped = false;
   notice.value = "";
   await refresh();
 }
 
 async function refresh() {
-  if (stopped) return;
+  if (stopped || fetching || !props.active || !props.runId) return;
+  fetching = true;
+  nowSeconds.value = Date.now() / 1000;
   try {
     const response = await ResearchAPI.assistance(props.taskId, props.runId);
-    if (!stopped) frame.value = response.data.data.secret;
+    if (!stopped) status.value = response.data.data.secret;
   } catch {
-    frame.value = null;
-    notice.value = "页面暂不可用或批次已结束，请刷新批次查看状态。";
-    stopped = true;
+    status.value = null;
+    notice.value = "暂时无法取得验证状态，正在重试。";
   } finally {
+    fetching = false;
     if (!stopped) timer = setTimeout(refresh, 2000);
   }
 }
 
 async function send(action: AssistanceCommand["action"], coordinates?: { x: number; y: number }) {
-  if (!frame.value || busy.value) return;
+  if (!props.runId || busy.value || (action === "reload" ? !canReload.value : !frame.value)) return;
   busy.value = true;
   notice.value = "";
   try {
     await ResearchAPI.control(props.taskId, props.runId, {
       action,
-      frame_id: frame.value.frame_id,
+      ...(action === "reload" ? {} : { frame_id: frame.value?.frame_id }),
       ...coordinates,
       ...(action === "text" ? { secret: text.value } : {}),
     });
@@ -120,7 +166,7 @@ onMounted(refresh);
 onUnmounted(() => {
   stopped = true;
   clearTimeout(timer);
-  frame.value = null;
+  status.value = null;
   text.value = "";
 });
 </script>
