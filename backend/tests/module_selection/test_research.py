@@ -80,6 +80,93 @@ def test_machine_lease_and_result_reuse_research_protocol(machine):
     assert client.post(BASE + "/create", json=FORM, headers=headers).status_code == 401
 
 
+def test_independent_dispatch_defers_failure_and_replays_committed_result(machine, tmp_path):
+    from sqlalchemy import func, select
+
+    from app.plugin.module_selection.collection.dispatch_store import DispatchStore
+    from app.plugin.module_selection.collector.dispatch import Dispatcher
+    from app.plugin.module_selection.research.model import DailyProductModel, ProductObservationModel
+
+    api, sessions, _, _, _ = machine
+    first = api.post(BASE + "/create", json=FORM).json()["data"]["id"]
+    second = api.post(BASE + "/create", json=FORM).json()["data"]["id"]
+    store = DispatchStore(tmp_path / "collector")
+
+    class Client:
+        lose_receipt = True
+        retry_at = 0
+
+        async def capabilities(self):
+            return {"protocol_version": 1}
+
+        async def submit(self, run_id, task_id, request):
+            return store.submit("armbian", run_id, {"task_id": task_id, "request": request})
+
+        async def status(self, run_id):
+            return store.status("armbian", run_id)
+
+        async def retry(self, run_id, generation):
+            return store.retry("armbian", run_id, generation, self.retry_at)
+
+        async def read_result(self, run_id):
+            return store.result("armbian", run_id)
+
+        async def acknowledge(self, run_id, digest):
+            if self.lose_receipt:
+                self.lose_receipt = False
+                raise httpx.ReadError("fixture lost acknowledgment")
+            return store.acknowledge("armbian", run_id, digest)
+
+    async def observations():
+        async with sessions() as db:
+            return await db.scalar(select(func.count()).select_from(ProductObservationModel))
+
+    def finish(batch):
+        request = batch["request"]["request"]
+        raw = result_body({"token": "", "request": request})["result"]
+        result = CollectionResult.model_validate(raw)
+        store.finish(batch["run_id"], batch["generation"], result.model_dump(mode="json"))
+
+    async def scenario():
+        from time import time
+
+        collector = Client()
+        dispatcher = Dispatcher(1, collector, notification_cache(), sessions)
+        await dispatcher.step()
+        unfinished = store.claim(time())
+        assert unfinished["request"]["task_id"] == first
+        due = time() + 60
+        store.checkpoint(unfinished["run_id"], unfinished["generation"], "retry_waiting",
+                         {"partial_result": {"products": ["fixture"]}}, ready_at=due)
+        await dispatcher.step()
+        assert await observations() == 0
+        await dispatcher.step()
+        another = store.claim(time())
+        assert another["request"]["task_id"] == second
+        finish(another)
+        with pytest.raises(httpx.ReadError):
+            await dispatcher.step()
+        assert await observations() == 1
+        await Dispatcher(1, collector, notification_cache(), sessions).step()
+        assert await observations() == 1
+        assert store.status("armbian", another["run_id"])["state"] == "acknowledged"
+        async with sessions.begin() as db:
+            deferred = await db.get(ResearchRunModel, unfinished["run_id"])
+            deferred.lease_until = utcnow() - timedelta(seconds=1)
+        collector.retry_at = due + 1
+        await dispatcher.step()
+        resumed = store.claim(due + 1)
+        assert resumed["run_id"] == unfinished["run_id"]
+        assert resumed["progress"]["partial_result"]["products"] == ["fixture"]
+        finish(resumed)
+        await dispatcher.step()
+        assert await observations() == 2
+        async with sessions() as db:
+            assert await db.scalar(select(func.count()).select_from(DailyProductModel)) == 1
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("machine_route", [False, True])
 def test_batch_alert_sent_once_after_result_commit(machine, tmp_path, monkeypatch, machine_route):
     from app.plugin.infra.integration.dingtalk_ai_notifications import AIGroupNotification

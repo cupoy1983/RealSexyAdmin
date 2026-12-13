@@ -10,15 +10,16 @@ from app.plugin.infra.crawler.diagnostics import exception_facts
 from app.plugin.infra.crawler.http import MAX_VERIFICATION_RETRY_AFTER_SECONDS, retry_after_seconds
 
 from .authorized_session import configured_session
+from .assistance import manual_status
 from .diagnostics import capture_failure
-from .runtime import CURRENT_ASSISTANCE, CURRENT_SESSION, pace
+from .runtime import CURRENT_ASSISTANCE, CURRENT_CHECKPOINT, CURRENT_SESSION, pace
 from .schema import CollectionIssue, CollectionRequest, CollectionResult
 from .service import EXTRACT, CollectionBlocked, collect, entry_url, snapshot, verify_delivery
 
 SEARCH_READY = "[data-component-type='s-search-result'] h2,#captchacharacters,form[action*='checkpoint'],form[action*='validateCaptcha'],#search .s-no-results"
 
 
-async def run_retained_browser(url, handle, *, prepare, on_error, options):
+async def run_retained_browser(url, handle, *, prepare, on_error, options, wait_for_operator=False):
     """Own the page until the batch ends, including a paused handler clock."""
     from playwright.async_api import async_playwright
 
@@ -40,8 +41,10 @@ async def run_retained_browser(url, handle, *, prepare, on_error, options):
             )
             if context.response is not None and context.response.status >= 400:
                 headers = context.response.headers
-                if headers.get("x-amzn-waf-action") != "captcha":
-                    raise NavigationHTTPError(context.response.status, retry_after_seconds(headers.get("retry-after")))
+                retry_after = retry_after_seconds(headers.get("retry-after"))
+                if (headers.get("x-amzn-waf-action") != "captcha" and not wait_for_operator
+                        and not manual_status(CURRENT_ASSISTANCE.get(), context.response.status, retry_after)):
+                    raise NavigationHTTPError(context.response.status, retry_after)
             return await handle(context)
         except Exception as error:
             return await on_error(context, error)
@@ -70,8 +73,11 @@ async def initialize_market(page, request: CollectionRequest, browser=None) -> N
             assistance = CURRENT_ASSISTANCE.get()
             if assistance is None or not await assistance(browser, "captcha"):
                 raise CollectionBlocked("captcha", "页面要求人工验证，采集已暂停")
-        if response.status >= 400:
-            raise NavigationHTTPError(response.status, retry_after_seconds(response.headers.get("retry-after")))
+        elif response.status >= 400:
+            retry_after = retry_after_seconds(response.headers.get("retry-after"))
+            assistance = CURRENT_ASSISTANCE.get()
+            if not manual_status(assistance, response.status, retry_after) or not await assistance(browser, f"http_{response.status}"):
+                raise NavigationHTTPError(response.status, retry_after)
     # Amazon can render its controls while a document resource keeps DCL pending.
     # Continue only after real market controls or a recognizable challenge appears.
     await page.wait_for_selector(
@@ -260,10 +266,11 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
     from app.plugin.infra.crawler.engine import BrowserJobOptions, run_browser_job
 
     started = datetime.now(UTC)
+    checkpoint = CURRENT_CHECKPOINT.get()
     store = configured_session() or CURRENT_SESSION.get()
     try:
         saved_session = store.load() if store else None
-        if store is not None and saved_session is None and os.environ.get('SELECTION_GUEST_BOOTSTRAP') == 'native':
+        if checkpoint is None and store is not None and saved_session is None and os.environ.get('SELECTION_GUEST_BOOTSTRAP') == 'native':
             from app.plugin.infra.crawler.session import GuestSessionStore
             if isinstance(store, GuestSessionStore):
                 from .guest_bootstrap import bootstrap_guest
@@ -272,6 +279,8 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
         return navigation_failure(request, error, started)
     # Leave room for verification at both the search entry and a subsequent page.
     assistance = CURRENT_ASSISTANCE.get()
+    reopen = checkpoint.reopen if checkpoint is not None else None
+    target_url = reopen["url"] if reopen else entry_url(request)
     assistance_budget = 1200 if assistance is not None else 0
     navigation_steps = request.max_pages + request.max_products + 4
     handler_budget = navigation_steps * (request.interval_seconds + 45) * 2 + assistance_budget
@@ -288,18 +297,23 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
     async def collect_request(context):
         nonlocal handler_started
         handler_started = True
-        browser = PlaywrightPageBrowser(context.page, preloaded_url=entry_url(request), market_request=request)
+        browser = PlaywrightPageBrowser(context.page, preloaded_url=target_url, market_request=request)
         response = getattr(context, "response", None)
-        browser.record_navigation(response, entry_url(request))
-        if response is not None and response.headers.get('x-amzn-waf-action') == 'captcha':
+        browser.record_navigation(response, target_url)
+        if reopen:
+            if not await assistance(browser, reopen["code"], postal_code=request.postal_code if reopen["code"] == "delivery_unverified" else None):
+                raise CollectionBlocked(reopen["code"], "原批次仍等待人工验证")
+        elif response is not None and response.headers.get('x-amzn-waf-action') == 'captcha':
             await capture_failure(browser, stage='market_context', code='captcha', message='搜索页要求人工验证')
-            assistance = CURRENT_ASSISTANCE.get()
             if assistance is None or not await assistance(browser, 'captcha'):
                 raise CollectionBlocked('captcha', '搜索页要求人工验证，采集已暂停')
-        await context.page.wait_for_selector(
-            "#productTitle,#captchacharacters,form[action*='checkpoint']" if request.target_asins else SEARCH_READY,
-            state='visible', timeout=30000,
-        )
+        if target_url == entry_url(request) and not reopen:
+            status = response.status if response is not None else 0
+            if not manual_status(assistance, status, browser.navigation_info.get("retry_after_seconds")):
+                await context.page.wait_for_selector(
+                    "#productTitle,#captchacharacters,form[action*='checkpoint']" if request.target_asins else SEARCH_READY,
+                    state='visible', timeout=30000,
+                )
         result = await collect(request, browser)
         if any(i.code in {'browser_closed', 'page_crashed'} for i in result.issues):
             return result  # Preserve collected evidence without touching a closed browser.
@@ -335,10 +349,11 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
     retains_page = getattr(assistance, "live_desktop", False) is True
     runner = run_retained_browser if retains_page else run_browser_job
     result = await runner(
-        entry_url(request), handle, prepare=prepare, on_error=failed,
+        target_url, handle, prepare=prepare, on_error=failed,
         options=BrowserJobOptions(executable=executable, storage_state=saved_session,
             navigation_wait_until='commit', navigation_timeout_seconds=60,
             handler_timeout_seconds=handler_budget + (MAX_VERIFICATION_RETRY_AFTER_SECONDS if assistance is not None else 0)),
+        **({"wait_for_operator": True} if reopen else {}),
     )
     result.protocol_version, result.engine = 2, "playwright" if retains_page else "crawlee"
     return result

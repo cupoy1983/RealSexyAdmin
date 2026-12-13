@@ -107,3 +107,62 @@ async def test_machine_http_packets_reuse_public_viewer_and_allow_reconnect():
         await task
         second = await offer(redis, 1, 2, http_transport=True)
         assert second["window"] != first["window"]
+
+
+async def test_viewer_reopens_and_relays_through_armbian_initiated_requests(monkeypatch):
+    from app.plugin.module_selection.research.desktop import BatchDispatchClient
+
+    class Client:
+        state = "waiting_reopen"
+
+        def __init__(self):
+            self.display = asyncio.Queue()
+            self.user_input = asyncio.Queue()
+            self.closed = asyncio.Event()
+            self.windows = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def status(self, run_id):
+            assert run_id == 2
+            return {"state": self.state}
+
+        async def reopen(self, run_id):
+            assert run_id == 2
+            self.state = "waiting_human"
+
+        async def desktop_command(self, run_id, action, window):
+            assert run_id == 2 and action == "desktop"
+            self.windows.append(window)
+
+        async def desktop_frame(self, run_id, window, action, data=None):
+            assert run_id == 2 and window == self.windows[-1]
+            if action == "receive":
+                return {"frame": base64.b64encode(await self.display.get()).decode()}
+            if action == "send":
+                await self.user_input.put(base64.b64decode(data))
+            if action == "close":
+                self.closed.set()
+            return {}
+
+    client = Client()
+    monkeypatch.setattr(BatchDispatchClient, "from_file", lambda _: client)
+    monkeypatch.setenv("SELECTION_DISPATCH_CREDENTIALS_FILE", "fixture")
+    async with FakeRedis(decode_responses=True) as redis, asyncio.timeout(5):
+        first = await offer(redis, 1, 2, direct=True)
+        viewer = TestPeer(redis, first["ticket"])
+        task = asyncio.create_task(relay(viewer, 1, 2, first["window"], "viewer"))
+        await viewer.accepted.wait()
+        await client.display.put(b"RFB display")
+        assert await viewer.written.get() == b"RFB display"
+        await viewer.read.put(b"keyboard")
+        assert await client.user_input.get() == b"keyboard"
+        await viewer.read.put(None)
+        await task
+        assert client.closed.is_set()
+        assert client.state == "waiting_human"
+        assert await redis.get(active_key(1, 2)) is None

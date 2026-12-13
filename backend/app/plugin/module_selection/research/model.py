@@ -55,6 +55,8 @@ class ResearchRunModel(ModelMixin, UserMixin):
     lease_until: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     result_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    dispatch_state: Mapped[str | None] = mapped_column(String(24), nullable=True, index=True)
+    dispatch_generation: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class ProductWatchModel(MappedBase):

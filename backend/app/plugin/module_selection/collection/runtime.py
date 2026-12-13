@@ -5,6 +5,7 @@ from contextvars import ContextVar
 CURRENT_GATE = ContextVar("selection_traffic_gate", default=None)
 CURRENT_SESSION = ContextVar("selection_guest_session", default=None)
 CURRENT_ASSISTANCE = ContextVar("selection_human_assistance", default=None)
+CURRENT_CHECKPOINT = ContextVar("selection_batch_checkpoint", default=None)
 NAVIGATION_COOLDOWN_SECONDS = 300
 
 

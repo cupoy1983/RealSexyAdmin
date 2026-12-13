@@ -135,6 +135,10 @@ class PlanService:
         active = await self.db.scalar(select(ResearchTaskModel).where(
             ResearchTaskModel.origin == "automatic", ResearchTaskModel.is_deleted.is_(False),
             ResearchTaskModel.status.in_(["running", "queued"]),
+            ~select(ResearchRunModel.id).where(
+                ResearchRunModel.id == ResearchTaskModel.active_run_id,
+                ResearchRunModel.dispatch_state == "deferred",
+            ).exists(),
         ).order_by(ResearchTaskModel.id).limit(1))
         state = "disabled"
         if plan and plan.enabled:
@@ -197,10 +201,17 @@ class PlanService:
         cursors = dict(plan.cursors) if plan.cursor_day == day else {}
         categories = await self.categories()
         selected = state["subplans"]
+        deferred = (await self.db.scalars(select(ResearchTaskModel).join(
+            ResearchRunModel, ResearchRunModel.id == ResearchTaskModel.active_run_id,
+        ).where(
+            ResearchTaskModel.origin == "automatic", ResearchTaskModel.status == "running",
+            ResearchTaskModel.plan_day == day, ResearchRunModel.dispatch_state == "deferred",
+        ))).all()
+        deferred_keys = {subplan_key(row.category_id, row.request["keyword"]) for row in deferred}
         for offset in range(len(selected)):
             index = (plan.next_category + offset) % len(selected)
             child = selected[index]
-            if child["reason"] or child["exhausted"]:
+            if child["reason"] or child["exhausted"] or child["id"] in deferred_keys:
                 continue
             node = categories[child["category_id"]]
             key = child["id"]
@@ -235,6 +246,7 @@ class PlanService:
                 task.origin == "automatic", task.platform == "amazon", task.country == "US",
                 task.status == "running", task.is_deleted.is_(False),
                 run.task_id == task.id, run.status == "running", run.result_hash.is_(None),
+                run.dispatch_state.is_(None),
                 run.lease_until < cutoff,
             )
         )).all()

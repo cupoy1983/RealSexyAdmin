@@ -2,15 +2,18 @@
 
 import asyncio
 import base64
+import os
 import re
 import secrets
 import time
 from typing import Literal
 
+import httpx
 from fastapi import WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 
+from ..collector.dispatch_client import BatchDispatchClient
 from .assistance_schema import DesktopPacket
 from .service import conflict
 
@@ -29,7 +32,7 @@ async def revoke(redis: Redis, task_id: int, run_id: int) -> None:
     await redis.delete(active_key(task_id, run_id))
 
 
-async def offer(redis: Redis, task_id: int, run_id: int, *, http_transport: bool = False) -> dict:
+async def offer(redis: Redis, task_id: int, run_id: int, *, http_transport: bool = False, direct: bool = False) -> dict:
     active = active_key(task_id, run_id)
     window = secrets.token_hex(16)
     viewer = f"selection.{secrets.token_hex(32)}"
@@ -39,11 +42,14 @@ async def offer(redis: Redis, task_id: int, run_id: int, *, http_transport: bool
     try:
         async with redis.pipeline() as transaction:
             transaction.set(f"{active}:{window}:viewer", viewer, ex=TICKET_SECONDS)
-            if http_transport:
+            if direct:
+                transaction.set(f"{active}:{window}:direct", "1", ex=TICKET_SECONDS)
+            elif http_transport:
                 transaction.set(f"{active}:{window}:http", collector, ex=WINDOW_SECONDS + TICKET_SECONDS)
             else:
                 transaction.set(f"{active}:{window}:collector", collector, ex=TICKET_SECONDS)
-            transaction.set(f"{active}:{window}:launch", collector, ex=TICKET_SECONDS)
+            if not direct:
+                transaction.set(f"{active}:{window}:launch", collector, ex=TICKET_SECONDS)
             await transaction.execute()
     except Exception:
         await update_if_current(redis, active, window)
@@ -109,6 +115,66 @@ async def exchange_http(redis: Redis, task_id: int, run_id: int, window: str, pa
     return None
 
 
+async def relay_direct(socket, redis, active, run_id, window, protocol):
+    if not await update_if_current(redis, active, window, ttl=WINDOW_SECONDS):
+        await socket.close(code=1008)
+        return
+    await socket.accept(subprotocol=protocol)
+    try:
+        async with (
+            asyncio.timeout(WINDOW_SECONDS),
+            BatchDispatchClient.from_file(os.environ["SELECTION_DISPATCH_CREDENTIALS_FILE"]) as client,
+        ):
+            state = (await client.status(run_id))["state"]
+            if state == "waiting_reopen":
+                await client.reopen(run_id)
+            async with asyncio.timeout(75):
+                while await redis.get(active) == window:
+                    if (await client.status(run_id))["state"] == "waiting_human":
+                        await client.desktop_command(run_id, "desktop", window)
+                        break
+                    await asyncio.sleep(1)
+                else:
+                    return
+
+            async def receive_display():
+                while await redis.get(active) == window:
+                    packet = await client.desktop_frame(run_id, window, "receive")
+                    if packet["frame"]:
+                        await socket.send_bytes(base64.b64decode(packet["frame"], validate=True))
+
+            async def send_input():
+                while await redis.get(active) == window:
+                    data = await socket.receive_bytes()
+                    if len(data) > 1024 * 1024:
+                        break
+                    for start in range(0, len(data), 65536):
+                        frame = base64.b64encode(data[start:start + 65536]).decode("ascii")
+                        await client.desktop_frame(run_id, window, "send", frame)
+
+            tasks = [asyncio.create_task(receive_display()), asyncio.create_task(send_input())]
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                try:
+                    await client.desktop_frame(run_id, window, "close")
+                except httpx.HTTPError:
+                    pass
+    except (WebSocketDisconnect, TimeoutError, httpx.HTTPError, OSError, KeyError, RuntimeError, ValueError):
+        pass
+    finally:
+        await update_if_current(redis, active, window)
+        try:
+            await socket.close()
+        except RuntimeError:
+            pass
+
+
 async def relay(socket: WebSocket, task_id: int, run_id: int, window: str, peer: Peer) -> None:
     """Pair the authenticated viewer and Collector across backend processes."""
     redis: Redis = socket.app.state.redis
@@ -123,6 +189,9 @@ async def relay(socket: WebSocket, task_id: int, run_id: int, window: str, peer:
         return
 
     channel = f"{active}:{window}"
+    if peer == "viewer" and await redis.exists(f"{channel}:direct"):
+        await relay_direct(socket, redis, active, run_id, window, protocol)
+        return
     http_transport = peer == "viewer" and bool(await redis.exists(f"{channel}:http"))
     other = "viewer" if peer == "collector" else "collector"
     incoming, outgoing = f"{channel}:{peer}", f"{channel}:{other}"

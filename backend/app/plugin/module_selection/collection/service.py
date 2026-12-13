@@ -9,9 +9,10 @@ from urllib.parse import urlencode
 from app.plugin.infra.crawler.access_signals import AMAZON_ACCESS_SCRIPT
 from app.plugin.infra.crawler.diagnostics import exception_facts
 
+from .assistance import manual_status
 from .browser import EdgeBrowser
 from .diagnostics import capture_failure
-from .runtime import CURRENT_ASSISTANCE
+from .runtime import CURRENT_ASSISTANCE, CURRENT_CHECKPOINT
 from .schema import CollectionIssue, CollectionRequest, CollectionResult, MarketProduct, ObservationMetric
 
 EXTRACT = Path(__file__).with_name("extract.js").read_text(encoding="utf-8").replace("__SHARED_AMAZON_ACCESS__", AMAZON_ACCESS_SCRIPT)
@@ -65,16 +66,21 @@ class DetailIdentityError(RuntimeError):
 async def snapshot(browser: EdgeBrowser) -> dict:
     navigation = getattr(browser, "navigation_info", {})
     status = navigation.get("http_status") if isinstance(navigation, dict) else None
+    assistance = CURRENT_ASSISTANCE.get()
     if type(status) is int and status >= 400:
         error = CollectionBlocked(f"http_{status}", f"目标站返回 HTTP {status}，当前批次停止")
         error.retry_after_seconds = navigation.get("retry_after_seconds")
-        raise error
+        if not manual_status(assistance, status, error.retry_after_seconds) or not await assistance(browser, error.code):
+            raise error
     data = await browser.evaluate(EXTRACT)
     if not isinstance(data, dict):
         raise RuntimeError("页面没有返回可解析的内容")
     if data["blocked"]:
-        assistance = CURRENT_ASSISTANCE.get()
-        if data["blocked"] in {"captcha", "human_verification"} and assistance is not None:
+        needs_human = data["blocked"] in {"captcha", "human_verification"} or (
+            data["blocked"] in {"access_denied", "age_verification", "login_required"}
+            and hasattr(getattr(assistance, "client", None), "begin_verification")
+        )
+        if needs_human and assistance is not None:
             await capture_failure(browser, stage="manual_verification", code=data["blocked"], message="人工处理前的验证现场")
             if await assistance(browser, data["blocked"]):
                 data = await browser.evaluate(EXTRACT)
@@ -173,21 +179,26 @@ def entry_url(request):
 
 
 async def collect(request: CollectionRequest, browser: EdgeBrowser) -> CollectionResult:
-    result = CollectionResult(request=request)
+    checkpoint = CURRENT_CHECKPOINT.get()
+    result = checkpoint.load(request) if checkpoint is not None else CollectionResult(request=request)
     stage = "market_context"
     current_asin, actual_asin = None, None
     try:
         await browser.navigate(entry_url(request))
         result.delivery_text = await verify_delivery(browser, request.postal_code)
         result.delivery_verified = True
-        products: dict[str, MarketProduct] = {}
-        if request.target_asins:
+        products = {product.asin: product for product in result.products}
+        if request.target_asins and not products:
             result.products = [MarketProduct(asin=asin, title="", url=f"https://www.amazon.com/dp/{asin}")
                                for asin in request.target_asins]
-        else:
+            if checkpoint is not None:
+                checkpoint.save(result, search_done=True)
+        elif not request.target_asins and (checkpoint is None or not checkpoint.search_done):
             stage = "search"
             excluded = set(request.exclude_product_ids)
-            for page in range(request.start_page, min(101, request.start_page + request.max_pages)):
+            start = checkpoint.next_page if checkpoint is not None else request.start_page
+            stop = min(101, request.start_page + request.max_pages)
+            for page in range(start, stop):
                 await asyncio.sleep(request.interval_seconds)
                 if page > request.start_page:
                     await browser.navigate(search_url(request.keyword, page))
@@ -212,11 +223,16 @@ async def collect(request: CollectionRequest, browser: EdgeBrowser) -> Collectio
                 result.products = list(products.values())
                 result.next_page = page if remaining_cards else page + 1
                 result.search_exhausted = (not data["has_next"] and not remaining_cards) or result.next_page > 100
-                if len(products) >= request.max_products or not data["has_next"]:
+                finished = len(products) >= request.max_products or not data["has_next"] or page + 1 == stop
+                if checkpoint is not None:
+                    checkpoint.save(result, search_done=finished, next_page=page + 1)
+                if finished:
                     break
             result.products = list(products.values())
         stage = "detail"
         for index, product in enumerate(result.products):
+            if checkpoint is not None and product.detail_status == "completed":
+                continue
             current_asin, actual_asin = product.asin, None
             await asyncio.sleep(request.interval_seconds)
             try:
@@ -264,6 +280,8 @@ async def collect(request: CollectionRequest, browser: EdgeBrowser) -> Collectio
                         enriched.field_sources[field] = product.field_sources[field]
                 enriched.quality_flags = ["missing_fields"] if enriched.missing_fields else []
                 result.products[index] = enriched
+                if checkpoint is not None:
+                    checkpoint.save(result, search_done=True)
             except CollectionBlocked:
                 product.detail_status = "blocked"
                 product.quality_flags = list(dict.fromkeys([*product.quality_flags, "detail_blocked"]))
@@ -284,6 +302,8 @@ async def collect(request: CollectionRequest, browser: EdgeBrowser) -> Collectio
             result.products = [p for p in result.products if p.detail_status == "completed"]
         result.status = "partial" if result.issues else "completed"
     except CollectionBlocked as error:
+        if checkpoint is not None:
+            checkpoint.record_blocked_page(browser)
         result.status = "partial" if result.products else "blocked"
         reference = await capture_failure(browser, stage=stage, code=error.code, message=str(error),
                                           expected_asin=current_asin, actual_asin=actual_asin, error=error)

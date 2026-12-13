@@ -24,6 +24,12 @@ def log_local_error(path, phase, error):
     print(f"{path}：人工验证协助异常，阶段 {phase}，{type(error).__name__}{status}。", flush=True)
 
 
+def manual_status(assistance, status, retry_after):
+    return hasattr(getattr(assistance, "client", None), "begin_verification") and (
+        status in {401, 403, 429} or (status >= 400 and retry_after is not None)
+    )
+
+
 def verification_message(data, expected_postal, *, detail_required, current_url, requested_url):
     if data.get("blocked"):
         return "页面仍需要验证，请处理后再点击继续"
@@ -96,7 +102,9 @@ class HumanAssistance:
         resume_pending = False
         continued = False
         expected_postal = postal_code or getattr(getattr(browser, "market_request", None), "postal_code", None)
-        detail_required = code in {"captcha", "human_verification"}
+        detail_required = code in {"captcha", "human_verification"} or (
+            hasattr(self.client, "begin_verification") and code != "delivery_unverified"
+        )
         message = (f"请在当前页面确认美国配送邮编 {postal_code}，然后点击继续采集"
                    if postal_code else "请在原浏览器完成人工验证，打开正常商品详情页后点击继续采集")
         from .service import EXTRACT
@@ -104,6 +112,7 @@ class HumanAssistance:
         previous_navigation = getattr(browser, "navigation_info", {})
         requested_url = previous_navigation.get("requested_url") or getattr(page, "url", "")
         retry_after = previous_navigation.get("verification_retry_after_seconds") or previous_navigation.get("retry_after_seconds") or 0
+        begin_verification = getattr(self.client, "begin_verification", None)
 
         def capture_retry_after(response):
             nonlocal retry_after
@@ -115,11 +124,16 @@ class HumanAssistance:
             ):
                 advised = retry_after_seconds(response.headers.get("retry-after"), limit=MAX_VERIFICATION_RETRY_AFTER_SECONDS)
                 retry_after = max(retry_after, advised or 0)
+                if begin_verification is not None:
+                    browser.record_navigation(response, requested_url)
+                    self.client.observe_retry_after(retry_after)
 
         observe = callable(getattr(page, "on", None)) and callable(getattr(page, "remove_listener", None))
         if observe:
             page.on("response", capture_retry_after)
         try:
+            if begin_verification is not None:
+                retry_after = begin_verification(code, requested_url, getattr(page, "url", ""), retry_after)
             while self.live_desktop or time.monotonic() < deadline:
                 try:
                     if self.live_desktop and not resume_pending:
@@ -294,3 +308,6 @@ class HumanAssistance:
             await self.exchange()
         except (httpx.HTTPError, RuntimeError) as error:
             raise RuntimeError("验证通过后无法确认采集租约，已停止续采") from error
+        end_cooldown = getattr(self.client, "end_cooldown", None)
+        if end_cooldown is not None:
+            end_cooldown()

@@ -1,10 +1,14 @@
 """有效批次的临时人工接管；图片与输入只使用短寿命私有缓存。"""
 
 import json
+import os
 import secrets
 import time
 from math import ceil
 
+import httpx
+
+from ..collector.dispatch_client import BatchDispatchClient
 from .assistance_notification import schedule_verification
 from .desktop import collector_offer, offer, revoke
 from .model import ResearchRunModel
@@ -18,8 +22,13 @@ class AssistanceService:
     async def active(self, task_id, run_id):
         task = await self.research.task(task_id)
         run = await self.db.get(ResearchRunModel, run_id)
-        if run is None or run.task_id != task_id or task.active_run_id != run_id or task.status != "running" or run.status != "running" or run.lease_until < utcnow():
+        if (
+            run is None or run.task_id != task_id or task.active_run_id != run_id
+            or task.status != "running" or run.status != "running"
+            or (run.dispatch_state is None and run.lease_until < utcnow())
+        ):
             raise conflict("该批次已结束或租约失效，不能操作浏览器")
+        return run
 
     @staticmethod
     def keys(task_id, run_id):
@@ -76,7 +85,9 @@ class AssistanceService:
         return command
 
     async def view(self, task_id, run_id):
-        await self.active(task_id, run_id)
+        run = await self.active(task_id, run_id)
+        if run.dispatch_state is not None:
+            return await self.direct_status(run_id) if run.dispatch_state == "active" else None
         image_key, _, _, status_key = self.keys(task_id, run_id)
         raw = await self.redis.get(status_key)
         if not raw:
@@ -93,6 +104,12 @@ class AssistanceService:
         return status
 
     async def command(self, task_id, run_id, data):
+        run = await self.active(task_id, run_id)
+        if run.dispatch_state is not None:
+            if data.action != "resume" or run.dispatch_state != "active":
+                raise conflict("请在实时窗口完成验证后点击继续")
+            await self.direct_call("desktop_command", run_id, "resume")
+            return
         frame = await self.view(task_id, run_id)
         if frame and frame["state"] == "desktop":
             if data.action not in {"resume", "stop"}:
@@ -114,7 +131,31 @@ class AssistanceService:
             raise conflict("前一操作尚在处理，请等待页面刷新")
 
     async def desktop(self, task_id, run_id):
+        run = await self.active(task_id, run_id)
         status = await self.view(task_id, run_id)
         if not status or status["state"] != "desktop":
             raise conflict("当前批次没有等待实时接管")
-        return await offer(self.redis, task_id, run_id, http_transport=status.get("http_transport", False))
+        return await offer(self.redis, task_id, run_id, http_transport=status.get("http_transport", False),
+                           direct=run.dispatch_state is not None)
+
+    @staticmethod
+    async def direct_call(method, *args):
+        try:
+            async with BatchDispatchClient.from_file(os.environ["SELECTION_DISPATCH_CREDENTIALS_FILE"]) as client:
+                return await getattr(client, method)(*args)
+        except (httpx.HTTPError, OSError, KeyError, ValueError, RuntimeError):
+            raise conflict("Collector 的验证现场暂不可用，请稍后重试") from None
+
+    async def direct_status(self, run_id):
+        batch = await self.direct_call("status", run_id)
+        state = batch["state"]
+        progress = batch.get("progress") or {}
+        code = (progress.get("verification") or {}).get("code", "human_verification")
+        if state == "cooldown":
+            return {"state": "cooldown", "code": code, "resume_at": batch["ready_at"], "message": "验证已通过，等待冷却结束"}
+        if state in {"waiting_human", "waiting_reopen", "reopening", "reopening_active"}:
+            message = progress.get("verification_message") or "等待人工接管验证"
+            if state == "waiting_reopen":
+                message = "原浏览器已退出，点击接管后将重新打开受阻页面"
+            return {"state": "desktop", "code": code, "message": message}
+        return None

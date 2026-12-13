@@ -151,6 +151,7 @@ class MaintenanceService:
             ResearchTaskModel, ResearchTaskModel.id == ProductWatchModel.active_task_id,
         ).join(ResearchRunModel, ResearchRunModel.id == ResearchTaskModel.active_run_id).where(
             ProductWatchModel.category_id.in_(scope), ResearchTaskModel.status == "running",
+            ResearchRunModel.dispatch_state.is_(None),
             ResearchRunModel.status == "running", ResearchRunModel.lease_until < utcnow(),
         ))).all()
         for watch, task, run in rows:

@@ -83,7 +83,13 @@ def test_migration_matches_models_and_downgrade_preserves_other_tables():
         maintenance_spec.loader.exec_module(maintenance_migration)
         maintenance_migration.op = Operations(context)
         maintenance_migration.upgrade()
+        dispatch_spec = importlib.util.spec_from_file_location("selection_dispatch_migration", path.with_name("2026_12_13_selection_dispatch.py"))
+        dispatch_migration = importlib.util.module_from_spec(dispatch_spec)
+        dispatch_spec.loader.exec_module(dispatch_migration)
+        dispatch_migration.op = Operations(context)
+        dispatch_migration.upgrade()
         assert compare_metadata(context, MappedBase.metadata) == []
+        dispatch_migration.downgrade()
         maintenance_migration.downgrade()
         current_table = Table("selection_research_task", MetaData(), autoload_with=connection)
         legacy = connection.execute(select(current_table)).mappings().one()

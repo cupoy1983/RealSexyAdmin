@@ -1,0 +1,56 @@
+name: realsexy-selection-independent
+
+services:
+  collector:
+    build:
+      context: ../../../../..
+      dockerfile: backend/app/plugin/module_selection/deploy/Dockerfile
+    image: ${COLLECTOR_IMAGE:-selection-collector:local}
+    init: true
+    restart: unless-stopped
+    shm_size: ${COLLECTOR_SHM_SIZE:-256m}
+    security_opt:
+      - seccomp=./seccomp_profile.json
+    mem_limit: ${COLLECTOR_MEMORY_LIMIT:-1536m}
+    memswap_limit: ${COLLECTOR_MEMORY_LIMIT:-1536m}
+    cpus: ${COLLECTOR_CPUS:-1}
+    command:
+      - xvfb-run
+      - -a
+      - -s
+      - -screen 0 1280x720x24 -nolisten tcp
+      - python
+      - -m
+      - module_selection.collection.dispatch_worker
+      - --host
+      - 0.0.0.0
+      - --registry
+      - /run/selection/registry.json
+      - --cert
+      - /run/selection/tls.crt
+      - --key
+      - /run/selection/tls.key
+      - --state
+      - /data/private
+      - --output
+      - /data/batches
+      - --diagnostics
+      - /data/diagnostics
+    environment:
+      SELECTION_ENGINE: crawlee
+      CRAWLEE_MEMORY_MBYTES: ${COLLECTOR_BROWSER_MEMORY_MB:-1152}
+    ports:
+      - "${SELECTION_LISTEN_IP:?Set the Collector LAN address}:${SELECTION_LISTEN_PORT:-8742}:8742"
+    volumes:
+      - collector-data:/data
+      - ${SELECTION_SERVICE_CONFIG_DIR:?Set the private Collector service directory}:/run/selection:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  collector-data:
+    external: true
+    name: ${SELECTION_DATA_VOLUME:?Set the verified Collector data volume}

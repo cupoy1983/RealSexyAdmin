@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import secrets
 from datetime import UTC, datetime, timedelta
 
@@ -79,11 +80,13 @@ class ResearchService:
             "result": run.result,
         } for run in runs]}
 
-    async def claim(self, capabilities: ClaimSchema | None = None) -> dict | None:
+    async def claim(self, capabilities: ClaimSchema | None = None, *, dispatched: bool = False) -> dict | None:
         capabilities = capabilities or ClaimSchema()
         if "amazon" not in capabilities.sources or "amazon:US" not in capabilities.markets:
             return None
         await CategoryCRUD(self.db).lock()
+        if not dispatched and os.environ.get("SELECTION_DISPATCH_CREDENTIALS_FILE"):
+            return None
         if FEATURE in capabilities.features:
             await PlanService(self.auth, self.db).release_expired(utcnow() - RESULT_RECOVERY_GRACE)
         # 先选最早任务，再用条件更新争用；不依赖 SQLite 不支持的 SKIP LOCKED。
@@ -125,6 +128,7 @@ class ResearchService:
                 task_id=task_id, status="running", lease_hash=hashlib.sha256(token.encode()).hexdigest(),
                 lease_until=utcnow() + timedelta(seconds=LEASE_SECONDS),
                 created_id=self.auth.user.id, updated_id=self.auth.user.id,
+                dispatch_state="pending" if dispatched else None,
             )
             self.db.add(run)
             await self.db.flush()
@@ -143,7 +147,7 @@ class ResearchService:
         if for_update:
             query = query.with_for_update()
         run = await self.db.scalar(query)
-        if run is None or run.created_id != self.auth.user.id or not secrets.compare_digest(
+        if run is None or run.dispatch_state is not None or run.created_id != self.auth.user.id or not secrets.compare_digest(
             run.lease_hash, hashlib.sha256(token.encode()).hexdigest(),
         ):
             raise conflict("执行批次或领取凭据不匹配")
@@ -181,7 +185,7 @@ class ResearchService:
             return {"run_id": run.id, "status": run.status, "replayed": True}
         self.validate_result(row, result)
         expired = run.lease_until < utcnow()
-        if run.status != "running" or (expired and not self.can_recover_result(row, run, result)):
+        if run.status != "running" or (expired and run.dispatch_state is None and not self.can_recover_result(row, run, result)):
             raise conflict("执行批次已失效，结果保留在采集端，请人工确认")
         # 条件更新先锁住任务；取消、重试、重复回传只能有一个成功。
         changed = await self.db.execute(update(ResearchTaskModel).where(
@@ -258,7 +262,9 @@ class ResearchService:
         runs = await self.crud.runs(task_id)
         active = next((run for run in runs if run.id == row.active_run_id), None)
         if action == "retry":
-            if row.status == "queued" or (row.status == "running" and active and active.lease_until >= utcnow()):
+            if row.status == "queued" or (
+                row.status == "running" and active and (active.dispatch_state is not None or active.lease_until >= utcnow())
+            ):
                 raise conflict("任务正在等待或执行，请勿重复启动")
             if row.category_id is None:
                 raise conflict("历史任务尚未关联类目，请选择类目新建任务")

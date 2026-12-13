@@ -70,7 +70,17 @@ async def machine_auth(
     if credentials is None:
         raise CustomException(msg="采集端未认证", status_code=401)
     worker = registered_worker(credentials.credentials)
-    user = await db.scalar(select(UserModel).where(UserModel.id == worker["user_id"], UserModel.is_deleted.is_(False)))
+    auth = await collector_identity(db, worker["user_id"])
+    request.state.ctx = SimpleNamespace(user_username="collector:" + worker["id"])
+    request.state.collector_id = worker["id"]
+    rotation_id = worker.get("rotation_id")
+    if isinstance(rotation_id, str) and re.fullmatch(r"[a-f0-9]{32}", rotation_id):
+        request.state.collector_rotation_id = rotation_id
+    return auth
+
+
+async def collector_identity(db, user_id: int) -> AuthSchema:
+    user = await db.scalar(select(UserModel).where(UserModel.id == user_id, UserModel.is_deleted.is_(False)))
     if user is None or user.status != 0:
         raise CustomException(msg="采集端绑定账号不可用", status_code=403)
     if not user.is_superuser:
@@ -82,10 +92,5 @@ async def machine_auth(
             ).limit(1))
         if permission is None:
             raise CustomException(msg="采集端绑定账号无选品权限", status_code=403)
-    request.state.ctx = SimpleNamespace(user_username="collector:" + worker["id"])
-    request.state.collector_id = worker["id"]
-    rotation_id = worker.get("rotation_id")
-    if isinstance(rotation_id, str) and re.fullmatch(r"[a-f0-9]{32}", rotation_id):
-        request.state.collector_rotation_id = rotation_id
     core_user = CoreUserSchema.model_validate(user).model_copy(update={"is_superuser": False})
     return AuthSchema(user=core_user, permissions=[PERMISSION])
