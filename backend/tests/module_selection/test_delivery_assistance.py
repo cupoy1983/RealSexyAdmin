@@ -258,6 +258,21 @@ def test_verification_does_not_accept_a_search_page_or_an_unrelated_product():
     )
 
 
+def test_verification_accepts_only_the_requested_search_with_visible_results():
+    original = "https://www.amazon.com/s?k=fixture&page=2"
+    result = {"delivery": "New York 10001", "cards": [{"asin": "B000000001", "title": "Fixture"}]}
+
+    def check(url, data):
+        return module.verification_message(
+            data, "10001", detail_required=True, current_url=url, requested_url=original, search_url=original,
+        )
+
+    assert check(original, result) is None
+    assert "原搜索结果" in check(original.replace("fixture", "unrelated"), result)
+    assert "原搜索结果" in check(original.replace("page=2", "page=3"), result)
+    assert "尚未显示商品结果" in check(original, {**result, "cards": []})
+
+
 @pytest.mark.parametrize("asin", [None, "B000000002"])
 def test_verification_uses_the_rendered_detail_page_without_requiring_an_extracted_asin(asin):
     data = {
@@ -284,6 +299,7 @@ async def test_realtime_window_reopens_after_timeout_and_stays_open_when_verific
     started = []
     second_closed = module.asyncio.Event()
     rejection_seen = False
+    rejected = Mock()
 
     async def relay(root, path, window, ticket):
         started.append(window)
@@ -311,12 +327,15 @@ async def test_realtime_window_reopens_after_timeout_and_stays_open_when_verific
             if "未识别到商品详情页标题" in payload["message"]:
                 assert not second_closed.is_set()
                 rejection_seen = True
-            return {"action": "resume"}
+            return {"action": "resume", "check_id": "second" if rejection_seen else "first"}
         return None
 
     monkeypatch.setattr(module, "relay_display", relay)
     monkeypatch.setattr(module.asyncio, "sleep", sleep)
-    helper = HumanAssistance(SimpleNamespace(live_desktop=True, base_url="https://fixture/selection/collector/"), "75/runs/80", "fixture", timeout=0)
+    helper = HumanAssistance(
+        SimpleNamespace(live_desktop=True, base_url="https://fixture/selection/collector/", reject_verification=rejected),
+        "75/runs/80", "fixture", timeout=0,
+    )
     helper.exchange = AsyncMock(side_effect=exchange)
     helper.cooldown_after_verification = AsyncMock()
     page = SimpleNamespace(url="https://www.amazon.com/dp/B000000001", is_closed=lambda: False)
@@ -332,4 +351,71 @@ async def test_realtime_window_reopens_after_timeout_and_stays_open_when_verific
     assert started == ["first", "second"]
     assert rejection_seen and second_closed.is_set()
     assert browser.evaluate.await_count == 2
+    rejected.assert_called_once_with("first", "未识别到商品详情页标题。请等页面加载完成后再点击继续。")
     helper.cooldown_after_verification.assert_awaited_once_with(0, code="captcha")
+
+
+@pytest.mark.parametrize(
+    "path,returned_status,returned_block,allow,retry_after",
+    [
+        ("/dp/B000000001", 200, None, True, 0),
+        ("/s?k=fixture&page=2", 200, None, True, 0),
+        ("/", 200, None, True, 0),
+        ("/s?k=fixture", 200, "captcha", False, 0),
+        ("/s?k=fixture", 503, None, False, 0),
+        ("/s?k=fixture", 200, None, False, 720),
+    ],
+)
+async def test_continue_from_home_rechecks_original_page_in_the_same_browser(
+    path, returned_status, returned_block, allow, retry_after, monkeypatch,
+):
+    from app.plugin.module_selection.collection.schema import CollectionRequest
+    from app.plugin.module_selection.collection.service import entry_url
+
+    home = "https://www.amazon.com/"
+    original = "https://www.amazon.com" + path
+    request = CollectionRequest(keyword="fixture")
+    target = entry_url(request) if path == "/" else original
+    page = SimpleNamespace(url=home, is_closed=lambda: False)
+    rejected = Mock()
+    client = SimpleNamespace(
+        live_desktop=True, begin_verification=Mock(return_value=retry_after), reject_verification=rejected,
+    )
+    helper = HumanAssistance(client, "75/runs/85", "fixture")
+    commands = iter(({"action": "resume", "check_id": "check"}, {"action": "stop"}))
+
+    async def exchange(payload=None, **_kwargs):
+        return next(commands, None) if payload["state"] == "desktop" else None
+
+    async def navigate(url, *, reuse_preloaded=True):
+        assert url == target and reuse_preloaded is False
+        page.url = url
+        browser.navigation_info["http_status"] = returned_status
+
+    helper.exchange = AsyncMock(side_effect=exchange)
+    helper.cooldown_after_verification = AsyncMock()
+    browser = SimpleNamespace(
+        page=page, market_request=request, verify_host=Mock(), navigate=AsyncMock(side_effect=navigate),
+        navigation_info={"requested_url": original},
+        evaluate=AsyncMock(side_effect=[
+            {"page_url": home, "blocked": None, "delivery": "New York 10001"},
+            {
+                "page_url": target, "blocked": returned_block, "delivery": "New York 10001",
+                "detail": {"title": "Fixture", "asin": "B000000001"},
+                "cards": [{"title": "Fixture", "asin": "B000000001"}],
+            },
+        ]),
+    )
+    assert await helper(browser, "captcha") is allow
+    client.begin_verification.assert_called_once_with("captcha", target, home, 0)
+    if retry_after:
+        browser.navigate.assert_not_awaited()
+        assert "继续等待" in rejected.call_args.args[1]
+    else:
+        browser.navigate.assert_awaited_once_with(target, reuse_preloaded=False)
+    if allow:
+        rejected.assert_not_called()
+        helper.cooldown_after_verification.assert_awaited_once_with(0, code="captcha")
+    else:
+        rejected.assert_called_once()
+        helper.cooldown_after_verification.assert_not_awaited()

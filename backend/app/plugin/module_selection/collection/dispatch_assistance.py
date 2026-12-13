@@ -37,6 +37,8 @@ class DispatchAssistance:
         if not verification["url"]:
             raise DispatchError(409, "original_page_unavailable")
         self.progress.data["verification"] = verification
+        self.progress.data.pop("verification_check", None)
+        self.progress.data.pop("verification_message", None)
         if not previous:
             self.progress.data["verification_episode"] = self.progress.data.get("verification_episode", 0) + 1
         self.progress.update("waiting_human")
@@ -53,11 +55,16 @@ class DispatchAssistance:
         self.progress.store.end_cooldown(batch["run_id"], batch["generation"], time.time())
         self.progress.state = "running"
         self.progress.data.pop("verification", None)
+        self.progress.data.pop("verification_check", None)
+        self.progress.data.pop("verification_message", None)
         self.progress.update("running")
 
     def set_command(self, owner, action, window=None):
         if owner != self.progress.batch["owner"] or self.progress.state != "waiting_human":
             raise DispatchError(409, "batch_not_waiting_for_verification")
+        check = self.progress.data.get("verification_check")
+        if action == "resume" and check and check["state"] == "pending":
+            return {"check_id": check["id"]}
         if self.command is not None:
             raise DispatchError(409, "command_pending")
         if action == "desktop":
@@ -68,8 +75,19 @@ class DispatchAssistance:
             self.window = Window(window, secrets.token_urlsafe(32), time.monotonic() + 600)
             self.command = {"action": "desktop", "window": window, "ticket": self.window.ticket}
         else:
-            self.command = {"action": action}
+            check_id = secrets.token_hex(16)
+            self.progress.data["verification_check"] = {"id": check_id, "state": "pending"}
+            self.progress.update("waiting_human")
+            self.command = {"action": action, "check_id": check_id}
+            return {"check_id": check_id}
         return {}
+
+    def reject_verification(self, check_id, message):
+        check = self.progress.data.get("verification_check")
+        if check and check["id"] == check_id and check["state"] == "pending":
+            check["state"] = "rejected"
+            self.progress.data["verification_message"] = message
+            self.progress.update("waiting_human")
 
     async def viewer(self, owner, identifier, action, data):
         if owner != self.progress.batch["owner"]:
@@ -129,6 +147,7 @@ class DispatchAssistance:
             self.progress.data["retry_reason"] = reason
             self.progress.update(self.progress.state)
         if frame.get("state") == "cooldown":
+            self.progress.data.pop("verification_check", None)
             self.progress.update("cooldown", ready_at=frame["resume_at"])
         if frame.get("state") != "desktop":
             return None

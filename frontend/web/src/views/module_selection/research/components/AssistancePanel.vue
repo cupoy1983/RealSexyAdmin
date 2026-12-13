@@ -3,14 +3,32 @@
     <template #header>{{ status?.state === "cooldown" ? "等待恢复采集" : "人工验证" }}</template>
     <p v-if="notice" role="status">{{ notice }}</p>
     <template v-if="status?.state === 'desktop'">
-      <ElAlert :title="status.message" type="warning" :closable="false" />
+      <ElAlert
+        :title="
+          checking
+            ? '正在复核采集页面和配送邮编，请稍候。'
+            : status.verification_check?.state === 'rejected'
+              ? `复核未通过。 ${status.message}`
+              : status.message
+        "
+        :type="checking ? 'info' : 'warning'"
+        :closable="false"
+      />
+      <p>
+        完成 Amazon 验证后点继续。如果页面回到首页，系统会打开原采集页面并复核。
+      </p>
       <p>每次接管最多开放 10 分钟。窗口断开后，可以重新打开同一浏览器。</p>
       <ElSpace wrap style="margin-top: 12px">
         <ElButton v-if="!desktopOpen" :loading="opening" @click="openDesktop"
           >打开实时接管</ElButton
         >
         <ElButton v-else @click="closeDesktop">关闭接管窗口</ElButton>
-        <ElButton type="primary" :disabled="busy || !desktopConnected" @click="send('resume')">
+        <ElButton
+          type="primary"
+          :loading="checking"
+          :disabled="busy || checking || !desktopConnected"
+          @click="send('resume')"
+        >
           验证完成，继续采集
         </ElButton>
         <ElButton v-if="desktopConnected" :disabled="busy" @click="openBrowserData">
@@ -120,6 +138,12 @@ const statusText = computed(() => {
 });
 const text = ref("");
 const busy = ref(false);
+const checkId = ref<string>();
+const checking = computed(() => {
+  if (status.value?.state !== "desktop") return false;
+  const check = status.value.verification_check;
+  return check?.state === "pending" || Boolean(checkId.value && check?.id !== checkId.value);
+});
 const notice = ref("");
 const refreshFailureNotice = "暂时无法取得验证状态，正在重试。";
 const showPanel = computed(() =>
@@ -194,6 +218,7 @@ async function refreshPicture() {
 async function refresh() {
   if (stopped || fetching || !props.active || !props.runId) return;
   fetching = true;
+  const submittedCheck = checkId.value;
   nowSeconds.value = Date.now() / 1000;
   try {
     const response = await ResearchAPI.assistance(props.taskId, props.runId);
@@ -207,6 +232,13 @@ async function refresh() {
         notice.value = "";
       }
       status.value = latest;
+      if (
+        latest?.state !== "desktop" ||
+        latest.verification_check?.id === checkId.value ||
+        (submittedCheck === checkId.value && latest.verification_check !== undefined)
+      ) {
+        checkId.value = undefined;
+      }
       if (status.value?.state !== "desktop") closeDesktop();
     }
   } catch {
@@ -224,22 +256,25 @@ async function send(action: AssistanceCommand["action"], coordinates?: { x: numb
   if (
     !props.runId ||
     busy.value ||
+    (liveResume && checking.value) ||
     (!liveResume && (action === "reload" ? !canReload.value : !frame.value))
   )
     return;
   busy.value = true;
-  notice.value = "";
+  notice.value = liveResume ? "正在提交复核请求。" : "";
   try {
-    await ResearchAPI.control(props.taskId, props.runId, {
+    const response = await ResearchAPI.control(props.taskId, props.runId, {
       action,
       ...(action === "reload" ? {} : { frame_id: frame.value?.frame_id }),
       ...coordinates,
       ...(action === "text" ? { secret: text.value } : {}),
     });
+    if (liveResume && status.value?.state === "desktop") {
+      const id = response.data.data?.check_id;
+      if (id !== status.value.verification_check?.id) checkId.value = id;
+    }
     text.value = "";
-    notice.value = liveResume
-      ? "正在复核商品详情页和配送邮编。"
-      : "操作已发送，请等待采集页面刷新。";
+    notice.value = liveResume ? "" : "操作已发送，请等待采集页面刷新。";
   } catch {
     notice.value = liveResume
       ? "复核请求未被接受，请检查接管是否还连接，再重试。"

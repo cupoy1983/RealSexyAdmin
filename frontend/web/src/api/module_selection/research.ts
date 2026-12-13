@@ -1,4 +1,4 @@
-import { request } from "@utils";
+import { request, type ExtendedRequestConfig } from "@utils";
 
 const RESEARCH_API_PATH = "/selection/research-task";
 
@@ -109,6 +109,7 @@ export type AssistanceStatus =
       state: "preparing" | "frame_unavailable" | "desktop" | "cooldown" | "closed";
       deadline?: number;
       resume_at?: number;
+      verification_check?: { id: string; state: "pending" | "rejected" } | null;
       reload_supported?: boolean;
       message: string;
     };
@@ -151,11 +152,13 @@ const ResearchAPI = {
     });
   },
   control(taskId: number, runId: number, data: AssistanceCommand) {
-    return request<ApiResponse<null>>({
+    const config: ExtendedRequestConfig = {
       url: `${RESEARCH_API_PATH}/${taskId}/runs/${runId}/assistance`,
       method: "post",
       data,
-    });
+      showSuccessMessage: data.action !== "resume",
+    };
+    return request<ApiResponse<{ check_id?: string } | null>>(config);
   },
   desktop(taskId: number, runId: number) {
     return request<ApiResponse<{ secret: { window: string; ticket: string } }>>({

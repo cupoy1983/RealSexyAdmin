@@ -38,7 +38,7 @@ function open() {
         ElCard: Container,
         ElSpace: Container,
         ElText: Container,
-        ElAlert: true,
+        ElAlert: defineComponent({ props: ["title"], template: "<div>{{ title }}</div>" }),
         ElButton: Button,
         ElInput: true,
       },
@@ -110,9 +110,46 @@ describe("采集端人工接管", () => {
       [0xffe3, "ControlLeft", false],
     ]);
     expect(api.control).not.toHaveBeenCalled();
+    api.control.mockResolvedValueOnce({ data: { data: { check_id: "first" } } });
     await resumeButton.trigger("click");
     await flushPromises();
     expect(api.control).toHaveBeenCalledWith(1, 2, { action: "resume" });
+    expect(resumeButton.attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("正在复核采集页面和配送邮编");
+    expect(wrapper.text()).not.toContain("验证已通过");
+    api.assistance.mockResolvedValueOnce({
+      data: {
+        data: {
+          secret: {
+            state: "desktop",
+            message: "等待验证",
+            verification_check: { id: "first", state: "pending" },
+          },
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    await resumeButton.trigger("click");
+    expect(api.control).toHaveBeenCalledTimes(1);
+    api.assistance.mockResolvedValueOnce({
+      data: {
+        data: {
+          secret: {
+            state: "desktop",
+            message: "请打开商品详情页",
+            verification_check: { id: "first", state: "rejected" },
+          },
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(resumeButton.attributes("disabled")).toBeUndefined();
+    expect(wrapper.text()).toContain("复核未通过。 请打开商品详情页");
+    expect(wrapper.find('[aria-label="实时验证浏览器"]').exists()).toBe(true);
+    api.control.mockResolvedValueOnce({ data: { data: { check_id: "second" } } });
+    await resumeButton.trigger("click");
+    await flushPromises();
+    expect(resumeButton.attributes("disabled")).toBeDefined();
     api.assistance.mockResolvedValueOnce({
       data: { data: { secret: { state: "cooldown", resume_at: 1800000000 } } },
     });

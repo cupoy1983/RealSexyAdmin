@@ -108,8 +108,7 @@ class AssistanceService:
         if run.dispatch_state is not None:
             if data.action != "resume" or run.dispatch_state != "active":
                 raise conflict("请在实时窗口完成验证后点击继续")
-            await self.direct_call("desktop_command", run_id, "resume")
-            return
+            return await self.direct_call("desktop_command", run_id, "resume")
         frame = await self.view(task_id, run_id)
         if frame and frame["state"] == "desktop":
             if data.action not in {"resume", "stop"}:
@@ -157,5 +156,6 @@ class AssistanceService:
             message = progress.get("verification_message") or "等待人工接管验证"
             if state == "waiting_reopen":
                 message = "原浏览器已退出，点击接管后将重新打开受阻页面"
-            return {"state": "desktop", "code": code, "message": message}
+            return {"state": "desktop", "code": code, "message": message,
+                    "verification_check": progress.get("verification_check") if state == "waiting_human" else None}
         return None

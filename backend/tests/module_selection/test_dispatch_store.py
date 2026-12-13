@@ -135,9 +135,19 @@ async def test_desktop_reconnect_stays_with_same_batch_and_keeps_wait(tmp_path, 
         await local.viewer("armbian", window, "close", None)
         assert store.status("armbian", 1)["state"] == "waiting_human"
 
-    local.set_command("armbian", "resume")
-    assert local.heartbeat({"secret": {"state": "desktop"}}) == {"action": "resume"}
+    first_check = local.set_command("armbian", "resume")
+    first_id = first_check["check_id"]
+    assert local.set_command("armbian", "resume") == first_check
+    assert store.status("armbian", 1)["progress"]["verification_check"] == {"id": first_id, "state": "pending"}
+    assert local.heartbeat({"secret": {"state": "desktop"}}) == {"action": "resume", "check_id": first_id}
+    local.reject_verification(first_id, "请打开商品详情")
+    assert store.status("armbian", 1)["progress"]["verification_check"] == {"id": first_id, "state": "rejected"}
+    assert store.status("armbian", 1)["progress"]["verification_message"] == "请打开商品详情"
+    next_id = local.set_command("armbian", "resume")["check_id"]
+    assert next_id != first_id
+    assert local.heartbeat({"secret": {"state": "desktop"}}) == {"action": "resume", "check_id": next_id}
     local.heartbeat({"secret": {"state": "cooldown", "resume_at": 720}})
+    assert "verification_check" not in store.status("armbian", 1)["progress"]
     monkeypatch.setattr("app.plugin.module_selection.collection.dispatch_assistance.time.time", lambda: 719)
     with pytest.raises(DispatchError, match="cooldown_not_finished"):
         local.end_cooldown()

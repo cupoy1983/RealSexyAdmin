@@ -122,10 +122,10 @@ class PlaywrightPageBrowser:
         if not expected or actual != expected:
             raise CollectionBlocked("unexpected_host", "页面跳转到其他站点，已暂停采集")
 
-    async def navigate(self, url: str) -> None:
+    async def navigate(self, url: str, *, reuse_preloaded: bool = True) -> None:
         # 初始搜索页已由 Crawlee 加载，避免立即重复请求而破坏访问间隔。
         preloaded, self.preloaded_url = self.preloaded_url, None
-        if preloaded == url:
+        if reuse_preloaded and preloaded == url:
             self.verify_host(url)
             return
         from playwright.async_api import Error

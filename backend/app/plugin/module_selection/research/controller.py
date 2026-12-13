@@ -95,8 +95,10 @@ async def assistance_view(auth: Auth, db: DB, task_id: TaskID, run_id: RunID, re
 
 @ResearchRouter.post("/{task_id}/runs/{run_id}/assistance", summary="人工操作当前采集验证页")
 async def assistance_command(auth: Auth, db: DB, task_id: TaskID, run_id: RunID, data: AssistanceCommand, redis: Annotated[Redis, Depends(redis_getter)]):
-    await AssistanceService(auth, db, redis).command(task_id, run_id, data)
-    return SuccessResponse()
+    result = await AssistanceService(auth, db, redis).command(task_id, run_id, data)
+    if data.action == "resume":
+        return SuccessResponse(data=result, msg="复核请求已提交")
+    return SuccessResponse(data=result)
 
 
 @ResearchRouter.post("/{task_id}/runs/{run_id}/assistance/desktop", summary="打开本批次的实时接管窗口")

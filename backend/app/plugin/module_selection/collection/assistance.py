@@ -3,7 +3,7 @@
 import asyncio
 import re
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -11,6 +11,7 @@ from app.plugin.infra.crawler.http import MAX_VERIFICATION_RETRY_AFTER_SECONDS, 
 from app.plugin.infra.crawler.interactive import frame, interact
 
 from .desktop import relay_display
+from .dispatch_progress import amazon_page
 from .runtime import CURRENT_GATE, NAVIGATION_COOLDOWN_SECONDS
 
 ASSISTANCE_RETRY_REASON = "assistance_local_error"
@@ -30,13 +31,22 @@ def manual_status(assistance, status, retry_after):
     )
 
 
-def verification_message(data, expected_postal, *, detail_required, current_url, requested_url):
+def verification_message(data, expected_postal, *, detail_required, current_url, requested_url, search_url=None):
     if data.get("blocked"):
         return "页面仍需要验证，请处理后再点击继续"
     if expected_postal and expected_postal not in (data.get("delivery") or ""):
         return f"请在原浏览器确认配送邮编 {expected_postal} 后再点击继续"
+    rendered_url = urlsplit(data.get("page_url") or current_url) if search_url or detail_required else None
+    if search_url and rendered_url.path.rstrip("/") == "/s":
+        expected = parse_qs(urlsplit(search_url).query)
+        actual = parse_qs(rendered_url.query)
+        if (not amazon_page(rendered_url.geturl()) or actual.get("k") != expected.get("k")
+                or actual.get("page", ["1"]) != expected.get("page", ["1"])):
+            return "请打开本批次的原搜索结果后再点击继续"
+        return None if any(card.get("asin") and card.get("title") for card in data.get("cards") or []) else (
+            "原搜索页尚未显示商品结果，请检查页面后再点击继续"
+        )
     if detail_required:
-        rendered_url = urlsplit(data.get("page_url") or current_url)
         if rendered_url.scheme != "https" or rendered_url.hostname not in {"amazon.com", "www.amazon.com"}:
             return "请回到 Amazon 美国站的商品详情页后再点击继续。"
         current = DETAIL_PATH.search(rendered_url.path)
@@ -106,6 +116,7 @@ class HumanAssistance:
             timer.reschedule(None)
         announced = False
         resume_pending = False
+        check_id = None
         continued = False
         expected_postal = postal_code or getattr(getattr(browser, "market_request", None), "postal_code", None)
         detail_required = code in {"captcha", "human_verification"} or (
@@ -113,15 +124,27 @@ class HumanAssistance:
         )
         message = (f"请在当前页面确认美国配送邮编 {postal_code}，然后点击继续采集"
                    if postal_code else "请在原浏览器完成人工验证，打开正常商品详情页后点击继续采集")
-        from .service import EXTRACT
+        from .service import EXTRACT, entry_url
 
         previous_navigation = getattr(browser, "navigation_info", {})
         requested_url = previous_navigation.get("requested_url") or getattr(page, "url", "")
         retry_after = previous_navigation.get("verification_retry_after_seconds") or previous_navigation.get("retry_after_seconds") or 0
+        retry_until = time.monotonic() + retry_after
         begin_verification = getattr(self.client, "begin_verification", None)
+        reject_verification = getattr(self.client, "reject_verification", None)
+        return_url = None
+        restored_page = False
+        if begin_verification is not None:
+            target = amazon_page(requested_url)
+            target_path = urlsplit(target or "").path.rstrip("/")
+            if (target_path == "/s" and parse_qs(urlsplit(target).query).get("k")) or DETAIL_PATH.search(target_path):
+                return_url = target
+            elif getattr(browser, "market_request", None) is not None:
+                return_url = entry_url(browser.market_request)
+        search_url = return_url if urlsplit(return_url or "").path.rstrip("/") == "/s" else None
 
         def capture_retry_after(response):
-            nonlocal retry_after
+            nonlocal retry_after, retry_until
             host = urlsplit(response.url).hostname or ""
             if (
                 (host == "amazon.com" or host.endswith(".amazon.com"))
@@ -130,6 +153,8 @@ class HumanAssistance:
             ):
                 advised = retry_after_seconds(response.headers.get("retry-after"), limit=MAX_VERIFICATION_RETRY_AFTER_SECONDS)
                 retry_after = max(retry_after, advised or 0)
+                if advised:
+                    retry_until = max(retry_until, time.monotonic() + advised)
                 if begin_verification is not None:
                     browser.record_navigation(response, requested_url)
                     self.client.observe_retry_after(retry_after)
@@ -139,7 +164,8 @@ class HumanAssistance:
             page.on("response", capture_retry_after)
         try:
             if begin_verification is not None:
-                retry_after = begin_verification(code, requested_url, getattr(page, "url", ""), retry_after)
+                retry_after = begin_verification(code, return_url or requested_url, getattr(page, "url", ""), retry_after)
+                retry_until = time.monotonic() + retry_after
             while self.live_desktop or time.monotonic() < deadline:
                 try:
                     if self.live_desktop and not resume_pending:
@@ -162,6 +188,7 @@ class HumanAssistance:
                                 relay_display(self.client, self.path, command["window"], command["ticket"])
                             )
                         elif command and command.get("action") == "resume":
+                            check_id = command.get("check_id")
                             resume_pending = True
                             continue
                         elif command and command.get("action") == "stop":
@@ -176,13 +203,33 @@ class HumanAssistance:
                         await self.publish_status("preparing", code, message="正在准备原验证页面")
                         announced = True
                     phase = "recheck_verification" if resume_pending else "inspect_page"
-                    data = await browser.evaluate(EXTRACT)
+                    if check_id:
+                        async with asyncio.timeout(12):
+                            data = await browser.evaluate(EXTRACT)
+                    else:
+                        data = await browser.evaluate(EXTRACT)
                     if resume_pending:
                         resume_pending = False
-                        message = verification_message(
-                            data, expected_postal, detail_required=detail_required,
-                            current_url=getattr(page, "url", ""), requested_url=requested_url,
-                        )
+                        restored_page = False
+                        message = None
+                        rendered_url = amazon_page(data.get("page_url") or page.url) if return_url else None
+                        if rendered_url and not urlsplit(rendered_url).path.strip("/") and not data.get("blocked"):
+                            remaining_wait = retry_until - time.monotonic()
+                            if remaining_wait > 0:
+                                message = f"Amazon 要求继续等待，请至少等待 {int(remaining_wait) + 1} 秒后再点击继续"
+                            else:
+                                async with asyncio.timeout(30):
+                                    await browser.navigate(return_url, reuse_preloaded=False)
+                                    data = await browser.evaluate(EXTRACT)
+                                restored_page = True
+                                status = browser.navigation_info.get("http_status")
+                                if isinstance(status, int) and status >= 400 and not data.get("blocked"):
+                                    message = f"原采集页面返回 HTTP {status}，请检查页面后再点击继续"
+                        if message is None:
+                            message = verification_message(
+                                data, expected_postal, detail_required=detail_required, current_url=getattr(page, "url", ""),
+                                requested_url=return_url or requested_url, search_url=search_url,
+                            )
                         if message is None:
                             if desktop:
                                 desktop.cancel()
@@ -192,6 +239,9 @@ class HumanAssistance:
                             self.outcome = "resolved"
                             break
                         if self.live_desktop:
+                            if check_id:
+                                reject_verification(check_id, message)
+                                check_id = None
                             continue
                     if data.get("blocked") not in {None, "captcha", "human_verification"}:
                         self.outcome = "blocked"
@@ -227,6 +277,13 @@ class HumanAssistance:
                     await asyncio.sleep(2)
                 except Exception as error:
                     log_local_error(self.path, phase, error)
+                    if check_id and phase in {"verify_host", "recheck_verification"}:
+                        message = ("请回到正常的 Amazon 商品详情页，再点击继续采集" if phase == "verify_host"
+                                   else "暂时无法读取商品详情。请等页面加载完成，再点击继续采集。")
+                        reject_verification(check_id, message)
+                        check_id = None
+                        resume_pending = False
+                        continue
                     if self.live_desktop and phase == "desktop_wait" and isinstance(error, httpx.TransportError):
                         if time.monotonic() - last_contact < 270:
                             await asyncio.sleep(ASSISTANCE_RETRY_SECONDS)
@@ -278,8 +335,9 @@ class HumanAssistance:
                 if remaining is not None:
                     timer.reschedule(asyncio.get_running_loop().time() + remaining)
                 await self.cooldown_after_verification(retry_after, code=code)
-                if detail_required and requested_url and requested_url != getattr(page, "url", ""):
-                    await browser.navigate(requested_url)
+                resume_url = return_url or requested_url
+                if not restored_page and detail_required and resume_url and resume_url != getattr(page, "url", ""):
+                    await browser.navigate(resume_url)
                 continued = True
         finally:
             if desktop:
