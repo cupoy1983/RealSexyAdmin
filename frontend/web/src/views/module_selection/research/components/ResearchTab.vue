@@ -219,10 +219,10 @@
           />
           <AssistancePanel
             v-if="detailVisible"
-            :key="`${detail.id}:${detail.runs?.[0]?.id ?? 0}:${detail.status}:${detail.runs?.[0]?.lease_expired}`"
+            :key="`${detail.id}:${detail.runs?.[0]?.id ?? 0}:${showBatchProgress}`"
             :task-id="detail.id"
             :run-id="detail.runs?.[0]?.id"
-            :active="detail.status === 'running' && !detail.runs?.[0]?.lease_expired"
+            :active="showBatchProgress"
           />
           <ElAlert
             title="近期购买提示与排名属于平台展示信号，不代表精确成交销量。缺失字段表示本次未取得证据。"
@@ -462,6 +462,10 @@ const createVisible = ref(false);
 const detailVisible = ref(false);
 const detailLoading = ref(false);
 const detail = ref<ResearchTask>();
+const showBatchProgress = computed(() => {
+  const run = detail.value?.runs?.[0];
+  return detail.value?.status === "running" && Boolean(run && (run.dispatch_state || !run.lease_expired));
+});
 const expandedRuns = ref<number[]>([]);
 const formRef = ref<FormInstance>();
 const emptyForm = (): ResearchForm => ({

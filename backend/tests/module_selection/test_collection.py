@@ -187,6 +187,35 @@ async def test_changed_delivery_stops_detail_processing(fake_browser):
     assert result.issues[0].code == "delivery_changed"
 
 
+@pytest.mark.parametrize("changed_page, restored", [("search", True), ("detail", True), ("detail", False)])
+async def test_changed_delivery_attempts_once_and_checks_fresh_page(fake_browser, changed_page, restored):
+    class Browser:
+        navigate = AsyncMock()
+        configure_delivery = AsyncMock()
+
+    search = page([card()])
+    detail = {**page([]), "detail": card(price="$19.00")}
+    if changed_page == "search":
+        snapshots = [{**search, "delivery": "China"}, search, detail]
+    else:
+        snapshots = [search, {**detail, "delivery": "China"}, detail if restored else {**detail, "delivery": "China"}]
+    browser = Browser()
+    browser.evaluate = AsyncMock(side_effect=snapshots)
+    request = CollectionRequest(keyword="sample", max_products=1)
+
+    result = await service.collect(request, browser)
+
+    browser.configure_delivery.assert_awaited_once_with(browser, "10001")
+    reloaded_url = service.entry_url(request) if changed_page == "search" else browser.navigate.await_args_list[1].args[0]
+    assert browser.navigate.await_args_list[1 if changed_page == "search" else 2].args == (reloaded_url,)
+    if restored:
+        assert result.status == "completed"
+        assert result.products[0].price == Decimal("19.00")
+    else:
+        assert result.issues[0].code == "delivery_changed"
+        assert result.products[0].price == Decimal("12.30")
+
+
 async def test_wrong_currency_pauses_collection(fake_browser):
     fake_browser.evaluate.return_value = page([card(price="CNY 123.45")])
     result = await service.collect(CollectionRequest(keyword="sample"), fake_browser)

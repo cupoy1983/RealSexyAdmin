@@ -301,7 +301,8 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
         response = getattr(context, "response", None)
         browser.record_navigation(response, target_url)
         if reopen:
-            if not await assistance(browser, reopen["code"], postal_code=request.postal_code if reopen["code"] == "delivery_unverified" else None):
+            needs_postal = reopen["code"] in {"delivery_unverified", "delivery_changed"}
+            if not await assistance(browser, reopen["code"], postal_code=request.postal_code if needs_postal else None):
                 raise CollectionBlocked(reopen["code"], "原批次仍等待人工验证")
         elif response is not None and response.headers.get('x-amzn-waf-action') == 'captcha':
             await capture_failure(browser, stage='market_context', code='captcha', message='搜索页要求人工验证')

@@ -183,6 +183,27 @@ async def collect(request: CollectionRequest, browser: EdgeBrowser) -> Collectio
     result = checkpoint.load(request) if checkpoint is not None else CollectionResult(request=request)
     stage = "market_context"
     current_asin, actual_asin = None, None
+    delivery_repair_attempted = False
+
+    async def read_in_market(page_url: str) -> dict:
+        nonlocal delivery_repair_attempted
+        data = await snapshot(browser)
+        if request.postal_code in (data["delivery"] or ""):
+            return data
+        configure = getattr(type(browser), "configure_delivery", None)
+        message = f"配送地区已变化，尚未确认邮编 {request.postal_code}，已暂停采集"
+        if configure is not None and not delivery_repair_attempted:
+            delivery_repair_attempted = True
+            try:
+                await configure(browser, request.postal_code)
+                await browser.navigate(page_url)
+                data = await snapshot(browser)
+            except TimeoutError as error:
+                raise CollectionBlocked("delivery_changed", message) from error
+            if request.postal_code in (data["delivery"] or ""):
+                return data
+        raise CollectionBlocked("delivery_changed", message)
+
     try:
         await browser.navigate(entry_url(request))
         result.delivery_text = await verify_delivery(browser, request.postal_code)
@@ -200,11 +221,10 @@ async def collect(request: CollectionRequest, browser: EdgeBrowser) -> Collectio
             stop = min(101, request.start_page + request.max_pages)
             for page in range(start, stop):
                 await asyncio.sleep(request.interval_seconds)
+                page_url = search_url(request.keyword, page)
                 if page > request.start_page:
-                    await browser.navigate(search_url(request.keyword, page))
-                data = await snapshot(browser)
-                if request.postal_code not in (data["delivery"] or ""):
-                    raise CollectionBlocked("delivery_changed", "配送地区已改变，暂停采集以免混合市场数据")
+                    await browser.navigate(page_url)
+                data = await read_in_market(page_url)
                 if not data["cards"]:
                     raise CollectionBlocked("empty_results", "未取得商品卡片，无法判定空结果或访问异常")
                 result.pages_collected += 1
@@ -236,14 +256,13 @@ async def collect(request: CollectionRequest, browser: EdgeBrowser) -> Collectio
             current_asin, actual_asin = product.asin, None
             await asyncio.sleep(request.interval_seconds)
             try:
+                page_url = product.url + "?language=en_US&currency=USD"
                 if not request.target_asins or index > 0:
-                    await browser.navigate(product.url + "?language=en_US&currency=USD")
+                    await browser.navigate(page_url)
                 # Amazon may render the title before the facts table. Re-read the same page
                 # when only its identity is missing, with no additional network navigation.
                 for attempt in range(4):
-                    data = await snapshot(browser)
-                    if request.postal_code not in (data["delivery"] or ""):
-                        raise CollectionBlocked("delivery_changed", "详情页配送条件变化，暂停采集")
+                    data = await read_in_market(page_url)
                     detail = data["detail"]
                     actual_asin = detail.get("asin")
                     if actual_asin or not detail["title"] or attempt == 3:

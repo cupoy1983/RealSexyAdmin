@@ -106,9 +106,10 @@ export interface AssistanceFrame {
 export type AssistanceStatus =
   | (AssistanceFrame & { state: "waiting"; reload_supported?: boolean })
   | {
-      state: "preparing" | "frame_unavailable" | "desktop" | "cooldown" | "closed";
+      state: "preparing" | "frame_unavailable" | "desktop" | "cooldown" | "closed" | "collecting" | "retry_waiting";
       deadline?: number;
       resume_at?: number;
+      reopen_required?: boolean;
       verification_check?: { id: string; state: "pending" | "rejected" } | null;
       reload_supported?: boolean;
       message: string;

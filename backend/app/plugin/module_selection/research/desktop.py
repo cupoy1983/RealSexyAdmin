@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import logging
 import os
 import re
 import secrets
@@ -22,6 +23,7 @@ TICKET_SECONDS = 30
 TOKEN = re.compile(r"selection\.[a-f0-9]{64}")
 WINDOW = re.compile(r"[a-f0-9]{32}")
 Peer = Literal["viewer", "collector"]
+logger = logging.getLogger(__name__)
 
 
 def active_key(task_id: int, run_id: int) -> str:
@@ -120,34 +122,46 @@ async def relay_direct(socket, redis, active, run_id, window, protocol):
         await socket.close(code=1008)
         return
     await socket.accept(subprotocol=protocol)
+    phase = "collector_connection"
     try:
         async with (
             asyncio.timeout(WINDOW_SECONDS),
             BatchDispatchClient.from_file(os.environ["SELECTION_DISPATCH_CREDENTIALS_FILE"]) as client,
         ):
-            state = (await client.status(run_id))["state"]
-            if state == "waiting_reopen":
-                await client.reopen(run_id)
-            async with asyncio.timeout(75):
-                while await redis.get(active) == window:
-                    if (await client.status(run_id))["state"] == "waiting_human":
-                        await client.desktop_command(run_id, "desktop", window)
-                        break
-                    await asyncio.sleep(1)
-                else:
-                    return
+            ready = asyncio.Event()
+            requested = False
 
             async def receive_display():
-                while await redis.get(active) == window:
-                    packet = await client.desktop_frame(run_id, window, "receive")
-                    if packet["frame"]:
-                        await socket.send_bytes(base64.b64decode(packet["frame"], validate=True))
+                nonlocal requested, phase
+                async with asyncio.timeout(75) as startup:
+                    state = (await client.status(run_id))["state"]
+                    if state == "waiting_reopen":
+                        await client.reopen(run_id)
+                    phase = "waiting_for_browser"
+                    while await redis.get(active) == window:
+                        if (await client.status(run_id))["state"] == "waiting_human":
+                            requested = True
+                            await client.desktop_command(run_id, "desktop", window)
+                            ready.set()
+                            phase = "waiting_for_display"
+                            break
+                        await asyncio.sleep(1)
+                    else:
+                        return
+                    while await redis.get(active) == window:
+                        packet = await client.desktop_frame(run_id, window, "receive")
+                        if packet["frame"]:
+                            await socket.send_bytes(base64.b64decode(packet["frame"], validate=True))
+                            if startup.when() is not None:
+                                phase = "display_transfer"
+                                startup.reschedule(None)
 
             async def send_input():
                 while await redis.get(active) == window:
                     data = await socket.receive_bytes()
                     if len(data) > 1024 * 1024:
                         break
+                    await ready.wait()
                     for start in range(0, len(data), 65536):
                         frame = base64.b64encode(data[start:start + 65536]).decode("ascii")
                         await client.desktop_frame(run_id, window, "send", frame)
@@ -161,12 +175,17 @@ async def relay_direct(socket, redis, active, run_id, window, protocol):
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
-                try:
-                    await client.desktop_frame(run_id, window, "close")
-                except httpx.HTTPError:
-                    pass
-    except (WebSocketDisconnect, TimeoutError, httpx.HTTPError, OSError, KeyError, RuntimeError, ValueError):
+                if requested:
+                    try:
+                        await client.desktop_frame(run_id, window, "close")
+                    except httpx.HTTPError:
+                        pass
+    except WebSocketDisconnect:
         pass
+    except (TimeoutError, httpx.HTTPError, OSError, KeyError, RuntimeError, ValueError) as error:
+        status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+        logger.warning("选品实时接管异常，批次 %s，阶段 %s，异常 %s，HTTP 状态 %s",
+                       run_id, phase, type(error).__name__, status)
     finally:
         await update_if_current(redis, active, window)
         try:

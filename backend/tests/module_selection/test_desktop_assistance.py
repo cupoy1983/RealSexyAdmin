@@ -166,3 +166,34 @@ async def test_viewer_reopens_and_relays_through_armbian_initiated_requests(monk
         assert client.closed.is_set()
         assert client.state == "waiting_human"
         assert await redis.get(active_key(1, 2)) is None
+
+
+async def test_closing_viewer_while_original_browser_reopens_releases_window(monkeypatch):
+    from app.plugin.module_selection.research.desktop import BatchDispatchClient
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def status(self, run_id):
+            return {"state": "waiting_reopen"}
+
+        async def reopen(self, run_id):
+            reopening.set()
+            await asyncio.Event().wait()
+
+    reopening = asyncio.Event()
+    monkeypatch.setattr(BatchDispatchClient, "from_file", lambda _: Client())
+    monkeypatch.setenv("SELECTION_DISPATCH_CREDENTIALS_FILE", "fixture")
+    async with FakeRedis(decode_responses=True) as redis:
+        first = await offer(redis, 1, 2, direct=True)
+        viewer = TestPeer(redis, first["ticket"])
+        task = asyncio.create_task(relay(viewer, 1, 2, first["window"], "viewer"))
+        await asyncio.wait_for(reopening.wait(), 1)
+        await viewer.read.put(None)
+        await asyncio.wait_for(task, 1)
+        second = await offer(redis, 1, 2, direct=True)
+        assert second["window"] != first["window"]

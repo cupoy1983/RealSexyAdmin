@@ -1,6 +1,6 @@
 <template>
   <ElCard v-if="showPanel" style="margin: 12px 0">
-    <template #header>{{ status?.state === "cooldown" ? "等待恢复采集" : "人工验证" }}</template>
+    <template #header>{{ statusHeading }}</template>
     <p v-if="notice" role="status">{{ notice }}</p>
     <template v-if="status?.state === 'desktop'">
       <ElAlert
@@ -19,8 +19,8 @@
       </p>
       <p>每次接管最多开放 10 分钟。窗口断开后，可以重新打开同一浏览器。</p>
       <ElSpace wrap style="margin-top: 12px">
-        <ElButton v-if="!desktopOpen" :loading="opening" @click="openDesktop"
-          >打开实时接管</ElButton
+        <ElButton v-if="!desktopOpen" type="primary" :loading="opening" @click="openDesktop"
+          >{{ status.reopen_required ? "重新打开实时接管" : "打开实时接管" }}</ElButton
         >
         <ElButton v-else @click="closeDesktop">关闭接管窗口</ElButton>
         <ElButton
@@ -35,8 +35,12 @@
           清除浏览数据设置
         </ElButton>
       </ElSpace>
+      <p v-if="desktopOpen && !desktopConnected" role="status">
+        正在连接 Collector 的浏览器，请稍候。
+      </p>
       <div
         v-show="desktopOpen"
+        :style="{ visibility: desktopConnected ? 'visible' : 'hidden' }"
         ref="desktopTarget"
         role="region"
         aria-label="实时验证浏览器"
@@ -126,7 +130,18 @@ const canReload = computed(
     status.value?.reload_supported === true &&
     (status.value.state === "waiting" || status.value.state === "frame_unavailable")
 );
+const statusHeading = computed(() => {
+  if (status.value?.state === "cooldown") return "等待恢复采集";
+  if (status.value?.state === "retry_waiting") return "等待自动重试";
+  if (status.value?.state === "collecting") return "采集进度";
+  return "人工验证";
+});
 const statusText = computed(() => {
+  if (status.value?.state === "retry_waiting" && status.value.resume_at &&
+      status.value.resume_at > nowSeconds.value) {
+    const until = formatSelectionTime(new Date(status.value.resume_at * 1000).toISOString());
+    return `${status.value.message} 最早 ${until} 可重试。`;
+  }
   if (status.value?.state === "cooldown" && status.value.resume_at) {
     const remaining = Math.max(0, Math.ceil(status.value.resume_at - nowSeconds.value));
     const until = formatSelectionTime(new Date(status.value.resume_at * 1000).toISOString());
@@ -155,11 +170,13 @@ const desktopOpen = ref(false);
 const desktopConnected = ref(false);
 const opening = ref(false);
 let desktop: RFB | undefined;
+let desktopConnectTimer: ReturnType<typeof setTimeout> | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let stopped = false;
 let fetching = false;
 
 function closeDesktop() {
+  clearTimeout(desktopConnectTimer);
   const connection = desktop;
   desktop = undefined;
   desktopOpen.value = false;
@@ -192,15 +209,23 @@ async function openDesktop() {
     desktop = connection;
     desktopOpen.value = true;
     connection.scaleViewport = true;
+    desktopConnectTimer = setTimeout(() => {
+      if (desktop !== connection || desktopConnected.value) return;
+      closeDesktop();
+      notice.value = "实时接管连接超时。批次仍在等待，请重新打开接管窗口。";
+    }, 85_000);
     connection.addEventListener("connect", () => {
-      if (desktop === connection) desktopConnected.value = true;
+      if (desktop !== connection) return;
+      clearTimeout(desktopConnectTimer);
+      desktopConnected.value = true;
     });
     connection.addEventListener("disconnect", () => {
       if (desktop !== connection) return;
+      clearTimeout(desktopConnectTimer);
       desktop = undefined;
       desktopOpen.value = false;
       desktopConnected.value = false;
-      notice.value = "接管已断开。批次仍在等待时，可以重新打开原浏览器。";
+      notice.value = "实时接管连接已断开。批次仍在等待时，可以重新打开原浏览器。";
     });
   } catch {
     notice.value = "暂时无法打开接管窗口，请稍后重试。";
@@ -224,6 +249,10 @@ async function refresh() {
     const response = await ResearchAPI.assistance(props.taskId, props.runId);
     if (!stopped) {
       const latest = response.data.data.secret;
+      const needsNewDesktop =
+        latest?.state === "desktop" &&
+        latest.reopen_required &&
+        !(status.value?.state === "desktop" && status.value.reopen_required);
       if (
         notice.value === refreshFailureNotice ||
         !latest || latest.state === "closed" || latest.state === "cooldown" ||
@@ -239,7 +268,7 @@ async function refresh() {
       ) {
         checkId.value = undefined;
       }
-      if (status.value?.state !== "desktop") closeDesktop();
+      if (status.value?.state !== "desktop" || needsNewDesktop) closeDesktop();
     }
   } catch {
     if (status.value?.state !== "desktop" && status.value?.state !== "cooldown") status.value = null;

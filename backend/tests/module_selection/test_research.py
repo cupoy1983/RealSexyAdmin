@@ -1444,6 +1444,30 @@ async def test_live_verification_alert_is_sent_once_per_window(monkeypatch, tmp_
     assert send.await_count == 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("collector_state", "ready_at", "expected"), [
+    ("queued", 0, "collecting"),
+    ("running", 0, "collecting"),
+    ("running", 4102444800, "retry_waiting"),
+    ("retry_waiting", 4102444800, "retry_waiting"),
+    ("complete", 0, "collecting"),
+    ("waiting_reopen", 0, "desktop"),
+])
+async def test_direct_batch_status_distinguishes_waiting_from_collection(monkeypatch, collector_state, ready_at, expected):
+    from unittest.mock import AsyncMock
+
+    from app.plugin.module_selection.research.assistance import AssistanceService
+
+    service = AssistanceService(None, None, None)
+    monkeypatch.setattr(service, "direct_call", AsyncMock(return_value={
+        "state": collector_state, "ready_at": ready_at,
+    }))
+    status = await service.direct_status(132)
+    assert status["state"] == expected
+    if expected == "retry_waiting":
+        assert status["resume_at"] == ready_at
+
+
 @pytest.mark.parametrize("issue_code", ["detail_asin_missing", "human_verification"])
 def test_automatic_plan_distinguishes_item_failure_from_verification(research, issue_code):
     client, _, _ = research

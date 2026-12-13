@@ -183,7 +183,10 @@ class HumanAssistance:
                             http_transport=getattr(self.client, "machine_mode", False) is True,
                         )
                         last_contact = time.monotonic()
-                        if command and command.get("action") == "desktop" and desktop is None:
+                        if command and command.get("action") == "desktop":
+                            if desktop is not None:
+                                desktop.cancel()
+                                await asyncio.gather(desktop, return_exceptions=True)
                             desktop = asyncio.create_task(
                                 relay_display(self.client, self.path, command["window"], command["ticket"])
                             )

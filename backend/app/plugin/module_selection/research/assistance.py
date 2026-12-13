@@ -87,7 +87,11 @@ class AssistanceService:
     async def view(self, task_id, run_id):
         run = await self.active(task_id, run_id)
         if run.dispatch_state is not None:
-            return await self.direct_status(run_id) if run.dispatch_state == "active" else None
+            if run.dispatch_state == "pending":
+                return {"state": "collecting", "message": "等待后台将本批次派给 Collector。"}
+            if run.dispatch_state in {"active", "deferred", "resuming"}:
+                return await self.direct_status(run_id)
+            return None
         image_key, _, _, status_key = self.keys(task_id, run_id)
         raw = await self.redis.get(status_key)
         if not raw:
@@ -132,7 +136,7 @@ class AssistanceService:
     async def desktop(self, task_id, run_id):
         run = await self.active(task_id, run_id)
         status = await self.view(task_id, run_id)
-        if not status or status["state"] != "desktop":
+        if (run.dispatch_state not in {None, "active"} or not status or status["state"] != "desktop"):
             raise conflict("当前批次没有等待实时接管")
         return await offer(self.redis, task_id, run_id, http_transport=status.get("http_transport", False),
                            direct=run.dispatch_state is not None)
@@ -157,5 +161,16 @@ class AssistanceService:
             if state == "waiting_reopen":
                 message = "原浏览器已退出，点击接管后将重新打开受阻页面"
             return {"state": "desktop", "code": code, "message": message,
+                    "reopen_required": state == "waiting_reopen",
                     "verification_check": progress.get("verification_check") if state == "waiting_human" else None}
+        ready_at = batch.get("ready_at") or 0
+        if state == "retry_waiting" or (state == "running" and ready_at > time.time()):
+            return {"state": "retry_waiting", "resume_at": ready_at, "message": "采集中断，本批次等待自动重试。"}
+        messages = {
+            "queued": "Collector 已接单，等待开始采集。",
+            "running": "Collector 正在执行本批次，完成后回传结果。",
+            "complete": "Collector 已生成批次结果，等待后台接收。",
+        }
+        if state in messages:
+            return {"state": "collecting", "message": messages[state]}
         return None

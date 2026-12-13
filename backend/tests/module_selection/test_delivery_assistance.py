@@ -334,20 +334,29 @@ def test_verification_uses_the_rendered_detail_page_without_requiring_an_extract
     assert "美国站" in module.verification_message({**data, "page_url": "https://example.invalid/dp/B000000001"}, **criteria)
 
 
-async def test_realtime_window_reopens_after_timeout_and_stays_open_when_verification_fails(monkeypatch):
+@pytest.mark.parametrize("previous_cleanup_pending", [False, True])
+async def test_realtime_window_reopens_after_timeout_and_stays_open_when_verification_fails(
+    monkeypatch, previous_cleanup_pending,
+):
     original_sleep = module.asyncio.sleep
     first_closed = module.asyncio.Event()
     relaunched = module.asyncio.Event()
     started = []
     second_closed = module.asyncio.Event()
     rejection_seen = False
+    reopen_sent = False
     rejected = Mock()
 
     async def relay(root, path, window, ticket):
         started.append(window)
         if window == "first":
-            first_closed.set()
+            try:
+                if previous_cleanup_pending:
+                    await module.asyncio.Future()
+            finally:
+                first_closed.set()
             return
+        assert first_closed.is_set()
         relaunched.set()
         try:
             await module.asyncio.Future()
@@ -358,12 +367,13 @@ async def test_realtime_window_reopens_after_timeout_and_stays_open_when_verific
         await original_sleep(0)
 
     async def exchange(payload=None, **_kwargs):
-        nonlocal rejection_seen
+        nonlocal rejection_seen, reopen_sent
         if payload["state"] != "desktop":
             return None
         if not started:
             return {"action": "desktop", "window": "first", "ticket": "first-ticket"}
-        if len(started) == 1 and first_closed.is_set():
+        if len(started) == 1 and not reopen_sent and (first_closed.is_set() or previous_cleanup_pending):
+            reopen_sent = True
             return {"action": "desktop", "window": "second", "ticket": "second-ticket"}
         if relaunched.is_set():
             if "未识别到商品详情页标题" in payload["message"]:

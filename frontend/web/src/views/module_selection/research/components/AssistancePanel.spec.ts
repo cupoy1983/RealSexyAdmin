@@ -69,6 +69,49 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("采集端人工接管", () => {
+  it("远程画面握手无响应时显示连接状态，超时后可重新接管同一批次", async () => {
+    api.assistance.mockResolvedValue({
+      data: { data: { secret: { state: "desktop", message: "等待验证" } } },
+    });
+    api.desktop.mockResolvedValue({
+      data: { data: { secret: { window: "local-fixture", ticket: "local-ticket" } } },
+    });
+    api.desktopSocket.mockReturnValue("wss://fixture.invalid");
+    const wrapper = open();
+    await flushPromises();
+    const button = (label: string) =>
+      wrapper.findAll("button").find((item) => item.text() === label)!;
+    try {
+      await button("打开实时接管").trigger("click");
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      expect(wrapper.text()).toContain("正在连接 Collector 的浏览器");
+      expect(button("验证完成，继续采集").attributes("disabled")).toBeDefined();
+      await vi.advanceTimersByTimeAsync(85000);
+      expect(wrapper.text()).toContain("连接超时");
+      await button("打开实时接管").trigger("click");
+      await flushPromises();
+      expect(api.desktop.mock.calls).toEqual([[1, 2], [1, 2]]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("展示等待重试的时间，同时不要求人工确认", async () => {
+    api.assistance.mockResolvedValue({
+      data: { data: { secret: {
+        state: "retry_waiting",
+        resume_at: Math.floor(Date.now() / 1000) + 300,
+        message: "采集中断，本批次等待自动重试。",
+      } } },
+    });
+    const wrapper = open();
+    await flushPromises();
+    expect(wrapper.text()).toContain("可重试");
+    expect(wrapper.findAll("button")).toHaveLength(0);
+    wrapper.unmount();
+  });
+
   it("断开实时窗口后仍能接回同一批次，并只在操作员确认时提交复核", async () => {
     api.assistance.mockResolvedValue({
       data: { data: { secret: { state: "desktop", message: "等待验证" } } },
@@ -176,6 +219,34 @@ describe("采集端人工接管", () => {
       .trigger("click");
     await flushPromises();
     expect(api.control).toHaveBeenCalledWith(1, 2, { action: "resume", frame_id: "a".repeat(32) });
+    wrapper.unmount();
+  });
+
+  it("原浏览器退出后释放旧连接并直接显示重新接管入口", async () => {
+    api.assistance.mockResolvedValue({
+      data: { data: { secret: { state: "desktop", message: "等待验证" } } },
+    });
+    api.desktop.mockResolvedValue({
+      data: { data: { secret: { window: "local-fixture", ticket: "local-ticket" } } },
+    });
+    api.desktopSocket.mockReturnValue("wss://fixture.invalid");
+    const wrapper = open();
+    await flushPromises();
+    const button = (label: string) => wrapper.findAll("button").find((item) => item.text() === label);
+    await button("打开实时接管")!.trigger("click");
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    connections[0]!.dispatchEvent(new Event("connect"));
+    await wrapper.vm.$nextTick();
+    expect(button("关闭接管窗口")).toBeDefined();
+
+    api.assistance.mockResolvedValue({
+      data: { data: { secret: { state: "desktop", reopen_required: true, message: "原浏览器已退出" } } },
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(button("关闭接管窗口")).toBeUndefined();
+    expect(button("重新打开实时接管")).toBeDefined();
+    expect(button("验证完成，继续采集")!.attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });
 
