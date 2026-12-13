@@ -1,14 +1,10 @@
 <template>
-  <ElCard style="margin: 12px 0">
-    <template #header>{{ status?.state === "desktop" ? "等待人工验证" : "人工验证" }}</template>
+  <ElCard v-if="showPanel" style="margin: 12px 0">
+    <template #header>{{ status?.state === "cooldown" ? "等待恢复采集" : "人工验证" }}</template>
+    <p v-if="notice" role="status">{{ notice }}</p>
     <template v-if="status?.state === 'desktop'">
       <ElAlert :title="status.message" type="warning" :closable="false" />
       <p>每次接管最多开放 10 分钟。窗口断开后，可以重新打开同一浏览器。</p>
-      <div
-        v-show="desktopOpen"
-        ref="desktopTarget"
-        style="width: 100%; height: min(70vh, 720px)"
-      ></div>
       <ElSpace wrap style="margin-top: 12px">
         <ElButton v-if="!desktopOpen" :loading="opening" @click="openDesktop"
           >打开实时接管</ElButton
@@ -17,25 +13,25 @@
         <ElButton type="primary" :disabled="busy || !desktopConnected" @click="send('resume')">
           验证完成，继续采集
         </ElButton>
+        <ElButton v-if="desktopConnected" :disabled="busy" @click="openBrowserData">
+          清除浏览数据设置
+        </ElButton>
       </ElSpace>
+      <div
+        v-show="desktopOpen"
+        ref="desktopTarget"
+        role="region"
+        aria-label="实时验证浏览器"
+        style="width: 100%; height: min(70vh, 720px); margin-top: 12px"
+      ></div>
     </template>
     <template v-else-if="frame">
       <ElAlert :title="frame.message" type="warning" :closable="false" />
       <p>
-        在图片中完成验证，并点击图片内的确认按钮；出现正常商品页面后，点击下方“验证完成，继续采集”。等待截止时间：{{
+        在图片中完成验证，并点击图片内的确认按钮；出现正常商品页面后，点击上方“验证完成，继续采集”。等待截止时间：{{
           formatSelectionTime(new Date(frame.deadline * 1000).toISOString())
         }}。
       </p>
-      <img
-        :src="`data:image/jpeg;base64,${frame.image}`"
-        alt="当前采集验证页面，点击图片操作"
-        :style="{
-          maxWidth: '100%',
-          width: `${frame.width}px`,
-          cursor: busy ? 'wait' : 'crosshair',
-        }"
-        @click="clickPage"
-      />
       <ElSpace wrap style="margin-top: 12px">
         <ElButton type="primary" :disabled="busy" @click="send('resume')"
           >验证完成，继续采集</ElButton
@@ -62,15 +58,27 @@
           >结束本批并保留结果</ElButton
         >
       </ElSpace>
+      <img
+        :src="`data:image/jpeg;base64,${frame.image}`"
+        alt="当前采集验证页面，点击图片操作"
+        :style="{
+          maxWidth: '100%',
+          width: `${frame.width}px`,
+          cursor: busy ? 'wait' : 'crosshair',
+          marginTop: '12px',
+        }"
+        @click="clickPage"
+      />
     </template>
     <ElSpace v-else wrap>
       <ElText type="info">{{ statusText }}</ElText>
-      <ElButton v-if="active" :disabled="busy" @click="refreshPicture">刷新画面</ElButton>
+      <ElButton v-if="status?.state === 'frame_unavailable'" :disabled="busy" @click="refreshPicture">
+        刷新画面
+      </ElButton>
       <ElButton v-if="canReload" :disabled="busy" @click="send('reload')"
         >刷新 Amazon 页面</ElButton
       >
     </ElSpace>
-    <p v-if="notice">{{ notice }}</p>
   </ElCard>
 </template>
 
@@ -88,9 +96,8 @@ const props = withDefaults(
     taskId: number;
     runId?: number;
     active?: boolean;
-    expired?: boolean;
   }>(),
-  { active: true, expired: false }
+  { active: true }
 );
 const status = ref<AssistanceStatus | null>(null);
 const nowSeconds = ref(Date.now() / 1000);
@@ -102,9 +109,6 @@ const canReload = computed(
     (status.value.state === "waiting" || status.value.state === "frame_unavailable")
 );
 const statusText = computed(() => {
-  if (props.expired) return "原验证窗口已失效，请查看批次状态。";
-  if (status.value?.state === "closed") return status.value.message;
-  if (!props.active || !props.runId) return "当前没有待处理的人工验证。";
   if (status.value?.state === "cooldown" && status.value.resume_at) {
     const remaining = Math.max(0, Math.ceil(status.value.resume_at - nowSeconds.value));
     const until = formatSelectionTime(new Date(status.value.resume_at * 1000).toISOString());
@@ -112,11 +116,15 @@ const statusText = computed(() => {
       ? `验证已通过，冷却剩余 ${Math.floor(remaining / 60)} 分 ${remaining % 60} 秒，预计 ${until} 自动继续同一批次。`
       : "冷却已结束，正在确认租约并自动继续同一批次。";
   }
-  return status.value?.message || "当前没有等待人工处理的页面，正在自动检查。";
+  return status.value?.message;
 });
 const text = ref("");
 const busy = ref(false);
 const notice = ref("");
+const refreshFailureNotice = "暂时无法取得验证状态，正在重试。";
+const showPanel = computed(() =>
+  props.active && Boolean(notice.value || (status.value && status.value.state !== "closed"))
+);
 const showKeyboard = ref(false);
 const desktopTarget = ref<HTMLElement>();
 const desktopOpen = ref(false);
@@ -133,6 +141,17 @@ function closeDesktop() {
   desktopOpen.value = false;
   desktopConnected.value = false;
   connection?.disconnect();
+}
+
+function openBrowserData() {
+  const connection = desktop;
+  if (!connection || !desktopConnected.value || busy.value) return;
+  // Send Ctrl+Shift+Delete to remote Chromium so the local browser stays on the task.
+  connection.sendKey(0xffe3, "ControlLeft", true);
+  connection.sendKey(0xffe1, "ShiftLeft", true);
+  connection.sendKey(0xffff, "Delete");
+  connection.sendKey(0xffe1, "ShiftLeft", false);
+  connection.sendKey(0xffe3, "ControlLeft", false);
 }
 
 async function openDesktop() {
@@ -181,8 +200,9 @@ async function refresh() {
     if (!stopped) {
       const latest = response.data.data.secret;
       if (
-        status.value?.state === "desktop" &&
-        (latest?.state !== "desktop" || latest.message !== status.value.message)
+        notice.value === refreshFailureNotice ||
+        !latest || latest.state === "closed" || latest.state === "cooldown" ||
+        latest.message !== status.value?.message
       ) {
         notice.value = "";
       }
@@ -190,8 +210,8 @@ async function refresh() {
       if (status.value?.state !== "desktop") closeDesktop();
     }
   } catch {
-    status.value = null;
-    notice.value = "暂时无法取得验证状态，正在重试。";
+    if (status.value?.state !== "desktop" && status.value?.state !== "cooldown") status.value = null;
+    notice.value = refreshFailureNotice;
   } finally {
     fetching = false;
     if (!stopped) timer = setTimeout(refresh, 2000);

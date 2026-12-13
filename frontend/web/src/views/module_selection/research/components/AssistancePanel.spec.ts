@@ -10,9 +10,11 @@ const api = vi.hoisted(() => ({
   desktopSocket: vi.fn(),
 }));
 const connections = vi.hoisted(() => [] as EventTarget[]);
+const sendKey = vi.hoisted(() => vi.fn());
 vi.mock("@/api/module_selection/research", () => ({ default: api }));
 vi.mock("@novnc/novnc", () => ({
   default: class extends EventTarget {
+    sendKey = sendKey;
     constructor() {
       super();
       connections.push(this);
@@ -94,9 +96,35 @@ describe("采集端人工接管", () => {
       [1, 2],
     ]);
     expect(api.control).not.toHaveBeenCalled();
-    await button("验证完成，继续采集").trigger("click");
+    const resumeButton = button("验证完成，继续采集");
+    const desktop = wrapper.get('[aria-label="实时验证浏览器"]');
+    expect(resumeButton.element.compareDocumentPosition(desktop.element)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    await button("清除浏览数据设置").trigger("click");
+    expect(sendKey.mock.calls).toEqual([
+      [0xffe3, "ControlLeft", true],
+      [0xffe1, "ShiftLeft", true],
+      [0xffff, "Delete"],
+      [0xffe1, "ShiftLeft", false],
+      [0xffe3, "ControlLeft", false],
+    ]);
+    expect(api.control).not.toHaveBeenCalled();
+    await resumeButton.trigger("click");
     await flushPromises();
     expect(api.control).toHaveBeenCalledWith(1, 2, { action: "resume" });
+    api.assistance.mockResolvedValueOnce({
+      data: { data: { secret: { state: "cooldown", resume_at: 1800000000 } } },
+    });
+    api.assistance.mockResolvedValueOnce({ data: { data: { secret: null } } });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(wrapper.text()).toContain("自动继续同一批次");
+    expect(wrapper.text()).not.toContain("打开实时接管");
+    expect(wrapper.find('[aria-label="实时验证浏览器"]').exists()).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(wrapper.text()).not.toContain("人工验证");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(button("打开实时接管").exists()).toBe(true);
     wrapper.unmount();
   });
 

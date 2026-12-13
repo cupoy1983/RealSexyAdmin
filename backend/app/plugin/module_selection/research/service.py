@@ -75,6 +75,7 @@ class ResearchService:
         runs = await self.crud.runs(task_id)
         return {**task_dict(row), "runs": [{
             "id": run.id, "status": run.status, "worker_id": run.created_id,
+            "dispatch_state": run.dispatch_state,
             "created_time": utc_timestamp(run.created_time), "lease_until": utc_timestamp(run.lease_until),
             "lease_expired": run.status == "running" and run.lease_until < utcnow(),
             "result": run.result,

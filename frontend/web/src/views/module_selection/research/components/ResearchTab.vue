@@ -58,11 +58,7 @@
           <template #default="{ row }">
             <ElButton link type="primary" @click="openDetail(row.id)">查看批次</ElButton>
             <ElButton
-              v-if="
-                !['tracking', 'maintenance'].includes(row.origin) &&
-                row.category_id &&
-                !['queued', 'running', 'completed'].includes(row.status)
-              "
+              v-if="canRetry(row as ResearchTask)"
               link
               type="primary"
               :disabled="busy"
@@ -176,6 +172,7 @@
       <div v-loading="detailLoading">
         <template v-if="detail">
           <ElDescriptions :column="3" border>
+            <ElDescriptionsItem label="任务 ID">{{ detail.id }}</ElDescriptionsItem>
             <ElDescriptionsItem label="创建时类目">{{
               categoryLabel(detail.category_path, detail.direction)
             }}</ElDescriptionsItem>
@@ -199,36 +196,33 @@
             type="info"
             :closable="false"
           />
-          <ElSpace style="margin: 12px 0">
+          <ElSpace wrap style="margin: 12px 0">
             <ElButton @click="openDetail(detail.id)">刷新批次</ElButton>
             <ElButton
-              v-if="
-                !['tracking', 'maintenance'].includes(detail.origin) &&
-                ((detail.status === 'running' && detail.runs?.[0]?.lease_expired) ||
-                  (detail.status === 'blocked' &&
-                    detail.runs?.[0]?.result?.assistance_requested &&
-                    !detail.runs[0].result?.assistance_resolved))
-              "
+              v-if="canRetry(detail)"
               type="warning"
               :loading="busy"
               @click="transition(detail.id, 'retry')"
               >{{ detail.status === "running" ? "租约已过期，人工重试" : "重新发起采集" }}</ElButton
             >
+            <ElButton
+              v-if="detail.origin === 'automatic' && detail.status !== 'completed'"
+              @click="emit('openPlan')"
+              >查看采集计划</ElButton
+            >
           </ElSpace>
+          <ElAlert
+            v-if="detail.status === 'queued'"
+            type="info"
+            :closable="false"
+            title="任务已在队列中。执行端领取后会生成新批次，新批次需要人工验证时会显示接管入口。"
+          />
           <AssistancePanel
             v-if="detailVisible"
             :key="`${detail.id}:${detail.runs?.[0]?.id ?? 0}:${detail.status}:${detail.runs?.[0]?.lease_expired}`"
             :task-id="detail.id"
             :run-id="detail.runs?.[0]?.id"
             :active="detail.status === 'running' && !detail.runs?.[0]?.lease_expired"
-            :expired="
-              Boolean(
-                detail.runs?.[0]?.lease_expired ||
-                (!['queued', 'running'].includes(detail.status) &&
-                  detail.runs?.[0]?.result?.assistance_requested &&
-                  !detail.runs?.[0]?.result?.assistance_resolved)
-              )
-            "
           />
           <ElAlert
             title="近期购买提示与排名属于平台展示信号，不代表精确成交销量。缺失字段表示本次未取得证据。"
@@ -246,6 +240,12 @@
               :name="run.id"
               :title="`批次 ${run.id} · ${statusLabel(run.status)}`"
             >
+              <ElAlert
+                v-if="run.status !== 'running' && run.result?.assistance_requested && !run.result?.assistance_resolved"
+                type="info"
+                :closable="false"
+                title="此批次已结束，原接管会话已关闭。请在上方查看任务状态和可用的恢复操作。"
+              />
               <ElText
                 >执行账号 ID：{{ run.worker_id }}；租约截止（北京时间）：{{
                   formatSelectionTime(run.lease_until)
@@ -345,7 +345,11 @@
               <ElEmpty
                 v-else
                 :description="
-                  run.lease_expired ? '执行端租约已过期，可人工重试' : '本批次尚未回传结果'
+                  run.lease_expired
+                    ? run.dispatch_state
+                      ? '执行端租约已过期，等待独立采集端恢复'
+                      : '执行端租约已过期，可人工重试'
+                    : '本批次尚未回传结果'
                 "
               />
             </ElCollapseItem>
@@ -370,7 +374,7 @@ import CategoryAPI, {
 } from "@/api/module_selection/category";
 
 defineOptions({ name: "SelectionResearchTab", inheritAttrs: false });
-const emit = defineEmits<{ manageCategories: [] }>();
+const emit = defineEmits<{ manageCategories: []; openPlan: [] }>();
 const categories = ref<CategoryNode[]>([]);
 const defaultKeywords = computed(() => {
   const node = flattenCategories(categories.value).find(
@@ -394,6 +398,14 @@ const labels: Record<string, string> = {
   expired: "租约过期",
 };
 const statusLabel = (status: string) => labels[status] ?? status;
+function canRetry(task: ResearchTask) {
+  if (!task.category_id || ["tracking", "maintenance"].includes(task.origin)) return false;
+  if (task.status === "running") {
+    const run = task.runs?.[0];
+    return Boolean(run?.lease_expired && !run.dispatch_state);
+  }
+  return !["queued", "completed"].includes(task.status);
+}
 const detailStatuses: Record<string, string> = {
   not_requested: "尚未采集",
   completed: "已完成",

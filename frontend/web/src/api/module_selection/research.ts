@@ -71,6 +71,7 @@ export interface CollectionResult {
 export interface ResearchRun {
   id: number;
   status: string;
+  dispatch_state?: string | null;
   worker_id: number;
   lease_expired: boolean;
   lease_until: string;

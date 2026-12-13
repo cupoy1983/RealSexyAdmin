@@ -40,5 +40,5 @@
     rank_raw: [...document.querySelectorAll("#productDetails_detailBullets_sections1 tr, #detailBulletsWrapper_feature_div li")].map(text).find((line) => /Best Sellers Rank|畅销商品排名|亚马逊热销商品排名/i.test(line || "")) || null,
     variant_asins: [...new Set([...document.querySelectorAll("#twister [data-asin], #twister_feature_div [data-asin]")].map((element) => element.dataset.asin).filter(Boolean))],
   };
-  return { blocked, delivery, cards, detail, has_next: !!document.querySelector("a.s-pagination-next:not(.s-pagination-disabled)") };
+  return { page_url: location.href, blocked, delivery, cards, detail, has_next: !!document.querySelector("a.s-pagination-next:not(.s-pagination-disabled)") };
 })()

@@ -36,13 +36,19 @@ def verification_message(data, expected_postal, *, detail_required, current_url,
     if expected_postal and expected_postal not in (data.get("delivery") or ""):
         return f"请在原浏览器确认配送邮编 {expected_postal} 后再点击继续"
     if detail_required:
-        current = DETAIL_PATH.search(urlsplit(current_url).path)
+        rendered_url = urlsplit(data.get("page_url") or current_url)
+        if rendered_url.scheme != "https" or rendered_url.hostname not in {"amazon.com", "www.amazon.com"}:
+            return "请回到 Amazon 美国站的商品详情页后再点击继续。"
+        current = DETAIL_PATH.search(rendered_url.path)
         requested = DETAIL_PATH.search(urlsplit(requested_url).path)
         detail = data.get("detail") or {}
-        if not (current and detail.get("title") and detail.get("asin") == current[1]):
+        if not current:
             return "请在原浏览器打开可正常访问的 Amazon 商品详情页后再点击继续"
         if requested and current[1] != requested[1]:
             return f"请打开本批次正在采集的商品 {requested[1]} 后再点击继续"
+        # Availability can be verified before the stricter ASIN extraction used by collect().
+        if not detail.get("title"):
+            return "未识别到商品详情页标题。请等页面加载完成后再点击继续。"
     return None
 
 
@@ -156,10 +162,6 @@ class HumanAssistance:
                                 relay_display(self.client, self.path, command["window"], command["ticket"])
                             )
                         elif command and command.get("action") == "resume":
-                            if desktop:
-                                desktop.cancel()
-                                await asyncio.gather(desktop, return_exceptions=True)
-                                desktop = None
                             resume_pending = True
                             continue
                         elif command and command.get("action") == "stop":
@@ -182,6 +184,10 @@ class HumanAssistance:
                             current_url=getattr(page, "url", ""), requested_url=requested_url,
                         )
                         if message is None:
+                            if desktop:
+                                desktop.cancel()
+                                await asyncio.gather(desktop, return_exceptions=True)
+                                desktop = None
                             self.resolved = True
                             self.outcome = "resolved"
                             break

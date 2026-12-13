@@ -258,11 +258,32 @@ def test_verification_does_not_accept_a_search_page_or_an_unrelated_product():
     )
 
 
-async def test_realtime_window_can_reopen_after_its_timeout_without_ending_the_batch(monkeypatch):
+@pytest.mark.parametrize("asin", [None, "B000000002"])
+def test_verification_uses_the_rendered_detail_page_without_requiring_an_extracted_asin(asin):
+    data = {
+        "page_url": "https://www.amazon.com/dp/B000000001",
+        "blocked": None,
+        "delivery": "New York 10001",
+        "detail": {"asin": asin, "title": "Fixture"},
+    }
+    criteria = {
+        "expected_postal": "10001", "detail_required": True,
+        "current_url": "https://www.amazon.com/s?k=fixture",
+        "requested_url": "https://www.amazon.com/dp/B000000001",
+    }
+    assert module.verification_message(data, **criteria) is None
+    assert "仍需要验证" in module.verification_message({**data, "blocked": "captcha"}, **criteria)
+    assert "10001" in module.verification_message({**data, "delivery": "90210"}, **criteria)
+    assert "美国站" in module.verification_message({**data, "page_url": "https://example.invalid/dp/B000000001"}, **criteria)
+
+
+async def test_realtime_window_reopens_after_timeout_and_stays_open_when_verification_fails(monkeypatch):
     original_sleep = module.asyncio.sleep
     first_closed = module.asyncio.Event()
     relaunched = module.asyncio.Event()
     started = []
+    second_closed = module.asyncio.Event()
+    rejection_seen = False
 
     async def relay(root, path, window, ticket):
         started.append(window)
@@ -270,12 +291,16 @@ async def test_realtime_window_can_reopen_after_its_timeout_without_ending_the_b
             first_closed.set()
             return
         relaunched.set()
-        await module.asyncio.Future()
+        try:
+            await module.asyncio.Future()
+        finally:
+            second_closed.set()
 
     async def sleep(_seconds):
         await original_sleep(0)
 
     async def exchange(payload=None, **_kwargs):
+        nonlocal rejection_seen
         if payload["state"] != "desktop":
             return None
         if not started:
@@ -283,6 +308,9 @@ async def test_realtime_window_can_reopen_after_its_timeout_without_ending_the_b
         if len(started) == 1 and first_closed.is_set():
             return {"action": "desktop", "window": "second", "ticket": "second-ticket"}
         if relaunched.is_set():
+            if "未识别到商品详情页标题" in payload["message"]:
+                assert not second_closed.is_set()
+                rejection_seen = True
             return {"action": "resume"}
         return None
 
@@ -294,10 +322,14 @@ async def test_realtime_window_can_reopen_after_its_timeout_without_ending_the_b
     page = SimpleNamespace(url="https://www.amazon.com/dp/B000000001", is_closed=lambda: False)
     browser = SimpleNamespace(
         page=page, verify_host=Mock(),
-        evaluate=AsyncMock(return_value={"blocked": None, "detail": {"asin": "B000000001", "title": "Fixture"}}),
+        evaluate=AsyncMock(side_effect=[
+            {"blocked": None, "detail": {"asin": None, "title": None}},
+            {"blocked": None, "detail": {"asin": None, "title": "Fixture"}},
+        ]),
     )
 
     assert await module.asyncio.wait_for(helper(browser, "captcha"), timeout=2)
     assert started == ["first", "second"]
-    browser.evaluate.assert_awaited_once()
+    assert rejection_seen and second_closed.is_set()
+    assert browser.evaluate.await_count == 2
     helper.cooldown_after_verification.assert_awaited_once_with(0, code="captcha")

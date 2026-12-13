@@ -262,7 +262,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage } from "element-plus";
 import type { CaptureSessionStatus } from "@/api/module_product/capture";
 import DianxiaomiAPI, {
   type AliexpressListing,
@@ -582,13 +582,6 @@ async function toggleResults(id: string) {
 }
 
 async function openLogin() {
-  try {
-    await ElMessageBox.confirm("登录成功后会更新 Collector 的店小秘会话。", "登录店小秘", {
-      type: "info",
-    });
-  } catch {
-    return;
-  }
   const tab = window.open("", "_blank");
   if (!tab) {
     ElMessage.warning("请允许浏览器打开新的登录窗口");

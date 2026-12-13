@@ -2,7 +2,11 @@
   <div class="fa-full-height selection-page">
     <ElTabs v-model="activeTab" class="fa-tabs-fill">
       <ElTabPane label="类目研究" name="research">
-        <ResearchTab v-if="activeTab === 'research'" @manage-categories="activeTab = 'category'" />
+        <ResearchTab
+          v-if="activeTab === 'research'"
+          @manage-categories="activeTab = 'category'"
+          @open-plan="activeTab = 'plan'"
+        />
       </ElTabPane>
       <ElTabPane label="类目管理" name="category">
         <CategoryTab v-if="activeTab === 'category'" />
