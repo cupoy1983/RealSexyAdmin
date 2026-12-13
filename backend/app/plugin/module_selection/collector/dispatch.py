@@ -12,6 +12,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 
 from app.config.setting import settings
+from app.core.base_model import MappedBase
 from app.core.database import async_db_session
 from app.core.logger import logger
 from app.plugin.module_selection.category.crud import CategoryCRUD
@@ -23,6 +24,7 @@ from app.plugin.module_selection.research.plan import FEATURE
 from app.plugin.module_selection.research.products import WATCH_FEATURE
 from app.plugin.module_selection.research.schema import ClaimSchema
 from app.plugin.module_selection.research.service import LEASE_SECONDS, ResearchService, conflict, utcnow
+from app.utils.import_util import ImportUtil
 
 from .auth import collector_identity
 from .dispatch_client import BatchDispatchClient
@@ -165,6 +167,7 @@ class Dispatcher:
 
 async def main():
     user_id = int(os.environ["SELECTION_DISPATCH_USER_ID"])
+    ImportUtil.find_models(MappedBase)
     async with (
         BatchDispatchClient.from_file(os.environ["SELECTION_DISPATCH_CREDENTIALS_FILE"]) as client,
         Redis.from_url(settings.REDIS_URI, decode_responses=True) as redis,
