@@ -45,8 +45,8 @@ class DispatchAssistance:
         return verification["retry_after"]
 
     def observe_retry_after(self, retry_after):
-        verification = self.progress.data["verification"]
-        if self.progress.state == "waiting_human" and retry_after > verification["retry_after"]:
+        verification = self.progress.data.get("verification")
+        if self.progress.state == "waiting_human" and verification and retry_after > verification["retry_after"]:
             verification["retry_after"] = retry_after
             self.progress.update("waiting_human")
 

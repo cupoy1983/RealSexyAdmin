@@ -273,6 +273,48 @@ def test_verification_accepts_only_the_requested_search_with_visible_results():
     assert "尚未显示商品结果" in check(original, {**result, "cards": []})
 
 
+async def test_resume_navigation_releases_verification_response_listener():
+    url = "https://www.amazon.com/s?k=fixture"
+    detail = "https://www.amazon.com/dp/B000000001"
+    listeners = {}
+    main_frame = object()
+
+    def remove_listener(event, callback):
+        assert listeners.pop(event) is callback
+
+    page = SimpleNamespace(url=detail, is_closed=lambda: False, main_frame=main_frame,
+                           on=listeners.__setitem__, remove_listener=remove_listener)
+    client = SimpleNamespace(live_desktop=True, begin_verification=Mock(return_value=0),
+                             observe_retry_after=Mock())
+    helper = HumanAssistance(client, "76/runs/85", "fixture")
+
+    async def navigate(_url):
+        assert "response" not in listeners
+
+    browser = SimpleNamespace(
+        page=page, verify_host=Mock(), navigate=AsyncMock(side_effect=navigate), record_navigation=Mock(),
+        navigation_info={"requested_url": url},
+        evaluate=AsyncMock(return_value={"page_url": detail, "detail": {"title": "Fixture"}}),
+    )
+
+    async def exchange(frame=None, **_kwargs):
+        if frame["state"] == "desktop":
+            listeners["response"](SimpleNamespace(
+                url=detail, frame=main_frame, headers={"retry-after": "720"},
+                request=SimpleNamespace(is_navigation_request=lambda: True),
+            ))
+            return {"action": "resume", "check_id": "check"}
+        return None
+
+    helper.exchange = AsyncMock(side_effect=exchange)
+    helper.cooldown_after_verification = AsyncMock()
+    assert await helper(browser, "captcha")
+    client.observe_retry_after.assert_called_once_with(720)
+    helper.cooldown_after_verification.assert_awaited_once_with(720, code="captcha")
+    browser.navigate.assert_awaited_once_with(url)
+    assert not listeners
+
+
 @pytest.mark.parametrize("asin", [None, "B000000002"])
 def test_verification_uses_the_rendered_detail_page_without_requiring_an_extracted_asin(asin):
     data = {

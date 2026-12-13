@@ -332,6 +332,9 @@ class HumanAssistance:
                         except Exception as reload_error:
                             log_local_error(self.path, "human_action", reload_error)
             if self.resolved:
+                if observe:
+                    page.remove_listener("response", capture_retry_after)
+                    observe = False
                 if remaining is not None:
                     timer.reschedule(asyncio.get_running_loop().time() + remaining)
                 await self.cooldown_after_verification(retry_after, code=code)

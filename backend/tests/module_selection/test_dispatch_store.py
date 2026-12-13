@@ -153,4 +153,5 @@ async def test_desktop_reconnect_stays_with_same_batch_and_keeps_wait(tmp_path, 
         local.end_cooldown()
     monkeypatch.setattr("app.plugin.module_selection.collection.dispatch_assistance.time.time", lambda: 720)
     local.end_cooldown()
+    local.observe_retry_after(900)
     assert store.status("armbian", 1)["state"] == "running"
