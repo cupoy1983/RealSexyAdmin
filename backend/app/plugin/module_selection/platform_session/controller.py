@@ -21,7 +21,7 @@ Cache = Annotated[Redis, Depends(redis_getter)]
 
 @SessionRouter.get("/capabilities")
 async def capabilities(auth: Auth, redis: Cache):
-    return SuccessResponse(data=await PlatformSessionService(auth, redis).call("capabilities"))
+    return SuccessResponse(data=await PlatformSessionService(auth, redis).capabilities())
 
 
 @SessionRouter.get("")
