@@ -86,8 +86,10 @@ def _prepare(conn):
     def records(name, *cols):
         if name not in tables:
             return []
-        table = sa.Table(name, sa.MetaData(), autoload_with=conn)
-        return conn.execute(sa.select(*(table.c[c] for c in cols))).mappings().all()
+        # MariaDB 将 JSON 反射为 LONGTEXT。显式声明读取类型，避免把字符串当成字典。
+        json_cols = {"snapshot", "payload", "sku_links"}
+        table = sa.table(name, *(sa.column(c, sa.JSON() if c in json_cols else None) for c in cols))
+        return conn.execute(sa.select(table)).mappings().all()
 
     cats = {r.id: r for r in records("selection_category", "id", "parent_id", "name", "code", "is_deleted") if not r.is_deleted}
     leaves = {r.code: r for r in cats.values()}

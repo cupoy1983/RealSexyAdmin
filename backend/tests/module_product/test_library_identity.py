@@ -120,10 +120,15 @@ async def test_pending_failure_and_verified_retry(db, monkeypatch):
     assert client.add_or_update_item.call_args.args[0]["skus"][0]["purchasePrice"] == 5
 
 
-def test_migrate_and_downgrade():
+@pytest.mark.parametrize("storage", ["json", "text"])
+def test_migrate_and_downgrade(storage):
     migration = runpy.run_path(str(Path(__file__).parents[2] / "app/alembic/versions/2026_12_15_product_identity.py"))
     with sa.create_engine("sqlite://").begin() as conn:
-        conn.exec_driver_sql("create table epc_captured_product (id integer primary key, source_id text, category_code text, code text, snapshot json)")
+        conn.exec_driver_sql(f"create table epc_captured_product (id integer primary key, source_id text, category_code text, code text, snapshot {storage})")
+        conn.exec_driver_sql("create table epc_1688_mapping (product_id text, payload text)")
+        conn.exec_driver_sql("insert into epc_1688_mapping values ('1', '{}')")
+        conn.exec_driver_sql("create table epc_1688_source (product_id text, outer_id text, sku_links text)")
+        conn.exec_driver_sql("insert into epc_1688_source values ('1', 'A', '[]')")
         conn.exec_driver_sql("insert into epc_captured_product values(1, '1', 'X', 'A', ?)", (json.dumps(snapshot("A")),))
         with Operations.context(MigrationContext.configure(conn)):
             migration["upgrade"]()
