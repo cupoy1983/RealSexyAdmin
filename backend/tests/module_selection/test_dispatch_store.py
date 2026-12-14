@@ -155,3 +155,31 @@ async def test_desktop_reconnect_stays_with_same_batch_and_keeps_wait(tmp_path, 
     local.end_cooldown()
     local.observe_retry_after(900)
     assert store.status("armbian", 1)["state"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_display_relay_treats_closed_window_as_normal_disconnect(tmp_path, monkeypatch):
+    from app.plugin.module_selection.collection import desktop
+    from app.plugin.module_selection.collection.dispatch_assistance import DispatchAssistance
+    from app.plugin.module_selection.collection.dispatch_progress import DispatchProgress
+    from app.plugin.module_selection.collection.schema import CollectionRequest
+
+    store = DispatchStore(tmp_path)
+    store.submit("armbian", 1, {})
+    local = DispatchAssistance(DispatchProgress(store, store.claim(0), CollectionRequest(keyword="fixture")))
+    url = "https://www.amazon.com/dp/B000000001"
+    local.begin_verification("captcha", url, url, 0)
+    identifier = "1" * 32
+    local.set_command("armbian", "desktop", identifier)
+    offer = local.heartbeat({"secret": {"state": "desktop", "message": "检查邮编", "desktop_failed": True}})
+
+    async def close_then_read(reader, writer, send, receive):
+        await local.viewer("armbian", identifier, "close", None)
+        await receive()
+
+    monkeypatch.setattr(desktop, "exchange_frames", close_then_read)
+    await desktop.relay_http(local, "1/runs/1", identifier, offer["ticket"], None, None)
+    local.heartbeat({"secret": {"state": "desktop", "message": "检查邮编"}})
+    assert store.status("armbian", 1)["state"] == "waiting_human"
+    assert store.status("armbian", 1)["progress"]["verification_message"] == "检查邮编"
+    assert not store.status("armbian", 1)["progress"]["desktop_failed"]

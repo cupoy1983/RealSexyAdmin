@@ -110,6 +110,7 @@ export type AssistanceStatus =
       deadline?: number;
       resume_at?: number;
       reopen_required?: boolean;
+      desktop_failed?: boolean;
       verification_check?: { id: string; state: "pending" | "rejected" } | null;
       reload_supported?: boolean;
       message: string;

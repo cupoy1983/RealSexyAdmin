@@ -162,6 +162,7 @@ class AssistanceService:
                 message = "原浏览器已退出，点击接管后将重新打开受阻页面"
             return {"state": "desktop", "code": code, "message": message,
                     "reopen_required": state == "waiting_reopen",
+                    "desktop_failed": state == "waiting_human" and progress.get("desktop_failed", False),
                     "verification_check": progress.get("verification_check") if state == "waiting_human" else None}
         ready_at = batch.get("ready_at") or 0
         if state == "retry_waiting" or (state == "running" and ready_at > time.time()):

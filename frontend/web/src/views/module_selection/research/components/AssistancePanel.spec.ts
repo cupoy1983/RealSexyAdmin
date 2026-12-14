@@ -69,6 +69,30 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("采集端人工接管", () => {
+  it("重连后隐藏旧连接提示并保留邮编验证提示", async () => {
+    api.assistance.mockResolvedValue({
+      data: { data: { secret: { state: "desktop", message: "检查邮编 10001", desktop_failed: true } } },
+    });
+    api.desktop.mockResolvedValue({
+      data: { data: { secret: { window: "local-fixture", ticket: "local-ticket" } } },
+    });
+    api.desktopSocket.mockReturnValue("wss://fixture.invalid");
+    const wrapper = open();
+    try {
+      await flushPromises();
+      expect(wrapper.text()).toContain("连接失败");
+      await wrapper.findAll("button").find((button) => button.text() === "打开实时接管")!.trigger("click");
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      connections[0]!.dispatchEvent(new Event("connect"));
+      await wrapper.vm.$nextTick();
+      expect(wrapper.text()).not.toContain("连接失败");
+      expect(wrapper.text()).toContain("检查邮编 10001");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("远程画面握手无响应时显示连接状态，超时后可重新接管同一批次", async () => {
     api.assistance.mockResolvedValue({
       data: { data: { secret: { state: "desktop", message: "等待验证" } } },

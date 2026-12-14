@@ -9,6 +9,10 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 
+class DesktopWindowClosed(Exception):
+    """The viewer closed or expired while its relay was still running."""
+
+
 def desktop_url(root: str, path: str, window: str) -> str:
     endpoint = urlsplit(root)
     prefix = endpoint.path.rstrip("/")
@@ -61,9 +65,11 @@ async def relay_http(client, path, window, ticket, reader, writer) -> None:
         data = await packet("receive")
         return base64.b64decode(data, validate=True) if data else None
 
-    await packet("open")
     try:
+        await packet("open")
         await exchange_frames(reader, writer, send, receive)
+    except DesktopWindowClosed:
+        pass
     finally:
         with suppress(Exception):
             async with asyncio.timeout(2):

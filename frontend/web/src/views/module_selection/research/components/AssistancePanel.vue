@@ -14,6 +14,9 @@
         :type="checking ? 'info' : 'warning'"
         :closable="false"
       />
+      <p v-if="status.desktop_failed && !desktopOpen" role="status">
+        实时接管连接失败，请重新打开窗口。原批次仍在等待验证。
+      </p>
       <p>
         完成 Amazon 验证后点继续。如果页面回到首页，系统会打开原采集页面并复核。
       </p>
@@ -217,6 +220,7 @@ async function openDesktop() {
     connection.addEventListener("connect", () => {
       if (desktop !== connection) return;
       clearTimeout(desktopConnectTimer);
+      notice.value = "";
       desktopConnected.value = true;
     });
     connection.addEventListener("disconnect", () => {

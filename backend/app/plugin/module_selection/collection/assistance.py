@@ -124,6 +124,7 @@ class HumanAssistance:
         )
         message = (f"请在当前页面确认美国配送邮编 {postal_code}，然后点击继续采集"
                    if postal_code else "请在原浏览器完成人工验证，打开正常商品详情页后点击继续采集")
+        desktop_failed = False
         from .service import EXTRACT, entry_url
 
         previous_navigation = getattr(browser, "navigation_info", {})
@@ -176,14 +177,16 @@ class HumanAssistance:
                             result, = await asyncio.gather(desktop, return_exceptions=True)
                             if isinstance(result, Exception):
                                 log_local_error(self.path, "desktop_connection", result)
-                                message = "实时接管连接失败，请重新打开窗口。原批次仍在等待验证。"
+                                desktop_failed = True
                             desktop = None
                         command = await self.publish_status(
                             "desktop", code, message=message, episode=self.desktop_episode,
                             http_transport=getattr(self.client, "machine_mode", False) is True,
+                            **({"desktop_failed": True} if desktop_failed else {}),
                         )
                         last_contact = time.monotonic()
                         if command and command.get("action") == "desktop":
+                            desktop_failed = False
                             if desktop is not None:
                                 desktop.cancel()
                                 await asyncio.gather(desktop, return_exceptions=True)

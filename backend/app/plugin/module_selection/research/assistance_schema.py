@@ -17,6 +17,7 @@ class AssistanceFrame(BaseModel):
     reload_supported: bool = False
     episode: int | None = Field(default=None, ge=1)
     http_transport: bool = False
+    desktop_failed: bool = False
 
     @model_validator(mode="after")
     def image_format(self):

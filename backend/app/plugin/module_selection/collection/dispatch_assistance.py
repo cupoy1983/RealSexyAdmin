@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from .desktop import DesktopWindowClosed
 from .dispatch_progress import amazon_page
 from .dispatch_store import DispatchError
 
@@ -39,6 +40,7 @@ class DispatchAssistance:
         self.progress.data["verification"] = verification
         self.progress.data.pop("verification_check", None)
         self.progress.data.pop("verification_message", None)
+        self.progress.data.pop("desktop_failed", None)
         if not previous:
             self.progress.data["verification_episode"] = self.progress.data.get("verification_episode", 0) + 1
         self.progress.update("waiting_human")
@@ -137,6 +139,8 @@ class DispatchAssistance:
             else:
                 data = await self.relay(path.rsplit("/", 1)[-1], json["secret"])
         except DispatchError as error:
+            if str(error) == "window_unavailable":
+                raise DesktopWindowClosed() from None
             return httpx.Response(error.status, request=request, json={"code": error.status, "data": None})
         return httpx.Response(200, request=request, json={"code": 0, "data": {"secret": data}})
 
@@ -152,8 +156,10 @@ class DispatchAssistance:
         if frame.get("state") != "desktop":
             return None
         message = frame.get("message")
-        if message != self.progress.data.get("verification_message"):
-            self.progress.data["verification_message"] = message
+        desktop_failed = frame.get("desktop_failed", False)
+        if (message != self.progress.data.get("verification_message")
+                or desktop_failed != self.progress.data.get("desktop_failed", False)):
+            self.progress.data.update(verification_message=message, desktop_failed=desktop_failed)
             self.progress.update("waiting_human")
         command, self.command = self.command, None
         return command
