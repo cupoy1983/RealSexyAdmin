@@ -29,6 +29,7 @@ class SkuSelection(BaseModel):
     id: int = Field(gt=0)
     from_pool: bool = False
     sku_codes: SkuCodes
+    power_supply: str | None = Field(default=None, max_length=50)
 
 
 class BatchInput(BaseModel):

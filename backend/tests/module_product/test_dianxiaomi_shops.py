@@ -97,7 +97,7 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
 
     monkeypatch.setattr(batch_service, "_collector_call", collector_call)
     url = "https://detail.1688.com/offer/1.html"
-    prepared = {url: {"issues": [{"field": "包装重量"}]}}
+    prepared = {url: {"listing": {}, "issues": [{"field": "包装重量"}]}}
     prepare_batch = AsyncMock(return_value=prepared)
     monkeypatch.setattr(batch_service.listing, "prepare_batch", prepare_batch)
     collector_titles = AsyncMock(side_effect=AssertionError("商品列表只读取本地标题"))
@@ -155,8 +155,9 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
                 await batch_service.submit_batch(auth, db, [1], [1, 2], "test-coupang")
             prepare_batch.assert_not_awaited()
             await batch_service.submit_batch(ordinary_user, db, [1], [1], "test-batch", sku_selections=[
-                SimpleNamespace(id=1, from_pool=False, sku_codes=["TEST01-01"]),
+                SimpleNamespace(id=1, from_pool=False, sku_codes=["TEST01-01"], power_supply="电池供电"),
             ])
+            assert prepared[url]["listing"]["power_supply"] == "电池供电"
             prepare_batch.assert_awaited_once_with(ordinary_user, db, {url: (1, False)}, {(1, False): ["TEST01-01"]}, redis=None)
             request.assert_awaited_once_with(
                 "POST", "dianxiaomi/jobs", headers={"Idempotency-Key": "dx:2:test-batch"},

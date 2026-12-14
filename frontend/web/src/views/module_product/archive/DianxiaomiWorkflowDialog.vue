@@ -131,10 +131,11 @@
       </ElTableColumn>
     </ElTable>
     <div v-if="skuProduct" v-loading="variantsLoading" class="sku-selection-panel">
+      <ListingPowerSelect v-model="powerDraft" />
       <ElScrollbar max-height="230px" class="sku-selection-list">
         <ElCheckboxGroup v-model="checkedSkus">
           <div v-for="sku in skuOptions" :key="sku.sku_code">
-            <ElCheckbox :value="sku.sku_code" :disabled="!sku.stock" class="sku-checkbox">
+            <ElCheckbox :value="sku.sku_code" :disabled="(sku.stock ?? 0) <= 0" class="sku-checkbox">
               <span class="sku-choice">
                 <ElImage v-if="sku.image" :src="sku.image" class="source-image" fit="contain" lazy referrerpolicy="no-referrer" alt="" />
                 <span>{{ displaySkuCode(sku.sku_code) }} · {{ sku.name }} · 库存 {{ sku.stock ?? "未知" }}</span>
@@ -192,7 +193,7 @@
       <ElButton
         type="primary"
         :loading="submitting"
-        :disabled="(!sourceIds.length && !poolIds.length) || !storeIds.length || loading"
+        :disabled="(!sourceIds.length && !poolIds.length) || !storeIds.length || loading || variantsLoading"
         @click="submit"
       >
         加入工作流
@@ -207,7 +208,52 @@
       <ElButton :loading="queueLoading" @click="loadQueue">刷新队列</ElButton>
     </ElSpace>
     <ElAlert v-if="queueError" :title="queueError" type="warning" :closable="false" />
-    <ElTable :data="queue?.jobs ?? []" max-height="220" empty-text="暂无工作流批次">
+    <ElTable
+      class="batch-table"
+      :data="queue?.jobs ?? []"
+      row-key="job_id"
+      :expand-row-keys="expandedJobId ? [expandedJobId] : []"
+      :max-height="expandedJobId ? 520 : 220"
+      empty-text="暂无工作流批次"
+    >
+      <ElTableColumn type="expand" width="1" class-name="batch-expander">
+        <template #default="{ row: batch }">
+          <div v-if="batch.job_id === expandedJobId" class="batch-detail">
+            <ElTable v-loading="resultsLoading" :data="results">
+              <ElTableColumn label="主图" min-width="120" align="center">
+                <template #default="{ row }">
+                  <ElImage v-if="row.image" :src="row.image" class="source-image" fit="contain" lazy referrerpolicy="no-referrer" alt="" />
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="1688 offerId" min-width="120" align="center">
+                <template #default="{ row }">
+                  <ElLink v-if="offerId(row.source_url)" :href="offerUrl(row.source_url)" target="_blank" rel="noopener noreferrer">
+                    {{ offerId(row.source_url) }}
+                  </ElLink>
+                  <span v-else>—</span>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="平台" align="center" min-width="110">
+                <template #default="{ row }">{{ shopPlatforms.find(p => p.platform === row.shop.platform)?.label ?? row.shop.platform }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="平台类目" align="center" min-width="140">
+                <template #default="{ row }">{{ row.category || "未获取" }}</template>
+              </ElTableColumn>
+              <ElTableColumn prop="shop.shop_id" label="店小秘店铺" min-width="120" align="center" />
+              <ElTableColumn label="处理结果" min-width="120" align="center">
+                <template #default="{ row }">{{ resultLabels[row.state] ?? row.state }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="未填写项与原因" min-width="230" align="center">
+                <template #default="{ row }">
+                  <div v-for="(issue, index) in row.issues ?? []" :key="index">
+                    {{ [issue.sku, issue.field, issue.message || "未提供具体原因"].filter(Boolean).join(" · ") }}
+                  </div>
+                </template>
+              </ElTableColumn>
+            </ElTable>
+          </div>
+        </template>
+      </ElTableColumn>
       <ElTableColumn label="批次" min-width="108" align="center">
         <template #default="{ row }"><span :title="row.job_id">{{ row.job_id.slice(0, 8) }}</span></template>
       </ElTableColumn>
@@ -231,42 +277,11 @@
         </template>
       </ElTableColumn>
     </ElTable>
-    <ElTable v-if="expandedJobId" v-loading="resultsLoading" :data="results" max-height="220">
-      <ElTableColumn label="主图" min-width="120" align="center">
-        <template #default="{ row }">
-          <ElImage v-if="row.image" :src="row.image" class="source-image" fit="contain" lazy referrerpolicy="no-referrer" alt="" />
-        </template>
-      </ElTableColumn>
-      <ElTableColumn label="1688 offerId" min-width="120" align="center">
-        <template #default="{ row }">
-          <ElLink v-if="offerId(row.source_url)" :href="offerUrl(row.source_url)" target="_blank" rel="noopener noreferrer">
-            {{ offerId(row.source_url) }}
-          </ElLink>
-          <span v-else>—</span>
-        </template>
-      </ElTableColumn>
-      <ElTableColumn label="平台" align="center" min-width="110">
-        <template #default="{ row }">{{ shopPlatforms.find(p => p.platform === row.shop.platform)?.label ?? row.shop.platform }}</template>
-      </ElTableColumn>
-      <ElTableColumn label="平台类目" align="center" min-width="140">
-        <template #default="{ row }">{{ row.category || "未获取" }}</template>
-      </ElTableColumn>
-      <ElTableColumn prop="shop.shop_id" label="店小秘店铺" min-width="120" align="center" />
-      <ElTableColumn label="处理结果" min-width="120" align="center">
-        <template #default="{ row }">{{ resultLabels[row.state] ?? row.state }}</template>
-      </ElTableColumn>
-      <ElTableColumn label="未填写项与原因" min-width="120" align="center">
-        <template #default="{ row }">
-          <div v-for="(issue, index) in row.issues ?? []" :key="index">
-            {{ [issue.sku, issue.field, issue.message || "未提供具体原因"].filter(Boolean).join(" · ") }}
-          </div>
-        </template>
-      </ElTableColumn>
-    </ElTable>
   </ElDialog>
 </template>
 
 <script setup lang="ts">
+import ListingPowerSelect from "./ListingPowerSelect.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import type { CaptureSessionStatus } from "@/api/module_product/capture";
@@ -305,6 +320,8 @@ type ClaimSource = ClaimOptions["sources"][number];
 const skuProduct = ref<ClaimSource>();
 const expandedSkuKey = computed(() => skuProduct.value && skuKey(skuProduct.value));
 const skuOptions = ref<AliexpressListing["variants"]>([]);
+const powerDraft = ref<string>();
+const powerChoices = ref<Record<string, string | undefined>>({});
 const checkedSkus = ref<string[]>([]);
 const skuSelections = ref<Record<string, string[]>>({});
 const variantsLoading = ref(false);
@@ -405,7 +422,15 @@ function closeSkuSelection() {
   skuProduct.value = undefined;
 }
 
+function rememberOpenSelection() {
+  if (skuProduct.value && !variantsLoading.value) {
+    powerChoices.value[skuKey(skuProduct.value)] = powerDraft.value;
+    skuSelections.value[skuKey(skuProduct.value)] = [...checkedSkus.value];
+  }
+}
+
 async function toggleListingSkus(id: number, fromPool: boolean) {
+  rememberOpenSelection();
   if (expandedSkuKey.value === skuKey({ id, from_pool: fromPool })) {
     closeSkuSelection();
     return;
@@ -415,6 +440,7 @@ async function toggleListingSkus(id: number, fromPool: boolean) {
   const request = ++skuRequest;
   variantsLoading.value = true;
   skuProduct.value = row;
+  powerDraft.value = powerChoices.value[skuKey(row)];
   listing.value = undefined;
   skuOptions.value = [];
   checkedSkus.value = [];
@@ -423,7 +449,7 @@ async function toggleListingSkus(id: number, fromPool: boolean) {
     if (skuRequest !== request) return;
     skuOptions.value = result;
     const prior = skuSelections.value[skuKey(row)];
-    checkedSkus.value = result.filter((sku) => sku.stock && (!prior || prior.includes(sku.sku_code))).map((sku) => sku.sku_code);
+    checkedSkus.value = result.filter((sku) => (sku.stock ?? 0) > 0 && (!prior || prior.includes(sku.sku_code))).map((sku) => sku.sku_code);
   } catch {
     if (skuRequest === request) closeSkuSelection();
   } finally {
@@ -437,6 +463,7 @@ async function saveSkuSelection(preview = false) {
   const key = skuKey(row);
   if (preview && preparingSkus.value.has(key)) return;
   const codes = [...checkedSkus.value];
+  powerChoices.value[key] = powerDraft.value;
   skuSelections.value[key] = codes;
   closeSkuSelection();
   if (!preview) return;
@@ -524,30 +551,53 @@ async function submit() {
     ElMessage.warning("每批最多 30 件商品、10 家店铺，请分批加入");
     return;
   }
-  const selections = [
-    ...sourceIds.value.map((id) => ({ id, from_pool: false })),
-    ...poolIds.value.map((id) => ({ id, from_pool: true })),
-  ].map((row) => ({ ...row, sku_codes: skuSelections.value[skuKey(row)] ?? [] }));
-  if (selections.some((row) => !row.sku_codes.length)) {
-    ElMessage.warning("请先确认每件商品的刊登 SKU");
-    return;
-  }
-  const signature = JSON.stringify([
-    sourceIds.value,
-    poolIds.value,
-    storeIds.value,
-    selections,
-  ]);
-  if (retryKey?.signature !== signature) retryKey = { signature, id: crypto.randomUUID() };
+  if (variantsLoading.value) return;
+  rememberOpenSelection();
+  const sources = [...sourceIds.value];
+  const pools = [...poolIds.value];
+  const stores = [...storeIds.value];
+  const choices = skuSelections.value;
+  const rows = [
+    ...sources.map((id) => ({ id, from_pool: false })),
+    ...pools.map((id) => ({ id, from_pool: true })),
+  ];
+  const signature = JSON.stringify([sources, pools, stores, rows.map((row) => [choices[skuKey(row)], powerChoices.value[skuKey(row)]])]);
   submitting.value = true;
   try {
-    await DianxiaomiAPI.enqueue(
-      sourceIds.value,
-      storeIds.value,
-      retryKey.id,
-      poolIds.value,
-      selections
-    );
+    const selections = [];
+    for (let i = 0; i < rows.length; i += 4) {
+      const group = await Promise.all(rows.slice(i, i + 4).map(async (row) => {
+        const prior = choices[skuKey(row)];
+        if (prior) return { ...row, sku_codes: prior };
+        const { data } = await DianxiaomiAPI.listingVariants(row.id, row.from_pool);
+        const codes = data.data.filter((sku) => (sku.stock ?? 0) > 0).map((sku) => sku.sku_code);
+        return { ...row, sku_codes: codes };
+      }));
+      if (choices !== skuSelections.value) return;
+      for (const row of group) {
+        const key = skuKey(row);
+        const label = options.value.sources.find((source) => skuKey(source) === key)?.code || key;
+        if (!row.sku_codes.length || row.sku_codes.length > 100) {
+          ElMessage.warning(row.sku_codes.length
+            ? `${label} 超过 100 个可售规格，请筛选后再加入`
+            : `${label} 未选中有库存的规格，请检查库存或规格选择`);
+          return;
+        }
+        selections.push({ ...row, power_supply: powerChoices.value[key] });
+      }
+    }
+    rememberOpenSelection();
+    if (variantsLoading.value || signature !== JSON.stringify([
+      sourceIds.value, poolIds.value, storeIds.value, rows.map((row) => [choices[skuKey(row)], powerChoices.value[skuKey(row)]]),
+    ])) {
+      ElMessage.warning("选择已变化，请重新加入工作流");
+      return;
+    }
+    const requestSignature = JSON.stringify([sources, pools, stores, selections]);
+    if (retryKey?.signature !== requestSignature) {
+      retryKey = { signature: requestSignature, id: crypto.randomUUID() };
+    }
+    await DianxiaomiAPI.enqueue(sources, stores, retryKey.id, pools, selections);
     retryKey = undefined;
     ElMessage.success("已加入店小秘工作流");
     await loadQueue();
@@ -653,6 +703,7 @@ watch(visible, (open) => {
     results.value = [];
     closeSkuSelection();
     skuSelections.value = {};
+    powerChoices.value = {};
     return;
   }
   void loadSession();
@@ -675,6 +726,19 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.batch-table :deep(.batch-expander .cell) {
+  display: none;
+}
+
+.batch-table :deep(.el-table__expanded-cell) {
+  padding: 0;
+}
+
+.batch-detail {
+  overflow-wrap: anywhere;
+}
+
+
 .workflow-actions,
 .session-actions {
   margin: 12px 0;

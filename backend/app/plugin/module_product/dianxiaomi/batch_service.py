@@ -182,6 +182,15 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
         if len(selections) != len(sku_selections) or set(selections) != set(source_refs.values()):
             raise CustomException(msg="请为每件商品确认刊登 SKU，同一来源链接请只选择一次")
         prepared = await listing.prepare_batch(auth, db, source_refs, selections, redis=redis)
+    # The operator's choice belongs to this submission, never to cached AI output.
+    power_by_ref = {(row.id, row.from_pool): (row.power_supply or "").strip() for row in sku_selections or ()}
+    for url, ref in source_refs.items():
+        data = prepared[url].get("listing")
+        if data is not None:
+            supply = power_by_ref.get(ref)
+            data.pop("power_supply", None)
+            if supply and supply != "无电源":
+                data["power_supply"] = supply
     payload["listings"] = {url: prepared[url] for url in payload["source_urls"]}
     if len(json.dumps(payload, ensure_ascii=False).encode()) > LISTING_BATCH_BYTES:
         raise CustomException(msg="本批数据超过 Collector 限额，请分批加入")

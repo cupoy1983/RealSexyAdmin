@@ -165,6 +165,7 @@
             </ElFormItem>
           </ElForm>
           <div v-if="pendingClaim && !pendingClaim.skuCodes" v-loading="claimBusy">
+            <ListingPowerSelect v-model="pendingClaim.powerSupply" />
             <p>确认这次刊登的 SKU，同批店铺共用这份清单。</p>
             <ElScrollbar max-height="230px">
               <ElCheckboxGroup v-model="claimSkuCodes">
@@ -326,6 +327,7 @@
 </template>
 
 <script setup lang="ts">
+import ListingPowerSelect from "./ListingPowerSelect.vue";
 import ArchiveAPI, { type ItemCreateForm } from "@/api/module_product/archive";
 import DianxiaomiAPI, { type AliexpressListing, type ClaimOptions } from "@/api/module_product/dianxiaomi";
 import { captureSpecImage } from "./capture-images";
@@ -394,6 +396,7 @@ const pendingClaim = ref<{
   storeIds: number[];
   key: string;
   skuCodes?: string[];
+  powerSupply?: string;
 }>();
 const autoMapping = ref(true);
 const published = ref(false);
@@ -998,7 +1001,7 @@ async function submitClaim() {
       pending.storeIds,
       pending.key,
       pending.pool ? [pending.id] : [],
-      pending.skuCodes ? [{ id: pending.id, from_pool: pending.pool, sku_codes: pending.skuCodes }] : undefined
+      pending.skuCodes ? [{ id: pending.id, from_pool: pending.pool, sku_codes: pending.skuCodes, power_supply: pending.powerSupply }] : undefined
     );
     if (pendingClaim.value !== pending) return;
     pendingClaim.value = undefined;

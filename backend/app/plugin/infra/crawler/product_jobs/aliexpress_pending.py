@@ -42,6 +42,12 @@ def option_label(value: str) -> str:
     return re.sub(r"\s+", "", value).replace("（", "(").replace("）", ")").casefold()
 
 
+def is_pumps_category(category: str) -> bool:
+    return option_label(category) in {
+        "阴茎增大", "pumps&enlargers", "阴茎增大(pumps&enlargers)", "pumps&enlargers(阴茎增大)",
+    }
+
+
 class AliexpressPendingPages(DianxiaomiPages):
     def __init__(self, page, draft_names):
         super().__init__(page, draft_names)
@@ -182,7 +188,7 @@ class ListingForm:
         if await source_input.input_value() != source:
             raise PageResultUnknown("编辑页的来源商品或店铺已变化")
 
-    async def choose(self, label, value, *, exact=False):
+    async def choose(self, label, value, *, exact=False, decorated=False):
         field = self.field(label)
         if not await field.count():
             return False
@@ -198,6 +204,10 @@ class ListingForm:
         match = re.compile(r"^\s*" + re.escape(value) + r"(?:\s*$|\s*[（(])", re.I)
         if exact:
             match = re.compile(r"^\s*" + re.escape(value) + r"\s*$", re.I)
+        if decorated:
+            match = re.compile(
+                rf"^\s*{re.escape(value)}\s*[（(]AE存量[）)]\s*[*＊]+\s*[（(]{re.escape(value)}[）)]\s*$", re.I
+            )
         choices = self.options.filter(has_text=match)
         with suppress(BrowserError):
             await choices.first.wait_for(timeout=1200)
@@ -213,7 +223,7 @@ class ListingForm:
             await self.page.keyboard.press("Escape")
             return False
         text = option_label(await choices.inner_text())
-        if text != normalized and not text.startswith(normalized + "("):
+        if not decorated and text != normalized and not text.startswith(normalized + "("):
             await self.page.keyboard.press("Escape")
             return False
         await choices.click()
@@ -268,26 +278,59 @@ class ListingForm:
             await self.page.keyboard.press("Escape")
         return None
 
-    async def choose_brand(self, label):
+    async def choose_brand(self, label, *, allow_sync=False):
+        for attempt in range(2):
+            for name in ("GO", "NONE"):
+                if await self.choose(label, name, exact=True):
+                    return True
+            if not allow_sync:
+                raise ListingIncomplete(ListingIssue(field=label, message="未找到可选的完整品牌名 GO 或 NONE"))
+            if not attempt:
+                sync = self.field(label).get_by_text("同步品牌", exact=True)
+                if await sync.count() != 1:
+                    break
+                await sync.click()
+                with suppress(BrowserError):
+                    await self.page.locator(".ant-message-notice:visible").filter(
+                        has_text=re.compile("同步成功|同步完成")
+                    ).first.wait_for(timeout=3000)
         for name in ("GO", "NONE"):
-            if await self.choose(label, name, exact=True):
+            if await self.choose(label, name, exact=True, decorated=True):
                 return True
-        raise ListingIncomplete(ListingIssue(field=label, message="未找到可选的完整品牌名 GO 或 NONE"))
+        raise ListingIncomplete(ListingIssue(field=label, message="未匹配到 GO 或 NONE，请核对同步品牌结果"))
+
+    async def fill_power(self, power_supply):
+        for label, value in (("是否带电", "是" if power_supply else "否"),
+                             ("电源方式", power_supply or "无电源")):
+            field = self.field(label)
+            if label == "电源方式" and await self.field("是否带电").count():
+                with suppress(BrowserError):
+                    await field.wait_for(state="visible", timeout=1200)
+            if await field.count():
+                await self.attempt(label, self.choose, label, value)
 
     async def fill(self, listing):
         await self.attempt("产品分类", self.category)
         if listing.title is not None:
             await self.attempt("产品标题", self.field("产品标题").locator("input[type=text]").fill, listing.title)
+        pumps = False
+        if await self.field("产品分类").count():
+            with suppress(BrowserError):
+                selected = await self.category_selection().all_inner_texts()
+                pumps = len(selected) == 1 and is_pumps_category(selected[0])
+        category_defaults = (
+            ("高关注化学品", "无"), ("产地（国家或地区）", "中国大陆"), ("是否性暗示", "否"),
+        ) if pumps else ()
         for label, value in (
-            ("备货类型", "国内履约"), ("品牌(Brand Name)", None), ("高关注化学品", "无"),
-            ("产地（国家或地区）", "中国大陆"), ("是否性暗示", "否"), ("是否暴露图片", "否"),
+            ("备货类型", "国内履约"), ("品牌(Brand Name)", None), *category_defaults, ("是否暴露图片", "否"),
             ("中国省份", "浙江"), ("适用年龄", "18+"),
         ):
             if await self.field(label).count():
                 if label == "品牌(Brand Name)":
-                    await self.attempt(label, self.choose_brand, label)
+                    await self.attempt(label, self.choose_brand, label, allow_sync=pumps)
                 else:
                     await self.attempt(label, self.choose, label, value)
+        await self.attempt("带电及电源方式", self.fill_power, listing.power_supply)
         for label in ("材质", "面具材质"):
             if await self.field(label).count():
                 if listing.material:

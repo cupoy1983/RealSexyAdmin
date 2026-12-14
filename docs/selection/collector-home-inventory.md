@@ -2,7 +2,17 @@
 
 2026-12-08 通过隐藏 SSH 清点家目录顶层的 114 个可见条目。移动前核对 Docker 当前和已停止容器的绑定路径、Compose 元数据、系统及用户服务、定时任务和运行进程。整理期间没有重启容器或服务。
 
-## 原地保留
+## 2026-12-09 商品执行器与 HTTPS 入口归并
+
+| 当前路径 | 用途 |
+| --- | --- |
+| `~/selection-collector/product-jobs/clients.json` | 商品执行器的只读客户端授权文件，挂载到 `/service-auth/clients.json`。 |
+| `~/selection-collector/production-https/nginx.conf` | HTTPS 代理的只读配置，挂载到 `/etc/nginx/collector.conf`。 |
+| `~/selection-collector/production-https/ssl/` | HTTPS 代理的只读证书目录，挂载到 `/ssl`。 |
+
+生产公网登录和实际采集通过后，复核上一版 Compose 配置、镜像与新挂载。上一版商品执行器在隔离容器内读取新挂载通过，上一版 HTTPS 容器启动配置保存在新目录的 `rollback-proxy-create.json`。已删除 `~/collector-product-jobs/`、`~/collector-production-https/` 和旧 HTTPS 停止容器。清理后重新验证公网与内网入口、现有服务和上一版配置；选品自动采集继续暂停。
+
+## 2026-12-08 清点时原地保留
 
 | 家目录下的路径 | 实际用途 |
 | --- | --- |

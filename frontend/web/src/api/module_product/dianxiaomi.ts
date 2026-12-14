@@ -53,6 +53,7 @@ export interface ListingSkuSelection {
   id: number;
   from_pool: boolean;
   sku_codes: string[];
+  power_supply?: string;
 }
 
 export default {

@@ -525,7 +525,7 @@ def test_listing_issue_history_survives_queue_cleanup(tmp_path):
         assert rows[3]["category"] == "未获取" and rows[3]["reason"] == "未提供具体原因"
 
 
-@pytest.mark.parametrize("options, expected", [(["NONE", "GO"], "GO"), (["NONE"], "NONE"), (["GO"], "GO"), ([], None)])
+@pytest.mark.parametrize("options, expected", [(["NONE", "GO"], "GO"), (["NONE"], "NONE"), (["GO"], "GO"), ([], "NONE(AE存量)*******(None)")])
 async def test_brand_exact_priority(options, expected):
     pytest.importorskip("playwright.async_api")
     from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
@@ -543,6 +543,9 @@ async def test_brand_exact_priority(options, expected):
     selector.locator.return_value.count = AsyncMock(return_value=0)
     clicked = []
 
+    sync = field.get_by_text.return_value
+    sync.count = AsyncMock(return_value=0)
+
     def filter_options(*, has_text):
         matches = [x for x in ["NONE(AE存量)*******(None)", "GOLF", *options] if has_text.search(x)]
         choices = MagicMock()
@@ -553,7 +556,7 @@ async def test_brand_exact_priority(options, expected):
         return choices
 
     form.options.filter.side_effect = filter_options
-    await form.attempt("品牌", form.choose_brand, "品牌")
+    await form.attempt("品牌", form.choose_brand, "品牌", allow_sync=True)
     assert clicked == ([expected] if expected else [])
     assert bool(form.issues) == (expected is None)
 
@@ -854,3 +857,60 @@ async def test_recheck_preserves_failure_history_and_requires_same_record(tmp_pa
         assert db.execute("SELECT reason FROM listing_field_issues").fetchone()[0] == "超时"
     with pytest.raises(ValueError):
         await queue.recheck_pending("office", job, AsyncMock(return_value="original"))
+
+
+async def test_brand_sync_retry_once():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    page = MagicMock()
+    page.locator.return_value.filter.return_value.first.wait_for = AsyncMock()
+    form = ListingForm(page)
+    form.field = MagicMock()
+    sync = form.field.return_value.get_by_text.return_value
+    sync.count = AsyncMock(return_value=1)
+    sync.click = AsyncMock()
+    form.choose = AsyncMock(side_effect=[False, False, True])
+    assert await form.choose_brand("品牌", allow_sync=True)
+    sync.click.assert_awaited_once()
+    assert [call.args[1] for call in form.choose.await_args_list] == ["GO", "NONE", "GO"]
+
+
+@pytest.mark.parametrize("supply", [None, "电池供电", "USB供电"])
+async def test_manual_power_supply(supply):
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    form = ListingForm(MagicMock())
+    form.field = MagicMock()
+    form.field.return_value.count = AsyncMock(return_value=1)
+    form.field.return_value.wait_for = AsyncMock()
+    form.choose = AsyncMock(return_value=True)
+    await form.fill_power(supply)
+    assert [c.args for c in form.choose.await_args_list] == [
+        ("是否带电", "是" if supply else "否"), ("电源方式", supply or "无电源"),
+    ]
+
+
+@pytest.mark.parametrize("category,expected", [
+    ("阴茎增大(Pumps & Enlargers)", True), ("Pumps & Enlargers（阴茎增大）", True),
+    ("Penis Pump(阴茎泵)", False), ("肛塞(Anal Plug)", False), ("", False),
+])
+async def test_listing_category_scope(category, expected):
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    form = ListingForm(MagicMock())
+    form.field = MagicMock()
+    form.field.return_value.count = AsyncMock(return_value=1)
+    form.category_selection = MagicMock()
+    form.category_selection.return_value.all_inner_texts = AsyncMock(return_value=[category])
+    form.attempt = AsyncMock()
+    listing = pending_listing()
+    assert listing.power_supply is None
+    await form.fill(listing)
+    calls = {call.args[0]: call for call in form.attempt.await_args_list}
+    assert calls["品牌(Brand Name)"].kwargs["allow_sync"] is expected
+    assert calls["带电及电源方式"].args[2] is None
+    for field in ("高关注化学品", "产地（国家或地区）", "是否性暗示"):
+        assert (field in calls) is expected

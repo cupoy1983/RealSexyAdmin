@@ -47,6 +47,7 @@ class ListingImage(BaseModel):
 
 
 class PendingListing(BaseModel):
+    power_supply: str | None = Field(default=None, min_length=1, max_length=50)
     title: str | None = Field(default=None, min_length=1, max_length=124, pattern=r"^[ -~]+$")
     description: str | None = Field(default=None, min_length=1, max_length=8000)
     material: str | None = Field(default=None, max_length=100)

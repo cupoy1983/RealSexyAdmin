@@ -30,6 +30,8 @@
 
 新增 `POST /collector/v1/products/current`，请求为 `platform`、`url`，不传会话名。成功返回 `job` 与 `result`，包含实际采集任务及其执行账号来源；没有成功结果返回 404 `product_not_found`。共享 SDK 提供 `current_product(platform=..., url=...)`。
 
+普通「开始采集」通过 `POST /collector/v1/jobs/start` 在一次请求内复用当前成功结果或提交任务。命中时随任务元数据返回原采集结果，未命中时返回任务 ID。调用方在同一任务 ID 上轮询，可通过 `X-Collector-Include-Result: 1` 要求成功状态附带结果。旧版 Collector 响应 `404 not_found` 时，后台沿用先读当前结果再提交的流程。旧版状态响应仍可走原结果接口。
+
 主动更新走现有 `submit`／`POST /jobs`，使用新一轮幂等键；当前 Collector 不会因有 current 结果而阻止新的提交。商品中心须区分普通读取和主动更新分支；无需增加 Collector 的 `force` 参数，更不能用 `sessions/check(force=true)` 代替重新采商品。
 
 现有旧任务结果仍按原合同返回 410 `result_superseded` 和替代任务 ID，不暗中把旧任务的结果冒充成新结果。商品中心可直接按商品读取 current，也可有界、防循环地跟随 `superseded_by`；只核对调用方、平台、规范 URL，不再要求会话名相同。
