@@ -50,8 +50,8 @@ async def edit(
     auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:library:update"]))],
     db: Database, identifier: int, data: ProductEdit,
 ):
-    await service.edit_product(db, identifier, data)
-    return SuccessResponse(msg="产品资料已保存")
+    product = await service.edit_product(db, identifier, data)
+    return SuccessResponse(data=product, msg="产品资料已保存")
 
 
 @LibraryRouter.delete("/products/{identifier}")

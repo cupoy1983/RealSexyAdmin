@@ -165,6 +165,14 @@
           <ElInput v-if="mode === 'edit'" v-model="draft.title" maxlength="256" />
           <span v-else>{{ draft.title }}</span>
         </ElFormItem>
+        <ElFormItem v-if="mode === 'edit'" label="采集类目" required>
+          <ElSelect v-model="draft.category_code" filterable :disabled="saving" placeholder="请选择采集末级类目">
+            <ElOption v-for="cat in categories" :key="cat.code" :label="cat.name" :value="cat.code" />
+          </ElSelect>
+          <ElText v-if="draft.category_code !== originalCategory" type="warning">
+            保存后将按新类目重新生成库内编码和 SKU 编码，保留规格序号。已有快麦档案和店小秘记录不变。
+          </ElText>
+        </ElFormItem>
         <ElFormItem v-if="mode === 'transfer'" label="快麦类目" required>
           <ElSelect v-model="sellerCat" filterable placeholder="请选择快麦末级类目">
             <ElOption
@@ -394,6 +402,7 @@ const saving = ref(false);
 const mode = ref<"edit" | "transfer">("edit");
 const activeId = ref<number>();
 const draft = ref<LibraryDetail>();
+const originalCategory = ref("");
 const sellerCat = ref<number>();
 const sellerCats = ref<{ cid: number; label: string }[]>([]);
 const selectedCodes = ref<string[]>([]);
@@ -427,6 +436,7 @@ async function open(id: number, action: "edit" | "transfer") {
     activeId.value = id;
     mode.value = action;
     draft.value = detail.data.data;
+    originalCategory.value = draft.value.category_code;
     sellerCats.value = leafCategories(cats?.data.data ?? []);
     sellerCat.value = undefined;
     selectedCodes.value = draft.value.variants.map((sku) => sku.code);
@@ -448,7 +458,8 @@ async function save() {
   saving.value = true;
   try {
     if (mode.value === "edit") {
-      await LibraryAPI.edit(activeId.value, {
+      const changed = draft.value.category_code !== originalCategory.value;
+      const { data } = await LibraryAPI.edit(activeId.value, {
         ...draft.value,
         variants: draft.value.variants.map((sku) => ({
           ...sku,
@@ -456,8 +467,8 @@ async function save() {
           weight: sku.weight ?? null,
         })),
       });
-      if (skuDetails.has(activeId.value)) void loadSkuDetails(activeId.value);
-      ElMessage.success("产品资料已保存");
+      if (skuDetails.delete(activeId.value)) void loadSkuDetails(activeId.value);
+      ElMessage.success(changed ? `类目已修改，新库内编码 ${data.data.code}` : "产品资料已保存");
     } else {
       if (
         sellerCat.value === undefined ||

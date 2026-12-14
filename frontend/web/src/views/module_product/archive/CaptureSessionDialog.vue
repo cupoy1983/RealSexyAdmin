@@ -1000,8 +1000,10 @@ async function submitClaim() {
       pending.pool ? [pending.id] : [],
       pending.skuCodes ? [{ id: pending.id, from_pool: pending.pool, sku_codes: pending.skuCodes }] : undefined
     );
+    if (pendingClaim.value !== pending) return;
     pendingClaim.value = undefined;
     ElMessage.success("已加入店小秘工作流");
+    if (poolSaved.value) close(false);
   } catch {
     ElMessage.warning("商品已保存，店小秘入队待确认，可点击重试");
   } finally {
@@ -1062,6 +1064,7 @@ async function handleSavePool() {
     ElMessage.warning("至少保留一条规格");
     return;
   }
+  const seq = submitSeq;
   poolBusy.value = true;
   try {
     const { id, code, from_pool, reused } = (
@@ -1072,10 +1075,12 @@ async function handleSavePool() {
         retained_skus: retainedSkus,
       })
     ).data.data;
+    if (seq !== submitSeq) return;
     poolSaved.value = code;
     if (reused) ElMessage.info(`已复用现有商品及规格，编码 ${code}`);
     else ElMessage.success(from_pool ? `已保存到采集产品库，编码 ${code}` : `已复用快麦编码 ${code}`);
-    await startClaim(id, from_pool);
+    if (alsoClaim.value && canClaimToDianxiaomi.value) await startClaim(id, from_pool);
+    else close(false);
   } catch {
     // 请求层显示保存失败原因。
   } finally {

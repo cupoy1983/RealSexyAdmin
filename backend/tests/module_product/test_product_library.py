@@ -103,3 +103,47 @@ async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkey
             read_current.assert_awaited_once()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_change_category_renumbers_only_library_codes(monkeypatch):
+    engine = create_async_engine("sqlite+aiosqlite://")
+    monkeypatch.setattr(service, "categories", AsyncMock(return_value=[{"code": "new"}]))
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(CapturedProduct.__table__.create)
+        async with AsyncSession(engine) as db:
+            row = CapturedProduct(
+                source_id="1", source_url="https://detail.1688.com/offer/1.html", title="样品",
+                category_code="old", sequence=1, code="collect-old-0001",
+                snapshot={"sku": {"variants": [
+                    {"sku_code": "collect-old-0001-03", "source_sku_id": "8", "spec_key": "白",
+                     "image": "https://example.com/sku.jpg"},
+                ]}},
+            )
+            db.add_all([row, CapturedProduct(
+                source_id="2", source_url="https://detail.1688.com/offer/2.html", title="旧样品",
+                category_code="new", sequence=9, code="COLLECT-NEW0009", snapshot={}, is_deleted=True,
+            )])
+            await db.flush()
+            detail = await service.detail(db, row.id)
+            assert detail["category_code"] == "old"
+            edit = service.ProductEdit(**detail)
+            edit.category_code = "unknown"
+            with pytest.raises(CustomException, match="末级"):
+                await service.edit_product(db, row.id, edit)
+            edit.category_code = "new"
+            result = await service.edit_product(db, row.id, edit)
+            assert result["code"] == "COLLECT-NEW0010"
+            assert row.source_id == "1" and row.sequence == 10
+            assert row.snapshot["sku"]["variants"][0]["source_sku_id"] == "8"
+            after = await service.detail(db, row.id)
+            assert after["category_code"] == "new"
+            assert after["variants"] == [{**detail["variants"][0], "code": "COLLECT-NEW0010-03"}]
+            assert row.snapshot["sku"]["variants"][0]["image"] == "https://example.com/sku.jpg"
+            with pytest.raises(CustomException, match="规格已变化"):
+                await service.edit_product(db, row.id, edit)
+            await service.edit_product(db, row.id, service.ProductEdit(**after))
+            assert row.code == "COLLECT-NEW0010"
+    finally:
+        await engine.dispose()

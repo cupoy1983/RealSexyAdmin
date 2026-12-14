@@ -29,6 +29,7 @@ export interface LibraryVariant {
 }
 
 export interface LibraryDetail {
+  category_code: string;
   title: string;
   variants: LibraryVariant[];
 }
@@ -48,7 +49,7 @@ const LibraryAPI = {
     return request<ApiResponse<LibraryDetail>>({ url: `${path}/products/${id}`, method: "get" });
   },
   edit(id: number, data: LibraryDetail) {
-    return request<ApiResponse<void>>({ url: `${path}/products/${id}`, method: "put", data });
+    return request<ApiResponse<{ code: string }>>({ url: `${path}/products/${id}`, method: "put", data });
   },
   remove(id: number) {
     return request<ApiResponse<void>>({ url: `${path}/products/${id}`, method: "delete" });

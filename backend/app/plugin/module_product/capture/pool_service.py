@@ -97,6 +97,14 @@ def _retain_variants(variants, selections):
     return [row for row, variant_key in zip(variants, keys, strict=True) if variant_key in selected]
 
 
+async def next_pool_code(db, category_code):
+    sequence = (await db.scalar(select(func.max(CapturedProduct.sequence)).where(
+        CapturedProduct.category_code == category_code
+    )) or 0) + 1
+    code = f"COLLECT-{category_code.upper()}{sequence:04d}"
+    return sequence, code
+
+
 async def save_product(auth, db, *, url, category_code=None, task_id=None, retained_skus=None):
     canonical = canonical_offer_url(url)
     source_id = canonical.rsplit("/", 1)[1].removesuffix(".html")
@@ -124,10 +132,7 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
     title = str(snapshot.get("title") or "").strip()
     if not title:
         raise CustomException(msg="采集结果缺少商品名称")
-    sequence = (await db.scalar(select(func.max(CapturedProduct.sequence)).where(
-        CapturedProduct.category_code == category_code
-    )) or 0) + 1
-    code = f"COLLECT-{category_code.upper()}{sequence:04d}"
+    sequence, code = await next_pool_code(db, category_code)
     snapshot = dict(snapshot)
     sku = dict(snapshot.get("sku") or {})
     variants = sku.get("variants") or [{}]

@@ -3,6 +3,8 @@ import math
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, or_, select
 
+from sqlalchemy.exc import IntegrityError
+
 from app.core.exceptions import CustomException
 from app.plugin.module_product.archive.model import ItemModel
 from app.plugin.module_product.archive.schema import ItemCreateSchema
@@ -11,6 +13,7 @@ from app.plugin.module_product.capture.pool_service import (
     capture_image as _image,
     capture_spec_image as _spec_image,
     categories,
+    next_pool_code,
     product_data,
 )
 from app.plugin.module_product.mapping.model import SourceModel
@@ -24,6 +27,7 @@ class VariantEdit(BaseModel):
 
 
 class ProductEdit(BaseModel):
+    category_code: str | None = Field(default=None, min_length=1, max_length=64)
     title: str = Field(min_length=1, max_length=256)
     variants: list[VariantEdit] = Field(min_length=1, max_length=1000)
 
@@ -125,6 +129,7 @@ async def detail(db, identifier):
     tier_cost = _tier_cost(row.snapshot)
     return {
         "title": row.title,
+        "category_code": row.category_code,
         "variants": [_variant_view(sku, variant, tier_cost) for variant in _variants(row)],
     }
 
@@ -145,8 +150,26 @@ async def edit_product(db, identifier, data):
             **variant, "library_name": edit.name.strip(),
             "library_cost": edit.cost, "library_weight": edit.weight,
         })
-    row.title = title
-    row.snapshot = {**row.snapshot, "sku": {**row.snapshot["sku"], "variants": updated}}
+    category = data.category_code or row.category_code
+    code, sequence = row.code, row.sequence
+    if category != row.category_code:
+        if category not in {option["code"] for option in await categories(db)}:
+            raise CustomException(msg="请选择已启用的末级采集类目")
+        sequence, code = await next_pool_code(db, category)
+        for variant in updated:
+            suffix = variant["sku_code"].removeprefix(row.code + "-")
+            if not suffix.isdecimal():
+                raise CustomException(msg="原规格编码异常，请核对后再修改类目")
+            variant["sku_code"] = f"{code}-{suffix}"
+    try:
+        async with db.begin_nested():
+            row.category_code, row.sequence, row.code = category, sequence, code
+            row.title = title
+            row.snapshot = {**row.snapshot, "sku": {**row.snapshot["sku"], "variants": updated}}
+            await db.flush()
+    except IntegrityError as exc:
+        raise CustomException(msg="库内编码冲突，请刷新后重试") from exc
+    return product_data(row)
 
 
 async def delete_product(db, identifier):
