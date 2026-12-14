@@ -2,6 +2,8 @@
 
 import asyncio
 import re
+import logging
+from time import monotonic
 from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -76,6 +78,102 @@ async def list_claim_shops(state, *, executable):
                   for name in group],
         "unavailable_platforms": [platform for platform, group in zip(platforms, groups) if isinstance(group, Exception)],
     }
+
+
+def _safe_hint(text):
+    text = re.sub(r"https?://\S+|[A-Za-z0-9_+/=-]{16,}|\d{7,}", "[已隐藏]", text)
+    return " ".join(text.split())[:120]
+
+
+class TracedPages:
+    """每个批次独享。写操作只提交一次，重试只针对只读查询。"""
+
+    def __init__(self, pages, job_id, *, reuse_only=False):
+        self.pages = pages
+        self.job_id = job_id
+        self.reuse_only = reuse_only
+        self.submitted = set()
+        self.saved = set()
+        self.errors = {}
+
+    async def _step(self, label, url, shop, action, *, readback=False):
+        key = (url, shop)
+        for attempt, delay in enumerate((0, 2, 5) if readback else (0,), 1):
+            if delay:
+                await asyncio.sleep(delay)
+            start = monotonic()
+            status = "异常"
+            try:
+                result = await action()
+                if readback and not result:
+                    raise PageResultUnknown("查询尚未找到匹配记录")
+                status = "完成" if result is not None else "返回空值"
+                self.errors.get(key, {}).pop(label, None)
+                return result
+            except (PageOperationFailed, PageResultUnknown) as exc:
+                status = _safe_hint(str(exc)) or type(exc).__name__
+                self.errors.setdefault(key, {})[label] = status
+                if not readback or attempt == 3 or isinstance(exc, PageOperationFailed):
+                    raise
+            except Exception as exc:
+                status = type(exc).__name__
+                raise
+            finally:
+                logging.getLogger(__name__).warning(
+                    "dx job=%s offer=%s platform=%s step=%s attempt=%d elapsed_ms=%d result=%s",
+                    self.job_id, urlsplit(url).path.split("/")[-1], shop.platform if shop else "-",
+                    label, attempt, (monotonic() - start) * 1000, status,
+                )
+
+    async def find_capture(self, url):
+        return await self._step("通用采集箱查询", url, None, lambda: self.pages.find_capture(url),
+                                readback=self.reuse_only)
+
+    async def capture(self, url):
+        if self.reuse_only:
+            raise PageResultUnknown("仅复用原采集记录")
+        try:
+            await self._step("提交采集", url, None, lambda: self.pages.capture(url))
+        except PageResultUnknown:
+            pass  # 提交结果未知也只能读，绝不重发。
+        return await self._step("采集后回查", url, None, lambda: self.pages.find_capture(url), readback=True)
+
+    async def claim(self, url, shop):
+        self.submitted.add((url, shop))
+        return await self._step("认领提交", url, shop, lambda: self.pages.claim(url, shop))
+
+    async def find_claim(self, url, shop):
+        after = (url, shop) in self.submitted
+        return await self._step("认领后回查" if after else "目标采集箱查询", url, shop,
+                                lambda: self.pages.find_claim(url, shop), readback=after)
+
+    async def find_pending(self, url, shop):
+        label = "保存后回查" if (url, shop) in self.saved else "待发布查询"
+        return await self._step(label, url, shop, lambda: self.pages.find_pending(url, shop))
+
+    async def save_pending(self, url, shop, listing):
+        self.saved.add((url, shop))
+        return await self._step("填写并保存", url, shop, lambda: self.pages.save_pending(url, shop, listing))
+
+    async def save_existing_claim(self, url, shop, listing, record):
+        self.saved.add((url, shop))
+        return await self._step("补写采集箱", url, shop,
+                                lambda: self.pages.save_existing_claim(url, shop, listing, record))
+
+    async def save_existing_pending(self, url, shop, listing, record):
+        self.saved.add((url, shop))
+        return await self._step("补写待发布", url, shop,
+                                lambda: self.pages.save_existing_pending(url, shop, listing, record))
+
+    def output(self, row):
+        item = asdict(row)
+        key = (row.source_url, row.shop)
+        if row.state in ("failed", "check_required"):
+            error = self.errors.get(key) or self.errors.get((row.source_url, None))
+            if error or not row.issues:
+                details = error or {"记录核对": "未确认唯一匹配的店小秘记录"}
+                item["issues"] = (*row.issues, *({"field": k, "message": v} for k, v in details.items()))
+        return item
 
 
 class DianxiaomiPages:
@@ -184,13 +282,10 @@ class DianxiaomiPages:
             progress = self.page.get_by_role("dialog", name="自动采集")
             await progress.get_by_text(re.compile("状态[：:]采集完成")).wait_for(timeout=90000)
             await progress.get_by_role("button", name="关闭", exact=True).click()
-            if await self._find_capture_row(source_url, open_page=False) is not None:
-                return source_url
         except CollectionFailure:
             raise
         except Exception as error:
-            raise PageResultUnknown("采集提交后未能回查") from error
-        raise PageResultUnknown("没有查到已采集商品")
+            raise PageResultUnknown("采集提交未确认 " + await self._notice()) from error
 
     async def claim(self, source_url, shop):
         try:
@@ -203,7 +298,18 @@ class DianxiaomiPages:
             await dialog.get_by_role("button", name="确定", exact=True).click()
             await dialog.wait_for(state="hidden")
         except Exception as error:
-            raise PageResultUnknown("认领是否提交成功待回查") from error
+            raise PageResultUnknown("认领未确认：" + await self._notice()) from error
+        notice = await self._notice()
+        if notice:
+            logging.getLogger(__name__).warning("店小秘认领提示 %s", notice)
+
+    async def _notice(self):
+        try:
+            return _safe_hint(" ".join(await self.page.locator(
+                ".el-message:visible,.ant-message-notice:visible,.el-notification:visible,[role=alert]:visible"
+            ).all_inner_texts()))
+        except Exception:
+            return ""
 
     async def _prepare_claim(self, source_url, shop):
         row = await self._find_capture_row(source_url)
@@ -283,7 +389,7 @@ class DianxiaomiPages:
         raise PageResultUnknown("采集箱超过本次回查页数上限")
 
 
-async def collect_and_claim(request, _job_id, *, auth_dir, executable):
+async def collect_and_claim(request, _job_id, *, auth_dir, executable, reuse_only=False):
     state = session_store(auth_dir).load(discard_expired=False)
     if not state:
         raise CollectionFailure("needs_login", "session_missing")
@@ -299,17 +405,19 @@ async def collect_and_claim(request, _job_id, *, auth_dir, executable):
             refresh = {
                 (next(iter(listings)), next(iter(draft_names))): request["refresh_record_id"]
             } if request.get("refresh_record_id") else None
-            pages = AliexpressPendingPages(page, draft_names)
+            adapter = AliexpressPendingPages(page, draft_names)
+            pages = TracedPages(adapter, _job_id, reuse_only=reuse_only)
             results = await process_pending_batch(
                 pages, listings, list(draft_names), refresh_records=refresh,
             )
             return {"items": [
-                {**asdict(row), "category": pages.categories.get((row.source_url, row.shop))}
+                {**pages.output(row), "category": adapter.categories.get((row.source_url, row.shop))}
                 for row in results
             ]}
         else:
-            results = await process_claim_batch(DianxiaomiPages(page, draft_names), request["source_urls"], list(draft_names))
-        return {"items": [asdict(row) for row in results]}
+            pages = TracedPages(DianxiaomiPages(page, draft_names), _job_id, reuse_only=reuse_only)
+        results = await process_claim_batch(pages, request["source_urls"], list(draft_names))
+        return {"items": [pages.output(row) for row in results]}
 
     return await run_browser_job(ORIGIN + CAPTURE_PATH, run, options=BrowserJobOptions(
         executable=executable, storage_state=state, locale="zh-CN",

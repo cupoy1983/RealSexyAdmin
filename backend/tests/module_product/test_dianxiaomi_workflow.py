@@ -653,3 +653,52 @@ async def test_dimensions_do_not_retry_unknown_save():
     with pytest.raises(PageResultUnknown):
         await form.save_with_dimensions("保存")
     form.save.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_delayed_capture_and_claim_readbacks_never_repeat_writes(monkeypatch, caplog):
+    from app.plugin.infra.crawler.product_jobs import dianxiaomi_page as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    page = AsyncMock()
+    page.find_capture.side_effect = [None, None, PageResultUnknown(), FIRST]
+    page.find_claim.side_effect = [None, None, PageResultUnknown(), "found"]
+    page.claim.side_effect = PageResultUnknown("确认超时")
+    traced = dx.TracedPages(page, "test")
+    row, = await process_claim_batch(traced, [FIRST], [ALI])
+    assert row.record_id == "found" and row.state == "claimed"
+    page.claim.assert_awaited_once_with(FIRST, ALI)
+    page.capture.assert_awaited_once_with(FIRST)
+    assert "step=采集后回查 attempt=3" in caplog.text and "elapsed_ms=" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_claim_exhaustion_keeps_notice_and_stage(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import dianxiaomi_page as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    page = AsyncMock()
+    page.find_capture.return_value = FIRST
+    page.find_claim.return_value = None
+    page.claim.side_effect = PageResultUnknown("失败 https://example.org/?secret")
+    traced = dx.TracedPages(page, "test")
+    row, = await process_claim_batch(traced, [FIRST], [ALI])
+    issues = traced.output(row)["issues"]
+    assert row.state == "check_required" and page.find_claim.await_count == 4
+    assert [issue["field"] for issue in issues] == ["认领提交", "认领后回查"]
+    assert "secret" not in str(issues)
+    page.claim.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reuse_only_never_creates_capture(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import dianxiaomi_page as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    page = AsyncMock()
+    page.find_claim.return_value = page.find_capture.return_value = None
+    traced = dx.TracedPages(page, "test", reuse_only=True)
+    row, = await process_claim_batch(traced, [FIRST], [ALI])
+    assert traced.output(row)["issues"][0]["field"] == "通用采集箱查询"
+    page.capture.assert_not_awaited()
+    page.claim.assert_not_awaited()
