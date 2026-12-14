@@ -15,7 +15,7 @@ from app.plugin.module_product.archive.model import ItemModel, ItemSellerCatMode
 from app.plugin.module_product.archive.service import ProductArchiveService
 from app.plugin.module_product.capture import pool_service
 from app.plugin.module_product.capture import service as capture_service
-from app.plugin.module_product.capture.pool_model import CapturedProduct
+from app.plugin.module_product.capture.pool_model import CapturedProduct, CapturedSku, CodeOwner
 from app.plugin.module_product.dianxiaomi import batch_service
 from app.plugin.module_product.dianxiaomi.listing import package_fields
 from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
@@ -201,7 +201,9 @@ async def test_capture_pool_assigns_stable_codes_without_creating_an_erp_item(mo
     }}))
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(CapturedProduct.__table__.create)
+            from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel
+            for model in (CapturedProduct, CapturedSku, CodeOwner, ItemModel, ItemSkuModel):
+                await connection.run_sync(model.__table__.create)
         async with AsyncSession(engine) as db:
             retained = [{"source_sku_id": "100", "source_spec_name": "黑"}] if filter_skus else None
             saved = await pool_service.save_product(None, db, url=url, category_code="fixture", retained_skus=retained)

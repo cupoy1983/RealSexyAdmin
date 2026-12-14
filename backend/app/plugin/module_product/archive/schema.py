@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from app.core.base_schema import BaseQueryParam, BaseSchema, UserByQueryParam, UserBySchema
 
@@ -163,8 +163,9 @@ class SkuCreateSchema(BaseModel):
 
 
 class ItemCreateSchema(BaseModel):
-    """新增商品并写回快麦：只提交白名单，主商家编码由系统生成（商品A8–A23／A27）"""
+    """新增商品并写回快麦。产品库编码由转档服务注入，外部报文不能指定。"""
 
+    _library_codes: tuple[str, list[str]] | None = PrivateAttr(default=None)
     seller_cat_cid: int = Field(description="新建时选中的末级类目cid")
     source_url: str | None = Field(default=None, max_length=1024)
     source_title: str | None = Field(default=None, max_length=1000, description="1688 原始商品标题")

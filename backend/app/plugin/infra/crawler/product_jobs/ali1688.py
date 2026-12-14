@@ -68,7 +68,7 @@ def normalize(raw, request, final_url):
             images.append(image)
     variants=[]
     for item in raw.get('variants', [])[:1000]:
-        variants.append({'source_sku_id': item.get('skuId'), 'spec_key': item.get('spec_key'),
+        variants.append({'source_sku_id': item.get('skuId'), 'source_spec_id': item.get('specId'), 'spec_key': item.get('spec_key'),
                          'price': money(item.get('price') if item.get('price') is not None else item.get('discountPrice')),
                          'available_quantity_raw': item.get('canBookCount'),
                          'weight_raw': item.get('skuWeight'), 'weight_unit': item.get('weight_unit'),

@@ -57,7 +57,7 @@ async def categories(db, *, include_path=False):
             visited.add(current["id"])
             chain.append(current)
             if current["parent_id"] is None:
-                path = [{"id": node["id"], "name": node["name"]} for node in reversed(chain)]
+                path = [{"id": node["id"], "name": node["name"], "code": node["code"]} for node in reversed(chain)]
                 option = {"code": row["code"], "name": " / ".join(node["name"] for node in path)}
                 options.append({**option, "path": path} if include_path else option)
                 break
@@ -102,6 +102,12 @@ async def next_pool_code(db, category_code):
         CapturedProduct.category_code == category_code
     )) or 0) + 1
     code = f"COLLECT-{category_code.upper()}{sequence:04d}"
+    from .pool_model import CodeOwner
+    while await db.scalar(select(CodeOwner.code).where(
+        (CodeOwner.code == code) | CodeOwner.code.startswith(code + "-", autoescape=True)
+    )):
+        sequence += 1
+        code = f"COLLECT-{category_code.upper()}{sequence:04d}"
     return sequence, code
 
 
@@ -121,7 +127,8 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
             row.is_deleted = False
         data = product_data(row)
         return {**data, "reused": True} if retained_skus is not None else data
-    if not category_code or category_code not in {option["code"] for option in await categories(db)}:
+    paths = {option["code"]: option.get("path") for option in await categories(db, include_path=True)}
+    if not category_code or category_code not in paths:
         raise CustomException(msg="请选择已启用的末级采集类目")
     try:
         snapshot = await job_result(task_id) if task_id else (await current_product("1688", canonical))["result"]
@@ -144,11 +151,13 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
     ]
     snapshot["sku"] = sku
     row = CapturedProduct(source_id=source_id, source_url=canonical, title=title[:256],
-                          category_code=category_code, sequence=sequence, code=code, snapshot=snapshot)
+                          category_code=category_code, sequence=sequence, code=code, snapshot=snapshot, category_path=paths[category_code])
     try:
         async with db.begin_nested():
             db.add(row)
             await db.flush()
+            from ..library.identity import register_product
+            await register_product(db, row)
     except IntegrityError as exc:
         row = await db.scalar(existing.with_for_update())
         if row is None:

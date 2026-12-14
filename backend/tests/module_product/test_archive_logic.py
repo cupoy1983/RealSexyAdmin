@@ -40,6 +40,8 @@ async def test_archive_append_and_replace_sku_image(monkeypatch, late_readback):
     async with engine.begin() as conn:
         await conn.run_sync(ItemModel.__table__.create)
         await conn.run_sync(ItemSkuModel.__table__.create)
+        from app.plugin.module_product.capture.pool_model import CodeOwner
+        await conn.run_sync(CodeOwner.__table__.create)
     base = {"outerId": "DEMO", "title": "fixture", "activeStatus": 1, "skus": [
         {"skuOuterId": "DEMO-01", "sysSkuId": 501, "propertiesName": "原规格",
          "skuPicPath": "https://img.example.test/old.png"},

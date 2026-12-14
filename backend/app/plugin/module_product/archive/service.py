@@ -323,9 +323,10 @@ class ProductArchiveService:
     async def _next_outer_id(self, prefix: str) -> str:
         """商品A68：本地已同步副本（含停用）最大值 +1，不填中间空号。"""
         escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        from ..capture.pool_model import CodeOwner
         codes = list((await self.db.scalars(select(ItemModel.outer_id).where(
             ItemModel.outer_id.like(f"{escaped}%", escape="\\"), ItemModel.is_deleted.is_(False),
-        ))).all())
+        ).union_all(select(CodeOwner.code).where(CodeOwner.code.startswith(prefix, autoescape=True))))).all())
         return next_outer_id(prefix, codes)
 
     async def _cat_path(self, cat: SellerCatModel) -> tuple[list[str], int | None]:
@@ -373,8 +374,21 @@ class ProductArchiveService:
         if not await self.redis.set(lock, "publishing", nx=True, ex=900):
             raise CustomException(msg="该来源正在发布，请稍后查询已有商品")
         try:
+            if data._library_codes:
+                from ..capture.pool_model import CapturedSku, CapturedProduct
+                product = await self.db.scalar(select(CapturedProduct).where(
+                    CapturedProduct.source_id == pid).with_for_update())
+                if (not product or not product.is_active or product.is_deleted
+                        or product.code != data._library_codes[0] or product.code_sync_status in ("pending", "failed")):
+                    raise CustomException(msg="产品库资料已变化或尚未同步，请刷新后再试")
+                indexed = {s.sku_code: s for s in await self.db.scalars(select(CapturedSku).where(
+                    CapturedSku.product_id == product.id, CapturedSku.is_active.is_(True)))}
+                if not set(data._library_codes[1]) <= indexed.keys():
+                    raise CustomException(msg="产品库规格已变化或停用")
             checked = await preflight(self.auth, self.db, self.redis, url)
             if checked["state"] != "new":
+                if data._library_codes and checked.get("source_id") and product.code_sync_status == "not_linked":
+                    product.code_sync_status = "pending"
                 if source_title and checked.get("source_id"):
                     source = await self.db.get(SourceModel, checked["source_id"])
                     if source is not None and not source.title:
@@ -389,6 +403,11 @@ class ProductArchiveService:
                             "source_spec_name": row.source_spec_name} for code, row in zip(result["sku_outer_ids"], data.skus, strict=True)],
                 mapping_state="pending" if data.auto_mapping else "disabled", mapping_message="",
             )
+            if data._library_codes:
+                for link in source.sku_links:
+                    sku = indexed[link["sku_outer_id"]]
+                    link.update(product_sku_id=sku.id, spec_id=sku.source_spec_id)
+                product.code_sync_status = "synced"
             self.db.add(source)
             # ERP 已创建；来源先持久化，映射异常不能使本地记录跟着回滚。
             await self.db.commit()
@@ -433,11 +452,11 @@ class ProductArchiveService:
         if cat.is_inferred:
             raise CustomException(msg="该类目是 fullName 补链的推断节点，cid 非快麦真实值，不能用于新增写回")
         prefix = (cat.code_prefix or "").strip()
-        if not prefix:
+        if not prefix and not data._library_codes:
             # 商品A17 懒兜底：即使没跑过同步后的批量回填，也按该类目存量编码现算一次。
             await self.auto_fill_cat_prefixes()
             prefix = (cat.code_prefix or "").strip()
-        if not prefix:
+        if not prefix and not data._library_codes:
             raise CustomException(
                 msg="该末级类目下没有可参照的存量商品编码，无法自动推断前缀，请在左侧类目树上手工设置"
             )
@@ -445,7 +464,7 @@ class ProductArchiveService:
         title = data.title.strip()
         if not title:
             raise CustomException(msg="商品名称不能为空")
-        outer_id = await self._next_outer_id(prefix)
+        outer_id = data._library_codes[0] if data._library_codes else await self._next_outer_id(prefix)
         if len(outer_id) > 64:
             raise CustomException(msg="生成的主商家编码超过 64 字符，请先缩短该类目前缀")
 
@@ -455,12 +474,19 @@ class ProductArchiveService:
             if not properties_name:
                 raise CustomException(msg="规格名不能为空")
             skus.append({
-                "sku_outer_id": sku_outer_id(outer_id, ordinal),
+                "sku_outer_id": data._library_codes[1][ordinal - 1] if data._library_codes else sku_outer_id(outer_id, ordinal),
                 "properties_name": properties_name,
                 "purchase_price": row.purchase_price,
                 "weight": row.weight,
                 "sku_pic_path": row.sku_pic_path,
             })
+        if not data._library_codes:
+            from ..capture.pool_model import CodeOwner
+            if await self.db.scalar(select(CodeOwner.code).where(
+                CodeOwner.code.in_([outer_id, *(s["sku_outer_id"] for s in skus)]))):
+                raise CustomException(msg="商品或规格编码已由产品库保留")
+        if any(len(s["sku_outer_id"]) > 64 for s in skus):
+            raise CustomException(msg="快麦规格编码不能超过 64 字符")
         cat_path, root_cid = await self._cat_path(cat)
         item = await publish_new_item(
             self.auth, self.db, self.redis,

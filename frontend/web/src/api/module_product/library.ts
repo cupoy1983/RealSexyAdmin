@@ -18,9 +18,12 @@ export interface LibraryProduct {
   image: string | null;
   variant_count: number;
   linked: boolean;
+  code_sync_status: "not_linked" | "pending" | "failed" | "synced";
+  code_sync_error: string | null;
 }
 
 export interface LibraryVariant {
+  new_code?: string;
   code: string;
   name: string;
   cost: number | null;
@@ -29,6 +32,8 @@ export interface LibraryVariant {
 }
 
 export interface LibraryDetail {
+  code: string;
+  new_code?: string;
   category_code: string;
   title: string;
   variants: LibraryVariant[];
@@ -49,7 +54,18 @@ const LibraryAPI = {
     return request<ApiResponse<LibraryDetail>>({ url: `${path}/products/${id}`, method: "get" });
   },
   edit(id: number, data: LibraryDetail) {
-    return request<ApiResponse<{ code: string }>>({ url: `${path}/products/${id}`, method: "put", data });
+    return request<ApiResponse<Pick<LibraryProduct, "code" | "code_sync_status">>>({
+      url: `${path}/products/${id}`,
+      method: "put",
+      data,
+    });
+  },
+  syncCodes(id: number) {
+    return request<ApiResponse<Pick<LibraryProduct, "code_sync_status" | "code_sync_error">>>({
+      url: `${path}/products/${id}/sync-codes`,
+      method: "post",
+      timeout: 180000,
+    });
   },
   remove(id: number) {
     return request<ApiResponse<void>>({ url: `${path}/products/${id}`, method: "delete" });

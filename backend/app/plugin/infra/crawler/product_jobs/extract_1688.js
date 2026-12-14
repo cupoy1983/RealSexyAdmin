@@ -50,7 +50,7 @@
     };
     const variants=Object.entries(sku.skuInfoMap||sku.skuMap||{}).slice(0,1000).map(([key,v])=>{
       const row=weights.find(w=>w.skuId!=null&&String(w.skuId)===String(v.skuId));
-      return {spec_key:key.replace(/&gt;/g,'>').slice(0,500),...pick(v,['skuId','price','discountPrice','canBookCount','skuWeight']),
+      return {spec_key:key.replace(/&gt;/g,'>').slice(0,500),...pick(v,['skuId','specId','price','discountPrice','canBookCount','skuWeight']),
         ...(row&&Number(row.weight)>0?{skuWeight:String(row.weight),weight_unit:weightUnit,pack_weight:true}:{}),
         ...(row?{package_size:packageSize(row)}:{})};
     });
@@ -82,7 +82,7 @@
         const values=p.value||p.values||[];
         props.push({name:String(p.prop||p.name||'').slice(0,100),values:Array.isArray(values)?values.slice(0,100).map(v=>pick(v,['name','label','vid','imageUrl'])):[]});
       }
-      if(x.skuMap&&typeof x.skuMap==='object')for(const [key,v] of Object.entries(x.skuMap).slice(0,1000))variants.push({spec_key:key.slice(0,500),...pick(v,['skuId','price','discountPrice','canBookCount','skuWeight'])});
+      if(x.skuMap&&typeof x.skuMap==='object')for(const [key,v] of Object.entries(x.skuMap).slice(0,1000))variants.push({spec_key:key.slice(0,500),...pick(v,['skuId','specId','price','discountPrice','canBookCount','skuWeight'])});
       if(scalar(x.skuWeight))weight=String(x.skuWeight).slice(0,100);
     }
     for(const [k,v] of Object.entries(x))if(!/cookie|token|password|account|member|user|recommend|related|similar/i.test(k))walk(v,depth+1,owned);

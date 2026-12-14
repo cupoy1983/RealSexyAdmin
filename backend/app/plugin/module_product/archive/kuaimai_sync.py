@@ -622,6 +622,10 @@ async def _rebuild(
             current_sku_codes[item.sys_item_id] = sku_codes
 
     await _sync_source_sku_codes(db, current_sku_codes, previous_sku_ids)
+    if entries:
+        from ..library.identity import detect_archive_drift
+        await detect_archive_drift(db, {item.sys_item_id: item.outer_id for item, _, _ in entries},
+                                   current_sku_codes)
     if stale_sku_ids:
         await db.execute(delete(ItemSkuModel).where(ItemSkuModel.id.in_(stale_sku_ids)))
     if stale_path_ids:

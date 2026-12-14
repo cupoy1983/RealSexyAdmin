@@ -73,6 +73,15 @@ async def transfer(
     auth: TransferAuth, archive_auth: ArchiveCreateAuth, db: Database, redis: Cache,
     identifier: int, selection: ProductTransfer,
 ):
-    row = await service.get_product(db, identifier, lock=True)
+    row = await service.get_product(db, identifier)
     data = service.transfer_data(row, selection)
     return SuccessResponse(data=await ProductArchiveService(archive_auth, db, redis).create(data))
+
+
+@LibraryRouter.post("/products/{identifier}/sync-codes")
+async def sync_product_codes(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:update"]))],
+    db: Database, redis: Cache, identifier: int,
+):
+    from .code_sync import sync_codes
+    return SuccessResponse(data=await sync_codes(db, identifier, redis))

@@ -69,7 +69,7 @@
                 </ElTableColumn>
                 <ElTableColumn prop="code" label="库内 SKU" min-width="160" show-overflow-tooltip />
                 <ElTableColumn prop="name" label="规格名" min-width="130" show-overflow-tooltip />
-                <ElTableColumn prop="cost" label="成本价" width="100">
+                <ElTableColumn prop="cost" label="原始采集价" width="100">
                   <template #default="{ row: sku }">{{ sku.cost ?? "—" }}</template>
                 </ElTableColumn>
                 <ElTableColumn prop="weight" label="重量（kg）" width="105">
@@ -106,6 +106,28 @@
             <ElLink :href="row.source_url" target="_blank" rel="noopener noreferrer" @click.stop>
               1688
             </ElLink>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="快麦编码同步" min-width="180">
+          <template #default="{ row }">
+            <template
+              v-if="row.code_sync_status === 'pending' || row.code_sync_status === 'failed'"
+            >
+              <ElTag :type="row.code_sync_status === 'failed' ? 'danger' : 'warning'">
+                {{ row.code_sync_status === "failed" ? "同步失败" : "待同步" }}，已暂停自动采购
+              </ElTag>
+              <div v-if="row.code_sync_error">{{ row.code_sync_error }}</div>
+              <ElButton
+                v-hasPerm="['module_product:archive:update']"
+                link
+                type="primary"
+                :loading="syncing.has(row.id)"
+                @click.stop="syncCodes(row.id)"
+              >
+                {{ row.code_sync_status === "failed" ? "重试同步" : "同步至快麦" }}
+              </ElButton>
+            </template>
+            <span v-else>{{ row.code_sync_status === "synced" ? "已同步" : "未关联" }}</span>
           </template>
         </ElTableColumn>
         <ElTableColumn label="操作" min-width="170">
@@ -161,16 +183,32 @@
       :close-on-press-escape="!saving"
     >
       <ElForm v-if="draft" label-width="90px">
+        <ElFormItem v-if="mode === 'edit'" label="商品编码">
+          <ElInput v-model="draft.new_code" maxlength="64" />
+          <ElText type="info"
+            >旧编码永久保留。已关联商品改码后需同步至快麦，核验前暂停自动采购。</ElText
+          >
+        </ElFormItem>
         <ElFormItem label="商品名称">
           <ElInput v-if="mode === 'edit'" v-model="draft.title" maxlength="256" />
           <span v-else>{{ draft.title }}</span>
         </ElFormItem>
         <ElFormItem v-if="mode === 'edit'" label="采集类目" required>
-          <ElSelect v-model="draft.category_code" filterable :disabled="saving" placeholder="请选择采集末级类目">
-            <ElOption v-for="cat in categories" :key="cat.code" :label="cat.name" :value="cat.code" />
+          <ElSelect
+            v-model="draft.category_code"
+            filterable
+            :disabled="saving"
+            placeholder="请选择采集末级类目"
+          >
+            <ElOption
+              v-for="cat in categories"
+              :key="cat.code"
+              :label="cat.name"
+              :value="cat.code"
+            />
           </ElSelect>
           <ElText v-if="draft.category_code !== originalCategory" type="warning">
-            保存后将按新类目重新生成库内编码和 SKU 编码，保留规格序号。已有快麦档案和店小秘记录不变。
+            换类目会自动取号，手填的新编码优先。
           </ElText>
         </ElFormItem>
         <ElFormItem v-if="mode === 'transfer'" label="快麦类目" required>
@@ -207,17 +245,21 @@
               <span v-else>—</span>
             </template>
           </ElTableColumn>
-          <ElTableColumn prop="code" label="库内 SKU" min-width="160" show-overflow-tooltip />
+          <ElTableColumn label="规格编码" min-width="200">
+            <template #default="{ row }">
+              <ElInput v-if="mode === 'edit'" v-model="row.new_code" maxlength="50" />
+              <span v-else>{{ row.code }}</span>
+            </template>
+          </ElTableColumn>
           <ElTableColumn label="规格名" min-width="130">
             <template #default="{ row }">
               <ElInput v-if="mode === 'edit'" v-model="row.name" maxlength="256" />
               <span v-else>{{ row.name }}</span>
             </template>
           </ElTableColumn>
-          <ElTableColumn label="成本价" min-width="105">
+          <ElTableColumn label="原始采集价" min-width="105">
             <template #default="{ row }">
-              <ElInputNumber v-if="mode === 'edit'" v-model="row.cost" :min="0" :controls="false" />
-              <span v-else>{{ row.cost ?? "—" }}</span>
+              <span>{{ row.cost ?? "—" }}</span>
             </template>
           </ElTableColumn>
           <ElTableColumn label="重量（kg）" min-width="105">
@@ -233,8 +275,9 @@
           </ElTableColumn>
         </ElTable>
         <p v-if="mode === 'transfer'" class="selection-help">
-          已选 {{ selectedCodes.length }} / {{ draft.variants.length }} 个规格，快麦按所选类目取号。
-          一次最多转入 100 个规格。
+          已选 {{ selectedCodes.length }} /
+          {{ draft.variants.length }} 个规格，快麦沿用产品库商品和规格编码。 一次最多转入 100
+          个规格。
         </p>
       </ElForm>
       <template #footer>
@@ -436,6 +479,10 @@ async function open(id: number, action: "edit" | "transfer") {
     activeId.value = id;
     mode.value = action;
     draft.value = detail.data.data;
+    draft.value.new_code = draft.value.code;
+    draft.value.variants.forEach((sku) => {
+      sku.new_code = sku.code;
+    });
     originalCategory.value = draft.value.category_code;
     sellerCats.value = leafCategories(cats?.data.data ?? []);
     sellerCat.value = undefined;
@@ -443,6 +490,20 @@ async function open(id: number, action: "edit" | "transfer") {
     visible.value = true;
   } catch {
     // HTTP interceptor displays the request error.
+  }
+}
+
+const syncing = reactive(new Set<number>());
+async function syncCodes(id: number) {
+  if (syncing.has(id)) return;
+  syncing.add(id);
+  try {
+    const { data } = await LibraryAPI.syncCodes(id);
+    if (data.data.code_sync_status === "synced") ElMessage.success("快麦编码已核验");
+    else ElMessage.warning(data.data.code_sync_error || "编码尚未同步");
+  } finally {
+    syncing.delete(id);
+    await loadProducts();
   }
 }
 
@@ -463,12 +524,14 @@ async function save() {
         ...draft.value,
         variants: draft.value.variants.map((sku) => ({
           ...sku,
-          cost: sku.cost ?? null,
           weight: sku.weight ?? null,
         })),
       });
       if (skuDetails.delete(activeId.value)) void loadSkuDetails(activeId.value);
-      ElMessage.success(changed ? `类目已修改，新库内编码 ${data.data.code}` : "产品资料已保存");
+      if (data.data.code_sync_status === "pending") {
+        ElMessage.warning("已保存，请在列表同步至快麦。核验前暂停自动采购。");
+      } else
+        ElMessage.success(changed ? `类目已修改，新库内编码 ${data.data.code}` : "产品资料已保存");
     } else {
       if (
         sellerCat.value === undefined ||

@@ -270,7 +270,7 @@ async def listing_facts(auth, db, identifier, from_pool, sku_codes=None):
             return {**row, "available_quantity_raw": recent.get("available_quantity_raw")}
 
         rows = [(row["sku_code"], row.get("library_name") or row.get("spec_key") or "默认",
-                 row.get("library_cost", row.get("price")), refreshed(row), None)
+                 row.get("price"), refreshed(row), None)
                 for row in snapshot["sku"]["variants"]]
         extras = []
     else:
@@ -281,6 +281,10 @@ async def listing_facts(auth, db, identifier, from_pool, sku_codes=None):
             item = await ItemCRUD(auth, db).get(sys_item_id=source.sys_item_id, active_status=1) if source else None
         if item is None:
             raise CustomException(msg="商品档案不存在、已停用或不可访问")
+        linked_pool = pool if pool is not None else await db.scalar(select(CapturedProduct).where(
+            CapturedProduct.source_id == source.product_id))
+        if linked_pool and linked_pool.code_sync_status in ("pending", "failed"):
+            raise CustomException(msg="请先完成产品库编码同步")
         title = item.title
         snapshot = await listing_source_snapshot(source.source_url, pool.snapshot if pool is not None else {})
         shipping_origin = snapshot.get("shipping_origin")

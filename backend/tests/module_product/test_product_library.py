@@ -6,9 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.exceptions import CustomException
 from app.plugin.module_product.archive import service as archive_service
-from app.plugin.module_product.archive.model import ItemModel, SellerCatModel
+from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel, SellerCatModel
 from app.plugin.module_product.capture import pool_service
-from app.plugin.module_product.capture.pool_model import CapturedProduct
+from app.plugin.module_product.capture.pool_model import CapturedProduct, CapturedSku, CodeOwner
 from app.plugin.module_product.library import service
 from app.plugin.module_product.mapping import capture as source_capture
 from app.plugin.module_product.mapping.model import SourceModel
@@ -51,7 +51,7 @@ async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkey
     monkeypatch.setattr(source_capture, "preflight", AsyncMock(return_value={"state": "new"}))
     try:
         async with engine.begin() as connection:
-            for model in (CapturedProduct, SourceModel, ItemModel, SellerCatModel):
+            for model in (CapturedProduct, CapturedSku, CodeOwner, SourceModel, ItemModel, ItemSkuModel, SellerCatModel):
                 await connection.run_sync(model.__table__.create)
         async with AsyncSession(engine) as db:
             db.add_all([
@@ -80,13 +80,13 @@ async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkey
             assert data.skus[0].source_sku_id == "10"
             assert data.skus[0].source_spec_name == "白"
             assert data.skus[0].properties_name == "白色"
-            assert data.skus[0].purchase_price == 2
+            assert data.skus[0].purchase_price == 1.2
             assert data.skus[1].source_sku_id == "30"
             assert data.skus[1].sku_pic_path is None
             redis = SimpleNamespace(set=AsyncMock(return_value=True), delete=AsyncMock())
             result = await archive_service.ProductArchiveService(None, db, redis)._create_source(data)
-            assert result["outer_id"] == "DEMO012"
-            assert result["sku_outer_ids"] == ["DEMO012-01", "DEMO012-02"]
+            assert result["outer_id"] == saved["code"]
+            assert result["sku_outer_ids"] == [first["code"], third["code"]]
             origin = await db.get(SourceModel, result["source_id"])
             assert origin.title == snapshot["title"]
             assert [sku["properties_name"] for sku in publish.call_args.kwargs["skus"]] == ["白色", "黑"]
@@ -111,7 +111,8 @@ async def test_change_category_renumbers_only_library_codes(monkeypatch):
     monkeypatch.setattr(service, "categories", AsyncMock(return_value=[{"code": "new"}]))
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(CapturedProduct.__table__.create)
+            for model in (CapturedProduct, CapturedSku, CodeOwner, SourceModel, ItemModel, ItemSkuModel):
+                await conn.run_sync(model.__table__.create)
         async with AsyncSession(engine) as db:
             row = CapturedProduct(
                 source_id="1", source_url="https://detail.1688.com/offer/1.html", title="样品",
@@ -126,6 +127,8 @@ async def test_change_category_renumbers_only_library_codes(monkeypatch):
                 category_code="new", sequence=9, code="COLLECT-NEW0009", snapshot={}, is_deleted=True,
             )])
             await db.flush()
+            from app.plugin.module_product.library.identity import register_product
+            await register_product(db, row)
             detail = await service.detail(db, row.id)
             assert detail["category_code"] == "old"
             edit = service.ProductEdit(**detail)

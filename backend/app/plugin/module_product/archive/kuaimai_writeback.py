@@ -240,6 +240,10 @@ async def _writeback_sku_edit(
     if not same:
         codes = [sku_outer_id(item.outer_id, highest + offset) for offset in range(1, len(additions) + 1)]
         highest += len(codes)
+    if codes:
+        from ..capture.pool_model import CodeOwner
+        if await db.scalar(select(CodeOwner.code).where(CodeOwner.code.in_(codes))):
+            raise CustomException(msg="新增规格编码已由产品库保留，请在产品库核对")
     if any(len(code) > 64 for code in codes) or len(current.keys() | set(codes)) > 1000:
         raise CustomException(msg="新增后规格编码长度或规格数量超过快麦限制")
 
