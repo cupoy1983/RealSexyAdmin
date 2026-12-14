@@ -5,6 +5,11 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
 
+MATERIAL_ALIASES = {
+    "硅胶": "Silicone", "不锈钢": "Stainless Steel", "金属": "Metal",
+    "铝合金": "Aluminum Alloy", "塑料": "Plastic", "皮革": "Leather",
+}
+
 
 class ListingIssue(BaseModel):
     field: str = Field(min_length=1, max_length=100)
@@ -23,7 +28,7 @@ class ListingPackage(BaseModel):
 class ListingVariant(BaseModel):
     sku_code: str = Field(min_length=1, max_length=50)
     name: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9 ().-]+$")
-    supply_price_cny: PositiveFloat
+    supply_price_cny: PositiveFloat | None
     package: ListingPackage
     stock: int | None = Field(default=None, ge=1, le=999, strict=True)
     image: str | None = Field(default=None, max_length=2048, pattern=r"^https://")
@@ -40,12 +45,13 @@ class ListingImage(BaseModel):
 
 
 class PendingListing(BaseModel):
-    title: str = Field(min_length=1, max_length=124, pattern=r"^[ -~]+$")
-    description: str = Field(min_length=1, max_length=8000)
+    title: str | None = Field(default=None, min_length=1, max_length=124, pattern=r"^[ -~]+$")
+    description: str | None = Field(default=None, min_length=1, max_length=8000)
     material: str | None = Field(default=None, max_length=100)
+    material_hint: str | None = Field(default=None, max_length=100)
     shipping_origin: str | None = Field(default=None, min_length=1, max_length=100)
-    variants: list[ListingVariant] = Field(min_length=1, max_length=100)
-    images: list[ListingImage] = Field(min_length=1, max_length=16)
+    variants: list[ListingVariant] = Field(max_length=100)
+    images: list[ListingImage] = Field(max_length=16)
     localized_images: bool = False
 
 
@@ -76,6 +82,9 @@ class PageOperationFailed(Exception):
 class PageResultUnknown(Exception):
     """页面未能确认操作结果，须回查后才能继续。"""
 
+    def __init__(self, message="", *, issues=()):
+        super().__init__(message)
+        self.issues = issues
 
 class ListingIncomplete(PageOperationFailed):
     def __init__(self, *issues: ListingIssue):
@@ -151,11 +160,15 @@ async def process_claim_batch(
 class ListingPages(ClaimPages, Protocol):
     async def find_pending(self, source_url: str, shop: ClaimShop) -> str | None: ...
 
-    async def save_pending(self, source_url: str, shop: ClaimShop, listing: PendingListing) -> None: ...
+    async def save_pending(self, source_url: str, shop: ClaimShop, listing: PendingListing) -> tuple[dict, ...] | None: ...
 
     async def save_existing_pending(
         self, source_url: str, shop: ClaimShop, listing: PendingListing, record_id: str
-    ) -> None: ...
+    ) -> tuple[dict, ...] | None: ...
+
+    async def save_existing_claim(
+        self, source_url: str, shop: ClaimShop, listing: PendingListing, record_id: str
+    ) -> tuple[dict, ...] | None: ...
 
 
 async def process_pending_batch(
@@ -173,15 +186,20 @@ async def process_pending_batch(
                 continue
             expected = (refresh_records or {}).get((source_url, shop))
             if expected is not None:
-                if existing != expected:
+                try:
+                    collected = await pages.find_claim(source_url, shop) if existing is None else None
+                except (PageOperationFailed, PageResultUnknown):
+                    results.append(ClaimResult(source_url, shop, "check_required", expected))
+                    continue
+                if (existing or collected) != expected:
                     results.append(ClaimResult(source_url, shop, "check_required", existing))
-                elif prepared.issues or prepared.listing is None:
+                elif prepared.listing is None:
                     issues = prepared.issues or [ListingIssue(field="刊登资料")]
                     results.append(ClaimResult(source_url, shop, "missing_fields", existing,
                                                tuple(issue.model_dump() for issue in issues)))
                 else:
-                    claim = ClaimResult(source_url, shop, "pending_existing", expected)
-                    results.append(await _save_and_verify(pages, claim, prepared.listing))
+                    claim = ClaimResult(source_url, shop, "pending_existing" if existing else "existing", expected)
+                    results.append(await _save_and_verify(pages, claim, prepared.listing, prepared.issues, reuse=True))
             elif existing:
                 results.append(ClaimResult(source_url, shop, "pending_existing", existing))
             else:
@@ -190,42 +208,43 @@ async def process_pending_batch(
         for claim in await process_claim_batch(pages, [source_url], awaiting_claim):
             if not claim.record_id:
                 results.append(claim)
-            elif prepared.issues or prepared.listing is None:
+            elif prepared.listing is None:
                 issues = prepared.issues or [ListingIssue(field="刊登资料")]
                 results.append(ClaimResult(source_url, claim.shop, "missing_fields", claim.record_id,
                                            tuple(issue.model_dump() for issue in issues)))
             else:
-                results.append(await _save_and_verify(pages, claim, prepared.listing))
+                results.append(await _save_and_verify(pages, claim, prepared.listing, prepared.issues))
     return results
 
 
-async def _save_and_verify(pages: ListingPages, claim: ClaimResult, listing: PendingListing) -> ClaimResult:
+async def _save_and_verify(pages: ListingPages, claim: ClaimResult, listing: PendingListing, issues=(), *, reuse=False) -> ClaimResult:
     source_url, shop = claim.source_url, claim.shop
-    missing_stock = tuple(ListingIssue(field="1688 库存", sku=row.sku_code, message="请重新生成刊登任务").model_dump()
-                          for row in listing.variants if row.stock is None)
-    if missing_stock:
-        return ClaimResult(source_url, shop, "missing_fields", claim.record_id, missing_stock)
-    if not listing.shipping_origin:
-        issue = ListingIssue(field="1688 发货地", message="请重新采集来源商品并生成刊登任务")
-        return ClaimResult(source_url, shop, "missing_fields", claim.record_id, (issue.model_dump(),))
+    preparation = tuple(issue.model_dump() for issue in issues)
+    preparation += tuple(ListingIssue(field="1688 库存", sku=row.sku_code, message="未取得可售库存").model_dump()
+                         for row in listing.variants if row.stock is None)
     try:
+        filling_issues = ()
         if claim.state == "pending_existing":
-            await pages.save_existing_pending(source_url, shop, listing, claim.record_id)
+            filling_issues = await pages.save_existing_pending(source_url, shop, listing, claim.record_id) or ()
+        elif reuse:
+            filling_issues = await pages.save_existing_claim(source_url, shop, listing, claim.record_id) or ()
         else:
-            await pages.save_pending(source_url, shop, listing)
+            filling_issues = await pages.save_pending(source_url, shop, listing) or ()
     except ListingIncomplete as exc:
         return ClaimResult(source_url, shop, "missing_fields", claim.record_id,
-                           tuple(issue.model_dump() for issue in exc.issues))
+                           (*preparation, *(issue.model_dump() for issue in exc.issues)))
     except PageOperationFailed:
-        return ClaimResult(source_url, shop, "failed", claim.record_id)
-    except PageResultUnknown:
-        pass
+        return ClaimResult(source_url, shop, "failed", claim.record_id, preparation)
+    except PageResultUnknown as exc:
+        filling_issues = exc.issues
     try:
         pending = await pages.find_pending(source_url, shop)
     except ListingIncomplete as exc:
-        return ClaimResult(source_url, shop, "check_required", issues=tuple(issue.model_dump() for issue in exc.issues))
+        return ClaimResult(source_url, shop, "check_required", claim.record_id,
+                           (*preparation, *filling_issues, *(issue.model_dump() for issue in exc.issues)))
     except (PageOperationFailed, PageResultUnknown):
         pending = None
     if claim.state == "pending_existing" and pending != claim.record_id:
-        return ClaimResult(source_url, shop, "check_required", claim.record_id)
-    return ClaimResult(source_url, shop, "pending" if pending else "check_required", pending)
+        return ClaimResult(source_url, shop, "check_required", claim.record_id, (*preparation, *filling_issues))
+    return ClaimResult(source_url, shop, "pending" if pending else "check_required", pending or claim.record_id,
+                       (*preparation, *filling_issues))

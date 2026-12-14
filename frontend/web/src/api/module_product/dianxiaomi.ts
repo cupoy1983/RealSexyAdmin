@@ -24,6 +24,7 @@ export interface ClaimQueue {
 }
 
 export interface ClaimItem {
+  category?: string | null;
   source_url: string;
   image?: string | null;
   shop: { shop_id: string; platform: ClaimPlatform };

@@ -24,6 +24,7 @@ class ClaimBatch(BaseModel):
     source_urls: list[str] = Field(min_length=1, max_length=30)
     shops: list[Target] = Field(min_length=1, max_length=10)
     listings: dict[str, ListingPreparation] | None = None
+    refresh_record_id: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def normalize(self):
@@ -38,6 +39,10 @@ class ClaimBatch(BaseModel):
             set(self.listings) != set(self.source_urls) or any(shop.platform != "aliexpress_full" for shop in self.shops)
         ):
             raise ValueError("待发布资料必须对应本批商品和速卖通全托管店铺")
+        if self.refresh_record_id and (
+            self.listings is None or len(self.source_urls) != 1 or len(self.shops) != 1
+        ):
+            raise ValueError("复用记录必须提供单个商品、目标店铺及刊登资料")
         return self
 
 
@@ -53,6 +58,30 @@ class ClaimQueue(JobStore):
         with self.connection() as db:
             db.execute("CREATE TABLE IF NOT EXISTS queue_switch (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
             db.execute("INSERT OR IGNORE INTO queue_switch VALUES (1, 0)")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS listing_field_issues (
+                job_id TEXT, item_no INTEGER, issue_no INTEGER, finished_at REAL, owner TEXT,
+                platform TEXT, category TEXT, shop TEXT, source_url TEXT, record_id TEXT,
+                sku TEXT, field TEXT, reason TEXT, outcome TEXT,
+                PRIMARY KEY(job_id, item_no, issue_no))""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS archive_listing_issues
+                AFTER UPDATE OF state ON jobs
+                WHEN NEW.state='succeeded' AND OLD.state='running'
+                BEGIN
+                    INSERT INTO listing_field_issues
+                        (job_id,item_no,issue_no,finished_at,owner,platform,category,shop,
+                         source_url,record_id,sku,field,reason,outcome)
+                    SELECT NEW.id,i.key,e.key,NEW.updated,NEW.owner,
+                        json_extract(i.value,'$.shop.platform'),
+                        coalesce(nullif(json_extract(i.value,'$.category'),''),'未获取'),
+                        json_extract(i.value,'$.shop.shop_id'),json_extract(i.value,'$.source_url'),
+                        json_extract(i.value,'$.record_id'),json_extract(e.value,'$.sku'),
+                        json_extract(e.value,'$.field'),
+                        coalesce(nullif(json_extract(e.value,'$.message'),''),'未提供具体原因'),
+                        json_extract(i.value,'$.state')
+                    FROM json_each(NEW.result,'$.items') i, json_each(i.value,'$.issues') e
+                    WHERE e.type='object';
+                END""")
 
     def same_request(self, existing, requested):
         # A retry can regenerate AI copy. The original queued snapshot remains authoritative.

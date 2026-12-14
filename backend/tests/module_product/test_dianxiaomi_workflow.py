@@ -125,11 +125,12 @@ def test_jit_warehouse_is_selected_by_supplier_dispatch_location(origin, expecte
     assert choose_jit_warehouse(origin, ["杭州JIT库存", "东莞JIT仓", "成都JIT仓"]) == expected
 
 
-async def test_preparation_omits_zero_stock_and_caps_supplier_quantity(monkeypatch):
+@pytest.mark.parametrize("package", [{}, {"weight_kg": 0.7, "length_cm": 4.2}])
+async def test_preparation_omits_zero_stock_and_caps_supplier_quantity(monkeypatch, package):
     fixture = pending_listing().model_dump(mode="json")
     stocked = {**fixture["variants"][0], "stock": "1,250"}
     out_of_stock = {"sku_code": "TEST-02", "stock": "0", "package": {}}
-    stocked["package"] = dict.fromkeys(listing_service.PACKAGE_LABELS, 1)
+    stocked["package"] = package
     images = [fixture["images"][0]["url"]]
     monkeypatch.setattr(listing_service, "listing_facts", AsyncMock(
         return_value=(fixture["title"], [stocked, out_of_stock], images, None, fixture["shipping_origin"]),
@@ -143,6 +144,8 @@ async def test_preparation_omits_zero_stock_and_caps_supplier_quantity(monkeypat
     result = await listing_service.prepare_batch(None, None, {FIRST: (1, False)})
     assert [(row["sku_code"], row["stock"]) for row in result[FIRST]["listing"]["variants"]] == [("TEST-01", 999)]
     assert result[FIRST]["listing"]["shipping_origin"] == "浙江省杭州市"
+    assert {key: value for key, value in result[FIRST]["listing"]["variants"][0]["package"].items()
+            if value is not None} == package
     render.assert_awaited_once_with(fixture["title"], ["Silver"], images, redis=None)
 
 
@@ -225,18 +228,20 @@ def test_image_text_translation_preserves_measurement_and_replaces_pixels():
 
 
 @pytest.mark.parametrize("raw_stock,sku", [("0", None), (None, "TEST-01"), ("2.5", "TEST-01")])
-async def test_preparation_cannot_list_without_known_positive_stock(monkeypatch, raw_stock, sku):
+async def test_preparation_continues_without_inventing_stock(monkeypatch, raw_stock, sku):
     fixture = pending_listing().model_dump(mode="json")
     row = {**fixture["variants"][0], "stock": raw_stock}
     monkeypatch.setattr(listing_service, "listing_facts", AsyncMock(
         return_value=(fixture["title"], [row], [fixture["images"][0]["url"]], None, None),
     ))
-    render = AsyncMock()
+    render = AsyncMock(return_value=listing_service.EnglishContent(
+        title=fixture["title"], description=fixture["description"], variants=[], images=[],
+    ))
     monkeypatch.setattr(listing_service, "english_content", render)
     result = await listing_service.prepare_batch(None, None, {FIRST: (1, False)})
-    assert "listing" not in result[FIRST]
+    assert result[FIRST]["listing"]["variants"] == []
     assert any(issue["field"] == "1688 库存" and issue.get("sku") == sku for issue in result[FIRST]["issues"])
-    render.assert_not_awaited()
+    render.assert_awaited_once()
 
 
 async def test_pending_reuses_existing_record_without_opening_editor():
@@ -265,6 +270,49 @@ async def test_pending_refresh_requires_the_expected_record_and_never_reclaims()
     pages.save_existing_pending.assert_awaited_once_with(FIRST, ALI, prepared.listing, "draft-1")
     pages.find_claim.assert_not_awaited()
     pages.capture.assert_not_awaited()
+
+
+async def test_refresh_updates_exact_claim_and_keeps_field_issues_after_save():
+    pages = AsyncMock()
+    pages.find_pending.side_effect = [None, "original"]
+    pages.find_claim.return_value = "original"
+    issue = ListingIssue(field="材质", message="没有匹配选项")
+    pages.save_existing_claim.return_value = (issue.model_dump(),)
+    listing = pending_listing()
+    result = await process_pending_batch(
+        pages, {FIRST: ListingPreparation(listing=listing)}, [ALI],
+        refresh_records={(FIRST, ALI): "original"},
+    )
+    assert (result[0].state, result[0].record_id, result[0].issues) == ("pending", "original", (issue.model_dump(),))
+    pages.save_existing_claim.assert_awaited_once_with(FIRST, ALI, listing, "original")
+    pages.capture.assert_not_awaited()
+
+
+async def test_form_keeps_filling_after_title_and_specs_fail():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    page = MagicMock()
+    page.keyboard.press = AsyncMock()
+    form = ListingForm(page)
+    field = MagicMock()
+    field.count = AsyncMock(return_value=0)
+    field.locator.return_value.fill = AsyncMock(side_effect=PageResultUnknown())
+    form.field = MagicMock(return_value=field)
+    form.category = AsyncMock()
+    form.clear_custom_attributes = AsyncMock()
+    form.fill_variants = AsyncMock(side_effect=ListingIncomplete(ListingIssue(field="供货价")))
+    form.fill_description = AsyncMock()
+    form.fill_primary = AsyncMock(return_value=None)
+    form.fill_marketing = AsyncMock()
+    form.fill_customs = AsyncMock(return_value={"税率代码": "fixture"})
+    form.fill_compliance = AsyncMock(return_value={"欧盟责任人": "fixture"})
+    customs, compliance = await form.fill(pending_listing())
+    assert [issue.field for issue in form.issues] == ["产品标题", "供货价"]
+    form.fill_description.assert_awaited_once()
+    form.fill_marketing.assert_awaited_once()
+    assert customs == {"税率代码": "fixture"}
+    assert compliance == {"欧盟责任人": "fixture"}
 
 
 async def test_listing_requires_shared_openai_configuration(monkeypatch):
@@ -388,16 +436,17 @@ async def test_listing_retries_network_failures_and_uses_backup_for_network_or_q
         group.assert_not_awaited()
 
 
-async def test_old_queue_snapshot_reports_missing_stock_before_editing():
+async def test_old_queue_snapshot_reports_missing_stock_and_still_attempts_save():
     pages = AsyncMock()
-    pages.find_pending.return_value = None
+    pages.find_pending.side_effect = [None, "pending-id"]
     pages.find_claim.return_value = "claim-id"
+    pages.save_pending.return_value = ()
     payload = pending_listing().model_dump(mode="json")
     del payload["variants"][0]["stock"]
     result = await process_pending_batch(pages, {FIRST: ListingPreparation(listing=PendingListing.model_validate(payload))}, [ALI])
-    assert result[0].state == "missing_fields"
+    assert result[0].state == "pending"
     assert [(issue["field"], issue["sku"]) for issue in result[0].issues] == [("1688 库存", "TEST-01")]
-    pages.save_pending.assert_not_awaited()
+    pages.save_pending.assert_awaited_once()
 
 
 async def test_pending_does_not_report_success_when_saved_fields_differ():
@@ -451,3 +500,156 @@ def test_retry_preserves_first_prepared_snapshot(tmp_path):
     assert first["to_pending"] and "listings" not in first
     queue.set_enabled(True)
     assert queue.claim()["request"]["listings"] == request["listings"]
+
+
+def test_listing_issue_history_survives_queue_cleanup(tmp_path):
+    queue = ClaimQueue(tmp_path / "claim.db")
+    queue.set_enabled(True)
+    request = {"source_urls": [FIRST], "shops": [{"platform": "aliexpress_full", "name": "shop", "draft_name": "shop"}]}
+    for state, category in (("pending", "测试类目"), ("missing_fields", None)):
+        job, _ = queue.submit("office", "test-" + state, request)
+        assert queue.claim()["job_id"] == job["job_id"]
+        queue.finish(job["job_id"], "succeeded", result={"items": [{
+            "shop": {"platform": "aliexpress_full", "shop_id": "shop"},
+            "state": state, "category": category, "source_url": FIRST,
+            "issues": [{"field": "材质", "message": "来源不明确"}, {"field": "重量", "sku": "TEST-01"}],
+        }]})
+    queue.clock = lambda: 10**11
+    queue.maintain()
+    with queue.connection() as db:
+        assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 0
+        rows = db.execute("SELECT * FROM listing_field_issues ORDER BY rowid").fetchall()
+        assert len(rows) == 4
+        assert (rows[0]["platform"], rows[0]["category"], rows[0]["reason"]) == ("aliexpress_full", "测试类目", "来源不明确")
+        assert rows[1]["sku"] == "TEST-01"
+        assert rows[3]["category"] == "未获取" and rows[3]["reason"] == "未提供具体原因"
+
+
+@pytest.mark.parametrize("options, expected", [(["NONE", "GO"], "GO"), (["NONE"], "NONE"), (["GO"], "GO"), ([], None)])
+async def test_brand_exact_priority(options, expected):
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    page = MagicMock()
+    page.keyboard.press = AsyncMock()
+    form = ListingForm(page)
+    field = MagicMock()
+    form.field = MagicMock(return_value=field)
+    field.count = AsyncMock(return_value=1)
+    selector = field.locator.return_value
+    selector.count = AsyncMock(return_value=1)
+    selector.click = AsyncMock()
+    selector.locator.return_value.all_inner_texts = AsyncMock(return_value=[])
+    selector.locator.return_value.count = AsyncMock(return_value=0)
+    clicked = []
+
+    def filter_options(*, has_text):
+        matches = [x for x in ["NONE(AE存量)*******(None)", "GOLF", *options] if has_text.search(x)]
+        choices = MagicMock()
+        choices.first.wait_for = AsyncMock()
+        choices.count = AsyncMock(return_value=len(matches))
+        choices.inner_text = AsyncMock(return_value=next(iter(matches), ""))
+        choices.click = AsyncMock(side_effect=lambda: clicked.extend(matches))
+        return choices
+
+    form.options.filter.side_effect = filter_options
+    await form.attempt("品牌", form.choose_brand, "品牌")
+    assert clicked == ([expected] if expected else [])
+    assert bool(form.issues) == (expected is None)
+
+
+def test_package_error_keeps_sku_only_for_aligned_rows():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    form = ListingForm(MagicMock())
+    form.package_codes = ["TEST-01", "TEST-02"]
+    issues = form.package_issues([[], ["长", "高"]])
+    assert len(issues) == 1 and issues[0].sku == "TEST-02" and "长、高" in issues[0].message
+    assert form.package_issues([["宽"]])[0].sku is None
+
+
+async def test_dimension_validation_keeps_other_errors():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    page = MagicMock()
+    form = ListingForm(page)
+    form.package_codes = ["TEST-01", "TEST-02"]
+    errors = AsyncMock()
+    errors.evaluate_all.return_value = [["", "请输入完整的包装尺寸"]] * 2 + [["品牌", "请选择产品属性"]]
+    page.locator.return_value.filter.return_value.evaluate_all = AsyncMock(return_value=[["长"], ["宽", "高"]])
+    issues = await form.validation_issues(errors)
+    assert [(i.field, i.sku) for i in issues] == [("包装尺寸", "TEST-01"), ("包装尺寸", "TEST-02"), ("品牌", None)]
+
+
+async def test_detail_uses_images_without_intro():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    form = ListingForm(MagicMock())
+    body = AsyncMock()
+    form.description = lambda: body
+    listing = SimpleNamespace(description="intro", localized_images=True, images=[SimpleNamespace(display_url="image")])
+    body.evaluate.side_effect = ["<p><img></p>", None]
+    await form.fill_description(listing)
+    assert body.evaluate.await_args_list[0].args[1] == ["image"]
+    assert body.evaluate.await_args_list[1].args[1] == "<p><img></p>"
+    body.fill.assert_not_awaited()
+    assert form.saved_images["description"] == ["image"]
+
+
+async def test_white_image_dialog_uses_add():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    page, slot = MagicMock(), MagicMock()
+    slot.locator.return_value.hover = AsyncMock()
+    page.get_by_text.return_value.filter.return_value.click = AsyncMock()
+    dialog = page.locator.return_value.filter.return_value
+    dialog.locator.return_value.fill = AsyncMock()
+    dialog.get_by_role.return_value.click = AsyncMock()
+    dialog.wait_for = AsyncMock()
+    dialog.count = AsyncMock(return_value=0)
+    await ListingForm(page).add_white_image(slot, "image")
+    slot.locator.return_value.hover.assert_awaited_once()
+    dialog.get_by_role.assert_called_once_with("button", name="添加", exact=True)
+
+
+@pytest.mark.parametrize("existing", ["", "12"])
+async def test_placeholder_only_after_required_dimensions_and_empty_inputs(existing):
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    form = ListingForm(MagicMock())
+    row = MagicMock()
+    boxes = [AsyncMock() for _ in range(3)]
+    for box, value in zip(boxes, [existing, "", ""], strict=True):
+        box.input_value.return_value = value
+    row.locator.side_effect = boxes
+    form.empty_packages = {"TEST-01": row}
+    form.package_codes = ["TEST-01"]
+    form.save = AsyncMock(side_effect=[ListingIncomplete(*form.package_issues([["长", "宽", "高"]])), None])
+    if existing:
+        with pytest.raises(ListingIncomplete):
+            await form.save_with_dimensions("保存")
+        for box in boxes:
+            box.fill.assert_not_awaited()
+        form.save.assert_awaited_once()
+    else:
+        await form.save_with_dimensions("保存")
+        assert form.save.await_count == 2
+        for box in boxes:
+            box.fill.assert_awaited_once_with("999")
+        assert "占位" in form.issues[0].message
+
+
+async def test_dimensions_do_not_retry_unknown_save():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    form = ListingForm(MagicMock())
+    form.save = AsyncMock(side_effect=PageResultUnknown())
+    with pytest.raises(PageResultUnknown):
+        await form.save_with_dimensions("保存")
+    form.save.assert_awaited_once()

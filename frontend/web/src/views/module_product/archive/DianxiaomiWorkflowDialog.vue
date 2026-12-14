@@ -245,14 +245,20 @@
           <span v-else>—</span>
         </template>
       </ElTableColumn>
+      <ElTableColumn label="平台" align="center" min-width="110">
+        <template #default="{ row }">{{ shopPlatforms.find(p => p.platform === row.shop.platform)?.label ?? row.shop.platform }}</template>
+      </ElTableColumn>
+      <ElTableColumn label="平台类目" align="center" min-width="140">
+        <template #default="{ row }">{{ row.category || "未获取" }}</template>
+      </ElTableColumn>
       <ElTableColumn prop="shop.shop_id" label="店小秘店铺" min-width="120" align="center" />
       <ElTableColumn label="处理结果" min-width="120" align="center">
         <template #default="{ row }">{{ resultLabels[row.state] ?? row.state }}</template>
       </ElTableColumn>
-      <ElTableColumn label="缺项" min-width="120" align="center">
+      <ElTableColumn label="未填写项与原因" min-width="120" align="center">
         <template #default="{ row }">
           <div v-for="(issue, index) in row.issues ?? []" :key="index">
-            {{ [issue.sku, issue.field, issue.message].filter(Boolean).join(" · ") }}
+            {{ [issue.sku, issue.field, issue.message || "未提供具体原因"].filter(Boolean).join(" · ") }}
           </div>
         </template>
       </ElTableColumn>

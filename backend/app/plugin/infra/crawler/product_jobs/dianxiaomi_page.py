@@ -296,7 +296,17 @@ async def collect_and_claim(request, _job_id, *, auth_dir, executable):
             from .aliexpress_pending import AliexpressPendingPages
 
             listings = {url: ListingPreparation.model_validate(request["listings"][url]) for url in request["source_urls"]}
-            results = await process_pending_batch(AliexpressPendingPages(page, draft_names), listings, list(draft_names))
+            refresh = {
+                (next(iter(listings)), next(iter(draft_names))): request["refresh_record_id"]
+            } if request.get("refresh_record_id") else None
+            pages = AliexpressPendingPages(page, draft_names)
+            results = await process_pending_batch(
+                pages, listings, list(draft_names), refresh_records=refresh,
+            )
+            return {"items": [
+                {**asdict(row), "category": pages.categories.get((row.source_url, row.shop))}
+                for row in results
+            ]}
         else:
             results = await process_claim_batch(DianxiaomiPages(page, draft_names), request["source_urls"], list(draft_names))
         return {"items": [asdict(row) for row in results]}
