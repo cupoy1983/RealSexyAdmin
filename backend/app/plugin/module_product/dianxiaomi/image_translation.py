@@ -63,9 +63,18 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
         margin = [(x, y) for x in (left - 1, right) for y in range(top, bottom) if 0 <= x < width]
         margin += [(x, y) for y in (top - 1, bottom) for x in range(left, right) if 0 <= y < height]
         colors = [artwork.getpixel(point) for point in margin]
-        if not colors or any(max(channel) - min(channel) > 32 for channel in zip(*colors, strict=True)):
-            raise ValueError("text overlaps a textured area")
-        background = tuple(sum(channel) // len(colors) for channel in zip(*colors, strict=True))
+        if not colors:
+            raise ValueError("text region has no background")
+        textured = any(max(channel) - min(channel) > 32 for channel in zip(*colors, strict=True))
+        if textured:
+            # A bounded dimension callout may cross the product edge. Never infer or repaint the object.
+            if not (re.fullmatch(r"内直径\s*\d+(?:\.\d+)?\s*(?:cm|mm|厘米|毫米)", region.source.strip(), re.I)
+                    and re.fullmatch(r"Inner diameter:?\s*\d+(?:\.\d+)?\s*(?:cm|mm)", text, re.I)
+                    and 8 <= y1 - y0 <= 55 and 60 <= x1 - x0 <= 300):
+                raise ValueError("text overlaps a textured area")
+            background = (255, 255, 255)
+        else:
+            background = tuple(sum(channel) // len(colors) for channel in zip(*colors, strict=True))
         for size in range(min(bottom - top, 180), 7, -1):
             font = ImageFont.load_default(size=size)
             x, y, far_x, far_y = font.getbbox(text)
@@ -75,7 +84,9 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
             raise ValueError("translation does not fit the text region")
         draw.rectangle((left, top, right - 1, bottom - 1), fill=background)
         fill = "black" if sum(background) > 384 else "white"
-        draw.text((left - x, top - y), text, font=font, fill=fill)
+        dx = (right - left - far_x + x) // 2 if textured else 0
+        dy = (bottom - top - far_y + y) // 2 if textured else 0
+        draw.text((left - x + dx, top - y + dy), text, font=font, fill=fill)
     output = BytesIO()
     image.save(output, format="JPEG", quality=88, optimize=True)
     if output.tell() > MAX_BYTES:

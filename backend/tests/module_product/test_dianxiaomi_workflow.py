@@ -702,3 +702,155 @@ async def test_reuse_only_never_creates_capture(monkeypatch):
     assert traced.output(row)["issues"][0]["field"] == "通用采集箱查询"
     page.capture.assert_not_awaited()
     page.claim.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_sku_reviews_are_separate_and_keep_rejection_reason(monkeypatch):
+    urls = [f"https://img.alicdn.com/{i}.jpg" for i in range(23)]
+    data = {"title": "Test", "images": [{"url": u, "usable": True} for u in urls[:16]],
+            "variants": [{"image": u, "sku_code": str(i)} for i, u in enumerate(urls[15:])]}
+    async def review(facts, **kwargs):
+        return {"images": [{"url": u, "usable": u != urls[-1], "reason": "水印"} for u in facts[2]]}
+
+    render = AsyncMock(side_effect=review)
+    monkeypatch.setattr(listing_service, "render_listing", render)
+    issues = []
+    await listing_service.review_variant_images(data, issues)
+    assert render.await_count == 2 and len(data["images"]) == 16
+    assert [v["url"] for v in data["sku_images"]] == urls[16:22]
+    assert [(i.sku, i.message) for i in issues] == [("7", "水印")]
+
+
+@pytest.mark.asyncio
+async def test_primary_waits_for_preview_but_does_not_accept_second_picture(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    form = dx.ListingForm(MagicMock())
+    form.image_previews = AsyncMock(side_effect=[[], ["wrong", "right"], ["right"]])
+    assert await form.wait_image(None, "right", first=True)
+    assert form.image_previews.await_count == 3
+    form.image_previews = AsyncMock(return_value=["wrong", "right"])
+    assert not await form.wait_image(None, "right", first=True)
+
+
+def test_dimension_callout_on_mixed_background_only_for_verified_measurements():
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    from app.plugin.module_product.dianxiaomi.image_translation import replace_text
+
+    image = Image.new("RGB", (1000, 1000), "white")
+    ImageDraw.Draw(image).rectangle((0, 0, 500, 999), fill="red")
+    raw = BytesIO()
+    image.save(raw, format="PNG")
+    region = listing_service.TextRegion(box=(400, 200, 600, 235), source="内直径4.4cm",
+                                        english="Inner diameter 4.4 cm")
+    assert replace_text(raw.getvalue(), [region])
+    for changes in ({"english": "Inner diameter 5 cm"}, {"source": "长度4.4cm"},
+                    {"box": (200, 200, 900, 350)}):
+        with pytest.raises(ValueError):
+            replace_text(raw.getvalue(), [region.model_copy(update=changes)])
+
+
+@pytest.mark.asyncio
+async def test_existing_pending_waits_for_saved_category(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
+
+    form = dx.ListingForm(MagicMock())
+    form.keep_category = True
+    selected = AsyncMock()
+    form.category_selection = MagicMock(return_value=selected)
+    field = MagicMock()
+    form.field = MagicMock(return_value=field)
+    monkeypatch.setattr(dx, "expect", lambda locator: AsyncMock())
+    await form.category()
+    selected.wait_for.assert_awaited_once()
+    field.get_by_text.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_image_only_validation_ignores_inferred_variants_but_checks_numbers(monkeypatch):
+    import json
+
+    monkeypatch.setattr(listing_service, "settings", SimpleNamespace(
+        OPENAI_BASE_URL="https://example.org", OPENAI_MODEL="test", OPENAI_API_KEY="fixture",
+    ))
+    client = MagicMock()
+    request = AsyncMock()
+    client.__aenter__.return_value.chat.completions.create = request
+    monkeypatch.setattr(listing_service, "AsyncOpenAI", lambda **kwargs: client)
+    doc = {"variants": ["extra"], "images": [
+        {"number": 1, "usable": True, "has_chinese": False, "reason": "ok"}
+    ]}
+    for number in (1, 2):
+        doc["images"][0]["number"] = number
+        request.return_value = SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=json.dumps(doc))
+        )])
+        args = ("Test", [], ["https://img.alicdn.com/test.jpg"])
+        if number == 1:
+            result = await listing_service.english_content(*args, image_only=True)
+            assert result.variants == [] and result.images[0].usable
+        else:
+            with pytest.raises(listing_service.CustomException):
+                await listing_service.english_content(*args, image_only=True)
+        with pytest.raises(listing_service.CustomException):
+            await listing_service.english_content(*args)
+
+
+@pytest.mark.asyncio
+async def test_stock_grid_waits_for_codes_and_stable_header(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    form = dx.ListingForm(MagicMock())
+    table = form.page.get_by_text.return_value.first.locator.return_value
+    rows = table.locator.return_value.filter.return_value
+    rows.locator.return_value.evaluate_all = AsyncMock(side_effect=[[""], ["A", "B"], ["A", "B"], ["A", "B"]])
+    form.stock_column = AsyncMock(side_effect=[4, 6, 6])
+    variants = [SimpleNamespace(sku_code=x) for x in ("A", "B")]
+    assert await form.ready_stock_grid(variants) == (rows, ["A", "B"], 6)
+    rows.locator.return_value.evaluate_all = AsyncMock(return_value=["A", "C"])
+    with pytest.raises(PageResultUnknown, match="未稳定"):
+        await form.ready_stock_grid(variants)
+
+
+@pytest.mark.asyncio
+async def test_readback_retries_with_original_expectations_only(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    page = dx.AliexpressPendingPages(MagicMock(), {})
+    expected = object()
+    page.pending_fields[FIRST, ALI] = expected
+    page._read_pending = AsyncMock(side_effect=[PageResultUnknown(), PageResultUnknown(), "original"])
+    assert await page.find_pending(FIRST, ALI) == "original"
+    assert page._read_pending.await_args_list == [call(FIRST, ALI, expected)] * 3
+    page.pending_fields[FIRST, ALI] = expected
+    page._read_pending = AsyncMock(side_effect=ListingIncomplete(ListingIssue(field="库存")))
+    with pytest.raises(ListingIncomplete):
+        await page.find_pending(FIRST, ALI)
+    page._read_pending.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_recheck_preserves_failure_history_and_requires_same_record(tmp_path):
+    queue = ClaimQueue(tmp_path / "recheck.db")
+    request = {"source_urls": [FIRST], "shops": [{"platform": ALI.platform, "name": ALI.shop_id}],
+               "listings": {FIRST: {"listing": pending_listing().model_dump()}}}
+    meta, _ = queue.submit("office", "recheck-task", request)
+    job = meta["job_id"]
+    queue.set_enabled(True)
+    queue.claim()
+    result = {"items": [{"source_url": FIRST, "shop": vars(ALI), "record_id": "original",
+                         "state": "check_required", "issues": [{"field": "保存后回查", "message": "超时"}]}]}
+    queue.finish(job, "succeeded", result=result)
+    with pytest.raises(ValueError):
+        await queue.recheck_pending("office", job, AsyncMock(return_value="wrong"))
+    assert queue.get("office", job, result=True) == result
+    await queue.recheck_pending("office", job, AsyncMock(return_value="original"))
+    assert queue.get("office", job, result=True)["items"][0]["state"] == "pending"
+    with queue.connection() as db:
+        assert db.execute("SELECT reason FROM listing_field_issues").fetchone()[0] == "超时"
+    with pytest.raises(ValueError):
+        await queue.recheck_pending("office", job, AsyncMock(return_value="original"))

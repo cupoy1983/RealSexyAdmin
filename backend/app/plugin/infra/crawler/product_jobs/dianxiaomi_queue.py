@@ -96,6 +96,44 @@ class ClaimQueue(JobStore):
         value["to_pending"] = value.pop("listings", None) is not None or value.get("to_pending", False)
         return value
 
+    async def recheck_pending(self, owner, job_id, verify):
+        """Only reconcile a single uncertain readback after independent, read-only verification.
+
+        Keep the original failure in listing_field_issues. Never replay the write or
+        hold a SQLite transaction while the browser is open.
+        """
+        with self.connection() as db:
+            row = db.execute("SELECT * FROM jobs WHERE owner=? AND id=? AND state='succeeded'",
+                             (owner, job_id)).fetchone()
+        if not row or not row["result"]:
+            raise ValueError("没有可回查的批次")
+        result = json.loads(row["result"])
+        item, = result["items"]
+        request = json.loads(row["request"])
+        target, = request["shops"]
+        source, = request["source_urls"]
+        record = item.get("record_id")
+        if (item["state"] != "check_required" or not record or item["source_url"] != source
+                or item["shop"] != {"platform": target["platform"], "shop_id": target["name"]}
+                or target["platform"] != "aliexpress_full"
+                or request.get("refresh_record_id", record) != record
+                or not request["listings"][source].get("listing")
+                or any(issue["field"] != "保存后回查" for issue in item.get("issues", []))):
+            raise ValueError("只允许复核身份明确且仅保存后回查未确认的商品")
+        if await verify(request, record, item.get("category")) != record:
+            raise ValueError("回查未通过，保留原结果")
+        item.update(state="pending", issues=[], verified_at=self.clock())
+        with self.connection() as db:
+            changed = db.execute(
+                "UPDATE jobs SET result=?,updated=? WHERE id=? AND owner=? AND state='succeeded' "
+                "AND result=? AND fingerprint=?",
+                (json.dumps(result, ensure_ascii=False), item["verified_at"], job_id, owner,
+                 row["result"], row["fingerprint"]),
+            ).rowcount
+            if changed != 1:
+                raise ValueError("批次已变化，放弃更新")
+        return result
+
     def set_enabled(self, enabled):
         with self.connection() as db:
             db.execute("UPDATE queue_switch SET enabled=? WHERE id=1", (int(enabled),))

@@ -50,27 +50,43 @@ class AliexpressPendingPages(DianxiaomiPages):
 
     async def find_pending(self, source_url, shop):
         expected = self.pending_fields.pop((source_url, shop), None)
+        # Retry the read only. A second list hit alone is never proof that the editor saved the changes.
+        for delay in ((0, 2, 5) if expected is not None else (0,)):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                return await self._read_pending(source_url, shop, expected)
+            except PageResultUnknown:
+                if expected is None or delay == 5:
+                    raise
+
+    async def _read_pending(self, source_url, shop, expected):
+        stage = "待发布列表"
         try:
             record = await self._find_claim(source_url, shop, PENDING_PATH)
-            if not record or expected is None:
+            if expected is None:
                 return record
+            if not record:
+                raise PageResultUnknown("保存后尚未查到待发布记录")
             listing, category, customs, compliance, warehouses, saved_images = expected
+            stage = "待发布编辑页"
             editor = await self.open_editor(source_url, shop, record)
             try:
                 form = ListingForm(editor)
                 await form.verify_identity(self.draft_names[shop], source_url)
+                stage = "待发布字段"
                 await form.verify_saved(listing, customs, compliance, warehouses, saved_images)
-                selection = form.category_selection()
                 if category:
                     try:
-                        await expect(selection).to_have_text(category, timeout=8000)
+                        await expect(form.category_selection()).to_have_text(category, timeout=10000)
                     except AssertionError as exc:
                         raise ListingIncomplete(ListingIssue(field="产品分类", message="待发布中未确认保存的类目")) from exc
             finally:
-                await editor.close()
+                with suppress(BrowserError):
+                    await editor.close()
             return record
         except BrowserError as exc:
-            raise PageResultUnknown("待发布列表未能确认") from exc
+            raise PageResultUnknown(f"{stage}回查未就绪（{type(exc).__name__}）") from exc
 
     async def open_editor(self, source_url, shop, record):
         row = self._source_rows(source_url).and_(self.page.locator(MAIN_ROWS)).filter(
@@ -110,6 +126,9 @@ class AliexpressPendingPages(DianxiaomiPages):
             editor = await self.open_editor(source_url, shop, record)
             form = ListingForm(editor)
             await form.verify_identity(self.draft_names[shop], source_url)
+            if button == "保存":
+                # A populated title may appear before the saved category. Never replace it with a recommendation.
+                form.keep_category = True
             customs, compliance = await form.fill(listing)
             selection = form.category_selection()
             category = ""
@@ -145,6 +164,7 @@ class ListingForm:
         self.empty_packages = {}
         self.stock_warehouses = {}
         self.saved_images = {}
+        self.keep_category = False
         self.issues = []
         self.page = page
         self.options = page.locator(".ant-select-item-option-content:visible")
@@ -212,6 +232,9 @@ class ListingForm:
         )
         try:
             await expect(title).not_to_have_value("", timeout=10000)
+            if self.keep_category:
+                await selected.wait_for(state="visible", timeout=10000)
+                return
             if not refresh and await selected.count():
                 return
             await field.get_by_text("自动识别分类", exact=True).click()
@@ -271,7 +294,7 @@ class ListingForm:
                     await self.attempt(label, self.choose_material, label, listing.material, listing.material_hint)
                 else:
                     self.issues.append(ListingIssue(field=label, message="1688 未提供可确认的材质"))
-        sku_images = {image.url: image for image in listing.images} if listing.localized_images else {}
+        sku_images = {image.url: image for image in (*listing.images, *listing.sku_images)} if listing.localized_images else {}
         if listing.variants:
             await self.attempt("自定义属性", self.clear_custom_attributes)
             await self.attempt("规格", self.fill_variants, listing.variants, listing.shipping_origin, sku_images)
@@ -394,7 +417,7 @@ class ListingForm:
                                    f"{variant.supply_price_cny:.2f}", sku=variant.sku_code)
             if await names.count() == len(variants):
                 await self.attempt("规格名称", names.nth(index).fill, variant.name.replace(" ", "-"), sku=variant.sku_code)
-            if sku_images and variant.image:
+            if variant.image and sku_images and variant.image in sku_images:
                 issue = ListingIssue(field="规格图", sku=variant.sku_code, message="未能在店小秘确认该规格的图片上传")
                 image = sku_images.get(variant.image)
                 if image and await names.count() == len(variants):
@@ -496,6 +519,16 @@ class ListingForm:
 
     async def image_previews(self, scope):
         return await scope.locator("img:visible").evaluate_all("images => images.map(img => img.currentSrc || img.src)")
+
+    async def wait_image(self, scope, expected, *, first=False):
+        key = image_key(expected)
+        for attempt in range(41):
+            if attempt:
+                await asyncio.sleep(0.25)
+            previews = await self.image_previews(scope)
+            if key and any(image_key(url) == key for url in (previews[:1] if first else previews)):
+                return True
+        return False
 
     async def upload_image(self, scope, image, issue):
         file_input = scope.locator('input[type="file"]')
@@ -735,6 +768,27 @@ class ListingForm:
         self.issues.extend(issues)
         return chosen
 
+    async def ready_stock_grid(self, variants):
+        """The editor renders a single-SKU placeholder before mounting the variation grid."""
+        table = self.page.get_by_text("供货价(CNY)", exact=True).first.locator("xpath=ancestor::table[1]")
+        rows = table.locator("tbody tr").filter(has=self.page.locator("input[name=variationSku]"))
+        expected = {v.sku_code for v in variants}
+        previous = None
+        for _ in range(60):
+            codes = await rows.locator("input[name=variationSku]").evaluate_all("ns => ns.map(n => n.value)")
+            current = None
+            if len(codes) == len(variants) and set(codes) == expected and len(expected) == len(variants):
+                try:
+                    column = await self.stock_column(table)
+                    current = (codes, column)
+                except ListingIncomplete:
+                    pass
+                if current and current == previous:
+                    return rows, codes, column
+            previous = current
+            await asyncio.sleep(0.25)
+        raise PageResultUnknown("待发布规格编码或库存列未稳定，无法逐项确认")
+
     async def verify_saved(self, listing, customs_values, compliance, warehouses=None, saved_images=None):
         issues = []
         if listing.title is not None:
@@ -752,29 +806,23 @@ class ListingForm:
             if urls != saved_images.get("description"):
                 issues.append(ListingIssue(field="详情图", message="待发布内的详情图与提交内容不一致"))
         if saved_images and "primary" in saved_images:
-            primary = await self.image_previews(self.field("产品图片"))
-            if not primary or image_key(primary[0]) != image_key(saved_images["primary"]):
+            if not await self.wait_image(self.field("产品图片"), saved_images["primary"], first=True):
                 issues.append(ListingIssue(field="主图", message="待发布内的首图与提交内容不一致"))
-        table = self.page.get_by_text("供货价(CNY)", exact=True).first.locator("xpath=ancestor::table[1]")
-        rows = table.locator("tbody tr").filter(has=self.page.locator("input[name=variationSku]"))
+        rows, codes, column = await self.ready_stock_grid(listing.variants)
         expected_codes = {variant.sku_code for variant in listing.variants}
-        codes = []
-        for _ in range(60):
-            codes = await rows.locator("input[name=variationSku]").evaluate_all("inputs => inputs.map(input => input.value)")
-            if len(codes) == len(expected_codes) and set(codes) == expected_codes:
-                break
-            await asyncio.sleep(0.25)
-        # 规格加载期间显示单规格表，表头和库存列会随规格一起变化。
-        try:
-            column = await self.stock_column(table)
-        except ListingIncomplete as exc:
-            raise ListingIncomplete(*issues, *exc.issues) from exc
         cells = {code: rows.nth(index).locator("td").nth(column) for index, code in enumerate(codes)}
         for variant in listing.variants:
             expected_image = (saved_images or {}).get("variants", {}).get(variant.sku_code)
             if expected_image and variant.sku_code in codes:
-                previews = await self.image_previews(rows.nth(codes.index(variant.sku_code)))
-                if image_key(expected_image) not in {image_key(url) for url in previews}:
+                name = variant.name.replace(" ", "-")
+                parameters = self.page.locator("input[maxlength='20']:visible")
+                indexes = await parameters.evaluate_all(
+                    "ns => ns.map(n => n.value)"
+                )
+                scope = rows.nth(codes.index(variant.sku_code))
+                if indexes.count(name) == 1:
+                    scope = parameters.nth(indexes.index(name)).locator("xpath=ancestor::tr[1]")
+                if not await self.wait_image(scope, expected_image):
                     issues.append(ListingIssue(field="规格图", sku=variant.sku_code, message="待发布内的规格图与提交内容不一致"))
             cell = cells.get(variant.sku_code)
             if cell is None or await self.stock_value(cell) != variant.stock:
@@ -788,8 +836,8 @@ class ListingForm:
                     finally:
                         await dialog.get_by_role("button", name=re.compile(r"取\s*消")).click()
                         await dialog.wait_for(state="hidden")
-                except BrowserError:
-                    value = None
+                except BrowserError as exc:
+                    raise PageResultUnknown(f"仓库库存弹窗未就绪（{variant.sku_code}）") from exc
                 if value != str(variant.stock):
                     issues.append(ListingIssue(field="仓库库存", sku=variant.sku_code,
                                                message=f"重新打开待发布后，{warehouse}库存与预期不一致"))
@@ -808,10 +856,15 @@ class ListingForm:
             if any(actual.get(name) != value for name, value in customs_values.items()) and await edit.count() == 1:
                 await edit.click()
                 dialog = self.page.get_by_role("dialog").filter(visible=True)
-                with suppress(BrowserError):
-                    await dialog.wait_for(timeout=20000)
-                    actual = await self.customs_values(dialog)
-                await self.page.keyboard.press("Escape")
+                await dialog.wait_for(timeout=12000)
+                try:
+                    for _ in range(24):
+                        actual = await self.customs_values(dialog)
+                        if all(actual.get(k) == v for k, v in customs_values.items()):
+                            break
+                        await asyncio.sleep(0.25)
+                finally:
+                    await self.page.keyboard.press("Escape")
             if any(actual.get(name) != value for name, value in customs_values.items()):
                 issues.append(ListingIssue(field="海关监管属性", message="待发布中未确认已填写的海关属性"))
         for name, value in compliance.items():

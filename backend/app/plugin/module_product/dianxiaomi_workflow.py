@@ -5,6 +5,8 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
 
+LISTING_BATCH_BYTES = 8 * 1024 * 1024
+
 MATERIAL_ALIASES = {
     "硅胶": "Silicone", "不锈钢": "Stainless Steel", "金属": "Metal",
     "铝合金": "Aluminum Alloy", "塑料": "Plastic", "皮革": "Leather",
@@ -52,6 +54,7 @@ class PendingListing(BaseModel):
     shipping_origin: str | None = Field(default=None, min_length=1, max_length=100)
     variants: list[ListingVariant] = Field(max_length=100)
     images: list[ListingImage] = Field(max_length=16)
+    sku_images: list[ListingImage] = Field(default_factory=list, max_length=100)
     localized_images: bool = False
 
 

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from app.plugin.module_product.dianxiaomi_workflow import LISTING_BATCH_BYTES
 from .schema import JobError, JobRequest, ProductReference, ProductTitleRequest
 from .dianxiaomi_queue import ClaimBatch, ClaimSwitch
 
@@ -100,7 +101,7 @@ def handler(store, registry, claim_queue=None, claim_shops=None):
             if self.command != "POST" or path not in {prefix + "jobs", prefix + "switch"}:
                 raise JobError(404, "not_found")
             size = int(self.headers.get("Content-Length", "0"))
-            limit = 256 * 1024 if path == prefix + "jobs" else 8192
+            limit = LISTING_BATCH_BYTES if path == prefix + "jobs" else 8192
             if not 0 < size <= limit or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 raise JobError(422, "invalid_request")
             body = self.rfile.read(size)

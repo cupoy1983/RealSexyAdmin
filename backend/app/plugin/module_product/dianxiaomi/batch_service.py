@@ -11,6 +11,7 @@ from app.plugin.module_product.capture.pool_model import CapturedProduct
 from app.plugin.module_product.capture.pool_service import capture_image, formal_product, product_data
 from app.plugin.module_product.capture.schema import SessionScopeSchema
 from app.plugin.module_product.capture.service import CaptureServiceUnavailable, _run, access, canonical_offer_url, entry, operation, status
+from app.plugin.module_product.dianxiaomi_workflow import LISTING_BATCH_BYTES
 from app.plugin.module_product.mapping.mirror import image_url as mirror_image_url
 from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
 from . import listing
@@ -182,7 +183,7 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
             raise CustomException(msg="请为每件商品确认刊登 SKU，同一来源链接请只选择一次")
         prepared = await listing.prepare_batch(auth, db, source_refs, selections, redis=redis)
     payload["listings"] = {url: prepared[url] for url in payload["source_urls"]}
-    if len(json.dumps(payload, ensure_ascii=False).encode()) > 256 * 1024:
+    if len(json.dumps(payload, ensure_ascii=False).encode()) > LISTING_BATCH_BYTES:
         raise CustomException(msg="本批数据超过 Collector 限额，请分批加入")
     return await _collector_call("加入店小秘工作流", lambda client: client.request(
         "POST", "dianxiaomi/jobs", json=payload, headers={"Idempotency-Key": f"dx:{auth.user.id}:{request_key}"}
