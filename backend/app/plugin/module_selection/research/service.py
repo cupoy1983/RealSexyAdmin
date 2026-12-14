@@ -95,6 +95,10 @@ class ResearchService:
             ResearchTaskModel.status == "queued", ResearchTaskModel.is_deleted.is_(False),
             ResearchTaskModel.platform == "amazon", ResearchTaskModel.country == "US",
         ).order_by(case((ResearchTaskModel.origin == "manual", 0), else_=1), ResearchTaskModel.id))).all()
+        if dispatched and any(row.origin == "automatic" for row in rows):
+            plan = PlanService(self.auth, self.db)
+            if plan.resting(await plan.row()):
+                rows = [row for row in rows if row.origin != "automatic"]
         ids = [row.id for row in rows if (
             WATCH_FEATURE in capabilities.features if row.request.get("target_asins") else
             FEATURE in capabilities.features or (
@@ -201,7 +205,7 @@ class ResearchService:
         if row.origin in {"tracking", "maintenance"}:
             await ProductService(self.auth, self.db).finish_watch(row, result)
         else:
-            await PlanService(self.auth, self.db).accept(row, result)
+            await PlanService(self.auth, self.db).accept(row, result, dispatched=run.dispatch_state is not None)
         await self.db.flush()
         return {"run_id": run.id, "status": run.status, "replayed": False}
 

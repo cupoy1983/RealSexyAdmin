@@ -18,6 +18,7 @@ class CollectionPlanModel(MappedBase):
     cursors: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     next_category: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     paused_reason: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    rest_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id"), nullable=False)
 
 

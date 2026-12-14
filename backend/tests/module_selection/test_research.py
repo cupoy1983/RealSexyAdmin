@@ -625,6 +625,50 @@ def test_plan_manual_priority_shared_goal_and_legacy_worker(research):
     assert client.post(BASE + "/claim", json=CURSOR_CAPABILITIES).json()["data"] is None
 
 
+def test_dispatched_automatic_batch_rests_after_committed_result(research, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.plugin.module_selection.category.crud import CategoryCRUD
+    from app.plugin.module_selection.collector.dispatch import CAPABILITIES
+    from app.plugin.module_selection.research import plan
+    from app.plugin.module_selection.research.model import CollectionPlanModel
+    from app.plugin.module_selection.research.service import ResearchService
+
+    client, sessions, auth = research
+    enable_plan(client)
+    manual = client.post(BASE + "/claim").json()["data"]
+    assert client.post(endpoint(manual), json=result_body(manual)).status_code == 200
+    choose_rest = Mock(return_value=600)
+    monkeypatch.setattr(plan, "randint", choose_rest)
+
+    async def scenario():
+        async with sessions.begin() as db:
+            job = await ResearchService(auth, db).claim(CAPABILITIES, dispatched=True)
+        raw = result_body(job, next_page=2)["result"]
+        raw["products"][0].update(asin="A000000002", url="https://www.amazon.com/dp/A000000002")
+        result = CollectionResult.model_validate(raw)
+        before = utcnow()
+        async with sessions.begin() as db:
+            await CategoryCRUD(db).lock()
+            service = ResearchService(auth, db)
+            run = await db.get(ResearchRunModel, job["run_id"])
+            task = await service.task(job["task_id"])
+            assert not (await service._save_result(task, run, result))["replayed"]
+            assert (await service._save_result(task, run, result))["replayed"]
+
+        async with sessions.begin() as db:
+            saved = await db.get(CollectionPlanModel, 1)
+            assert before + timedelta(minutes=10) <= saved.rest_until <= utcnow() + timedelta(minutes=10)
+            assert await ResearchService(auth, db).claim(CAPABILITIES, dispatched=True) is None
+            saved.rest_until = utcnow() - timedelta(seconds=1)
+        async with sessions.begin() as db:
+            next_job = await ResearchService(auth, db).claim(CAPABILITIES, dispatched=True)
+            assert next_job["request"]["start_page"] == 2
+
+    asyncio.run(scenario())
+    choose_rest.assert_called_once_with(480, 720)
+
+
 def test_plan_selected_categories_only_stale_config_and_pause(research):
     client, _, _ = research
     empty = {"revision": 0, "enabled": True, "daily_target": 1000, "category_ids": []}

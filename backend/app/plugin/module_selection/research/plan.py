@@ -2,7 +2,8 @@
 
 import hashlib
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from random import randint
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, update
@@ -16,6 +17,8 @@ from .model import CollectionPlanModel, DailyProductModel, ResearchRunModel, Res
 
 FEATURE = "search_cursor_v1"
 ASSISTANCE_DEFER_SECONDS = 300
+MIN_BATCH_REST_SECONDS = 8 * 60
+MAX_BATCH_REST_SECONDS = 12 * 60
 BUSINESS_ZONE = ZoneInfo("Asia/Shanghai")
 # These failures retain the trusted search card and are retried by product maintenance.
 RECOVERABLE_DETAIL_CODES = frozenset({"detail_asin_missing", "detail_asin_mismatch", "detail_failed"})
@@ -109,6 +112,11 @@ class PlanService:
         return await self.db.scalar(select(CollectionPlanModel).where(CollectionPlanModel.id == 1)
                                     .execution_options(populate_existing=True))
 
+    @staticmethod
+    def resting(plan):
+        now = datetime.now(UTC).replace(tzinfo=None)
+        return plan is not None and plan.rest_until is not None and plan.rest_until > now
+
     async def categories(self):
         def flatten(nodes):
             return {item["id"]: item for node in nodes for item in [node, *flatten(node["children"]).values()]}
@@ -192,7 +200,7 @@ class PlanService:
     async def generate(self):
         """调用方已持有目录事务锁，并已优先尝试手动任务。"""
         plan = await self.row()
-        if not plan or not plan.enabled or plan.paused_reason:
+        if not plan or not plan.enabled or plan.paused_reason or self.resting(plan):
             return None
         state = await self.progress()
         if state["active_task_id"] or state["remaining"] <= 0:
@@ -260,11 +268,14 @@ class PlanService:
                     task.id == task_id, task.active_run_id == run_id, task.status == "running",
                 ).values(status="failed"))
 
-    async def accept(self, task, result):
+    async def accept(self, task, result, *, dispatched=False):
         await record_observations(self.db, result)
         plan = await self.row()
         if not plan:
             return
+        if dispatched and task.origin == "automatic" and result.status == "completed":
+            rest = randint(MIN_BATCH_REST_SECONDS, MAX_BATCH_REST_SECONDS)
+            plan.rest_until = datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=rest)
         # A worker restarted without a saved result; retain the existing cursor.
         if (
             task.origin == "automatic" and result.status == "failed" and not result.products
