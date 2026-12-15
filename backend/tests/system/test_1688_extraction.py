@@ -143,3 +143,26 @@ async def test_missing_models_have_bounded_wait(monkeypatch):
     monkeypatch.setattr(ali1688.asyncio,'sleep',AsyncMock())
     assert (await ali1688.read_product_data(page))['prices']==[]
     assert page.evaluate.await_count==9
+
+
+def test_detail_links_keep_order_and_repeated_positions():
+    from app.plugin.infra.crawler.product_jobs.ali1688 import detail_links
+
+    url = "https://cbu01.alicdn.com/product.jpg"
+    assert detail_links([url, "https://example.org/banner.jpg", "data:image/png;base64,AA", url]) == [url, url]
+
+
+def test_description_shadow_dom_uses_lazy_urls_without_vendor_banners():
+    harness = """
+    const fs = require('fs');
+    const host = {shadowRoot:{querySelectorAll:()=>[
+      {getAttribute:k=>({'data-src':'//cbu01.alicdn.com/a.jpg',src:'loading.gif'})[k]},
+      {getAttribute:k=>k==='src'?'https://cbu01.alicdn.com/b.jpg':null}
+    ]}};
+    const section = {scrollIntoView(){},querySelector:s=>s.includes('.html-description')?host:null};
+    global.document={querySelector:s=>s.includes('#description')?section:null};
+    eval('('+fs.readFileSync(process.argv[1],'utf8')+')')().then(x=>console.log(JSON.stringify(x)));
+    """
+    result = subprocess.run(["node", "-e", harness, str(SCRIPT.with_name("detail_images_1688.js"))],
+                            text=True, capture_output=True, check=True)
+    assert json.loads(result.stdout) == ["https://cbu01.alicdn.com/a.jpg", "https://cbu01.alicdn.com/b.jpg"]

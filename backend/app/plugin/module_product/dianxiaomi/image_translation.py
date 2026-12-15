@@ -51,10 +51,15 @@ def _layout_space(image, box, background, vertical, occupied):
 
     left, top, right, bottom = box
     strip = (left, 0, right, image.height) if vertical else (0, top, image.width, bottom)
+    if vertical:
+        # Ignore thin dimension lines along the outside of the text column.
+        inset = (right - left) // 5
+        strip = (left + inset, 0, right - inset, image.height)
     pixels = image.crop(strip)
     diff = ImageChops.difference(pixels, Image.new("RGB", pixels.size, background))
     # This mask only protects neighbouring content. It never rejects the source box.
-    mask = diff.point(lambda value: 255 if value > 24 else 0)
+    threshold = 65 if vertical else 24
+    mask = diff.point(lambda value: 255 if value > threshold else 0)
     protected = Image.new("L", pixels.size)
     draw = ImageDraw.Draw(protected)
     for x, y, end_x, end_y in occupied:
@@ -75,6 +80,57 @@ def _layout_space(image, box, background, vertical, occupied):
     return clear, limits
 
 
+def _complete_label(image, box, background, vertical, count, occupied):
+    """Follow clipped strokes towards the bottom of horizontal or stacked Han text."""
+    from PIL import Image, ImageChops
+
+    left, top, right, bottom = box
+    width, height = right - left, bottom - top
+    glyph = min(width, height / count * 1.8) if vertical else min(height * 1.3, width / count)
+    expected = glyph * count if vertical else glyph
+    # Centre estimates can also start inside the first stroke.
+    pad = round(glyph * .22)
+    start = max(0, top - pad)
+    edge = min(image.width, right + pad)
+    for x, y, r, b in occupied:
+        if x < right and r > left and b <= top:
+            start = max(start, b)
+        if y < bottom and b > top and x >= right:
+            edge = min(edge, x)
+    inset = width // 10
+    probe = image.crop((left + inset, start, right - inset, bottom))
+    delta = ImageChops.difference(probe, Image.new("RGB", probe.size, background)).convert("L")
+    rows = delta.point(lambda v: 255 if v >= 75 else 0).getprojection()[1]
+    if any(rows[:top - start]) and any(rows[top - start:top - start + max(1, pad)]):
+        top = start + rows.index(1)
+    if not vertical and edge > right:
+        probe = image.crop((right - 1, top, edge, bottom))
+        delta = ImageChops.difference(probe, Image.new("RGB", probe.size, background)).convert("L")
+        columns = delta.point(lambda v: 255 if v >= 75 else 0).getprojection()[0]
+        if columns[0]:
+            while right < edge and columns[1 + right - box[2]]:
+                right += 1
+    box = left, top, right, bottom
+    limit = min(image.height, top + round(expected + glyph * .15))
+    for x, y, r, _ in occupied:
+        if x < right and r > left and y >= bottom:
+            limit = min(limit, y)
+    if limit <= bottom:
+        return box
+    inset = width // 10
+    strip = image.crop((left + inset, top, right - inset, limit))
+    diff = ImageChops.difference(strip, Image.new("RGB", strip.size, background)).convert("L")
+    rows = diff.point(lambda v: 255 if v >= 75 else 0).getprojection()[1]
+    gap = max(1, round(glyph * .14))
+    end = bottom
+    for y in range(bottom, limit):
+        if y - end > (min(gap, max(1, round(glyph * .08))) if end == bottom else gap):
+            break
+        if rows[y - top]:
+            end = y + 1
+    return left, top, right, end
+
+
 def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
     from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -82,7 +138,8 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
         if source.width * source.height > 16_000_000 or getattr(source, "is_animated", False):
             raise ValueError("unsupported image dimensions or animation")
         image = ImageOps.exif_transpose(source).convert("RGB")
-    image.thumbnail((1600, 1600))
+    if image.width > 1200:
+        image = image.resize((1200, max(1, round(image.height * 1200 / image.width))), Image.Resampling.LANCZOS)
     width, height = image.size
     artwork = image.copy()
     boxes = [(x * width // 1000, y * height // 1000, r * width // 1000, b * height // 1000)
@@ -109,6 +166,10 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
             raise ValueError("text region has no background")
         background = tuple(sorted(channel)[len(colors) // 2] for channel in zip(*colors, strict=True))
         vertical = region.orientation == "vertical" if region.orientation else h > w
+        box = _complete_label(artwork, box, background, vertical, len(HAN.findall(region.source)), occupied)
+        left, top, right, bottom = box
+        w, h = right - left, bottom - top
+        occupied.append(box)
         if vertical:
             w, h = h, w
         (before, after), (max_before, max_after) = _layout_space(artwork, box, background, vertical, occupied)
@@ -128,6 +189,8 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
         else:
             # Exhaust free space before letting glyphs cross a decorative edge.
             shift = min(max_before, max(extra - max_after, before + (extra - before - after) // 2))
+        if vertical and before > shift:
+            shift += min(before - shift, max(2, h // 5))
         w += extra
         if vertical:
             top -= shift

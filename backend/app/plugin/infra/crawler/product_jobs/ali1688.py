@@ -17,6 +17,7 @@ from ..diagnostics import capture_diagnostic
 from ..session_health import SessionHealth
 
 EXTRACT = Path(__file__).with_name('extract_1688.js').read_text(encoding='utf-8')
+DETAIL_IMAGES = Path(__file__).with_name('detail_images_1688.js').read_text(encoding='utf-8')
 DOMAINS = {'1688.com', 'alibaba.com', 'alicdn.com', 'taobao.com', 'tbcdn.cn', 'alipay.com', 'aliyuncs.com', 'mmstat.com'}
 
 
@@ -37,6 +38,21 @@ def money(value):
         return str(amount) if amount.is_finite() and amount >= 0 else None
     except InvalidOperation:
         return None
+
+
+def detail_links(urls):
+    links = []
+    for src in urls or []:
+        if not isinstance(src, str) or len(src) > 2048:
+            continue
+        try:
+            url = urlsplit(src)
+            if (url.scheme == "https" and not url.username and not url.password and url.port in (None, 443)
+                    and (url.hostname == "alicdn.com" or (url.hostname or "").endswith(".alicdn.com"))):
+                links.append(src)
+        except ValueError:
+            continue
+    return links
 
 
 def normalize(raw, request, final_url):
@@ -197,7 +213,18 @@ async def collect(request, job_id, *, auth_dir, config_path, diagnostics_dir, ex
             raise CollectionFailure('needs_login','login_required',await capture(page,diagnostics_dir,'login_required'))
         if any(text in body for text in ['该商品不存在','商品已下架','您访问的页面不存在']):
             raise CollectionFailure('failed','unsupported_page',await capture(page,diagnostics_dir,'unsupported_page'))
-        try:return normalize(raw,request,page.url)
+        try:
+            result = normalize(raw, request, page.url)
+            try:
+                urls = await asyncio.wait_for(page.evaluate(DETAIL_IMAGES), timeout=4)
+                result["detail_images"] = detail_links(urls)
+                if result["detail_images"]:
+                    result["field_sources"]["detail_images"] = "description_dom"
+                else:
+                    result["warnings"].append("detail_images_unavailable")
+            except Exception:
+                result["warnings"].append("detail_images_unavailable")
+            return result
         except CollectionFailure as error:
             error.diagnostic=await capture(page,diagnostics_dir,error.reason)
             raise

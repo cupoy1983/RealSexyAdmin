@@ -41,12 +41,11 @@ class ListingImage(BaseModel):
     white_background: bool = False
     translated_jpeg: str | None = Field(default=None, max_length=2_666_668, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
 
-    @property
-    def display_url(self) -> str:
-        return f"data:image/jpeg;base64,{self.translated_jpeg}" if self.translated_jpeg else self.url
-
 
 class PendingListing(BaseModel):
+    merchant_code: str | None = None
+    gallery_urls: list[str] = Field(default_factory=list)
+    detail_urls: list[str] = Field(default_factory=list)
     power_supply: str | None = Field(default=None, min_length=1, max_length=50)
     title: str | None = Field(default=None, min_length=1, max_length=124, pattern=r"^[ -~]+$")
     description: str | None = Field(default=None, min_length=1, max_length=8000)

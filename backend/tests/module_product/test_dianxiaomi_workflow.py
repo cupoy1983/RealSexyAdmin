@@ -133,7 +133,7 @@ async def test_preparation_omits_zero_stock_and_caps_supplier_quantity(monkeypat
     stocked["package"] = package
     images = [fixture["images"][0]["url"]]
     monkeypatch.setattr(listing_service, "listing_facts", AsyncMock(
-        return_value=(fixture["title"], [stocked, out_of_stock], images, None, fixture["shipping_origin"]),
+        return_value=(fixture["title"], [stocked, out_of_stock], images, None, fixture["shipping_origin"], {"merchant_code": "OA-TEST"}),
     ))
     output = listing_service.EnglishContent(
         title=fixture["title"], description=fixture["description"], variants=["Silver"],
@@ -143,6 +143,7 @@ async def test_preparation_omits_zero_stock_and_caps_supplier_quantity(monkeypat
     monkeypatch.setattr(listing_service, "english_content", render)
     result = await listing_service.prepare_batch(None, None, {FIRST: (1, False)})
     assert [(row["sku_code"], row["stock"]) for row in result[FIRST]["listing"]["variants"]] == [("TEST-01", 999)]
+    assert result[FIRST]["listing"]["merchant_code"] == "OA-TEST"
     assert result[FIRST]["listing"]["shipping_origin"] == "浙江省杭州市"
     assert {key: value for key, value in result[FIRST]["listing"]["variants"][0]["package"].items()
             if value is not None} == package
@@ -164,11 +165,15 @@ async def test_listing_selection_filters_skus_and_their_property_images(monkeypa
             ]}],
         },
     }
-    pool = SimpleNamespace(source_id="12345", source_url=FIRST, title="Example", snapshot=snapshot, is_deleted=False)
+    snapshot["detail_images"] = [image_base + f"detail{i}.jpg" for i in range(23)]
+    pool = SimpleNamespace(code="OA-POOL", source_id="12345", source_url=FIRST, title="Example", snapshot=snapshot, is_deleted=False)
     monkeypatch.setattr(listing_service, "formal_product", AsyncMock(return_value=None))
     monkeypatch.setattr(listing_service, "listing_source_snapshot", AsyncMock(return_value=snapshot))
     db = SimpleNamespace(get=AsyncMock(return_value=pool))
-    _, variants, images, _, _ = await listing_service.listing_facts(None, db, 1, True, ["TEST-01"])
+    _, variants, images, _, _, archive = await listing_service.listing_facts(None, db, 1, True, ["TEST-01"])
+    assert archive["merchant_code"] == "OA-POOL"
+    assert archive["gallery_urls"] == [image_base + "main.png"]
+    assert archive["detail_urls"] == snapshot["detail_images"]
     assert [(row["sku_code"], row["stock"]) for row in variants] == [("TEST-01", 6)]
     assert variants[0]["image"] == image_base + "red.png"
     assert images == [image_base + "main.png", image_base + "red.png"]
@@ -230,7 +235,7 @@ async def test_preparation_continues_without_inventing_stock(monkeypatch, raw_st
     fixture = pending_listing().model_dump(mode="json")
     row = {**fixture["variants"][0], "stock": raw_stock}
     monkeypatch.setattr(listing_service, "listing_facts", AsyncMock(
-        return_value=(fixture["title"], [row], [fixture["images"][0]["url"]], None, None),
+        return_value=(fixture["title"], [row], [fixture["images"][0]["url"]], None, None, {"merchant_code": "OA-TEST"}),
     ))
     render = AsyncMock(return_value=listing_service.EnglishContent(
         title=fixture["title"], description=fixture["description"], variants=[], images=[],
@@ -591,13 +596,13 @@ async def test_detail_uses_images_without_intro():
     form = ListingForm(MagicMock())
     body = AsyncMock()
     form.description = lambda: body
-    listing = SimpleNamespace(description="intro", localized_images=True, images=[SimpleNamespace(display_url="image")])
+    listing = SimpleNamespace(description="intro", localized_images=True, variants=[], images=[SimpleNamespace(url="https://example.org/image", translated_jpeg=None)])
     body.evaluate.side_effect = ["<p><img></p>", None]
     await form.fill_description(listing)
-    assert body.evaluate.await_args_list[0].args[1] == ["image"]
+    assert body.evaluate.await_args_list[0].args[1] == ["https://example.org/image"]
     assert body.evaluate.await_args_list[1].args[1] == "<p><img></p>"
     body.fill.assert_not_awaited()
-    assert form.saved_images["description"] == ["image"]
+    assert form.saved_images["description"] == ["https://example.org/image"]
 
 
 async def test_white_image_dialog_uses_add():
@@ -1150,3 +1155,105 @@ def test_render_spends_small_overlap_budget_on_decoration(vertical):
     ink = result.getchannel("G").point(lambda x: 255 if x > 150 else 0).getbbox()
     assert ink and (ink[0] < 1000 - edge or ink[2] > edge)
     assert 1000 - edge - 12 <= ink[0] and ink[2] <= edge + 12
+
+
+@pytest.mark.parametrize("width", [800, 1600])
+def test_clipped_vertical_label_uses_free_space_and_preserves_measurement(width):
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    from app.plugin.module_product.dianxiaomi.image_translation import replace_text
+
+    image = Image.new("RGB", (1000, 1000), "black")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((503, 394, 535, 426), fill="white")
+    draw.rectangle((503, 430, 535, 459), fill="white")
+    draw.rectangle((503, 468, 535, 550), fill="white")
+    raw = BytesIO()
+    image.resize((width, width)).save(raw, format="PNG")
+    region = listing_service.TextRegion(box=(500, 400, 540, 440), source="防水", english="Waterproof",
+                                        orientation="vertical")
+    result = Image.open(BytesIO(base64.b64decode(replace_text(raw.getvalue(), [region]))))
+    assert result.size == (min(width, 1200),) * 2
+    result = result.resize((1000, 1000)).convert("L")
+    assert result.crop((500, 240, 540, 350)).getextrema()[1] > 180
+    assert result.getpixel((520, 458)) < 40
+    assert result.getpixel((520, 475)) > 210
+
+
+@pytest.mark.asyncio
+async def test_description_reuses_sku_link_and_falls_back_on_upload_failure():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+    from app.plugin.module_product.dianxiaomi_workflow import ListingImage
+
+    form = ListingForm(MagicMock())
+    body = AsyncMock()
+    form.description = lambda: body
+    body.evaluate.side_effect = ["<p><img></p>", None]
+    urls = [f"https://example.org/{i}.jpg" for i in range(3)]
+    images = [ListingImage(url=url, translated_jpeg="AAAA" * 30000 if i else None)
+              for i, url in enumerate(urls)]
+    saved = "https://example.org/upload.jpg"
+    form.saved_images["variants"] = {"A": saved}
+    form.upload_detail_image = AsyncMock(side_effect=ListingIncomplete(
+        ListingIssue(field="详情图", message="第 3 张上传失败，使用原链接")
+    ))
+    await form.fill_description(SimpleNamespace(localized_images=True, images=images,
+                                variants=[SimpleNamespace(image=urls[1], sku_code="A")]))
+    assert form.saved_images["description"] == [urls[0], saved, urls[2]]
+    form.upload_detail_image.assert_awaited_once_with(images[2], 3)
+    assert len(form.issues) == 1 and "第 3 张" in form.issues[0].message
+
+
+@pytest.mark.asyncio
+async def test_notice_handler_only_clicks_close():
+    from app.plugin.infra.crawler.product_jobs.dianxiaomi_page import watch_notices
+
+    page = MagicMock()
+    page.add_locator_handler = AsyncMock()
+    await watch_notices(page)
+    selector = page.locator.call_args.args[0]
+    assert ".notice-list-modal__header-close:visible" in selector
+    assert all("close" in part for part in selector.split(","))
+    button, handler = page.add_locator_handler.await_args.args
+    button.click = AsyncMock()
+    await handler()
+    button.click.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_detail_reuses_new_link_even_for_small_translations():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+    from app.plugin.module_product.dianxiaomi_workflow import ListingImage
+
+    form = ListingForm(MagicMock())
+    body = AsyncMock()
+    body.evaluate.side_effect = ["<p><img></p>", None]
+    form.description = lambda: body
+    link = "https://example.org/new.jpg"
+    form.upload_detail_image = AsyncMock(return_value=link)
+    image = ListingImage(url="https://example.org/original.jpg", translated_jpeg="YWJj")
+    await form.fill_description(SimpleNamespace(localized_images=True, variants=[], images=[image, image]))
+    form.upload_detail_image.assert_awaited_once_with(image, 1)
+    assert body.evaluate.await_args_list[0].args[1] == [link, link]
+
+
+@pytest.mark.asyncio
+async def test_detail_keeps_only_persistent_links_from_existing_editor():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    form = ListingForm(MagicMock())
+    body = MagicMock()
+    link = "https://example.org/old.jpg"
+    body.locator.return_value.evaluate_all = AsyncMock(return_value=[
+        "data:image/jpeg;base64,YWJj", link, "blob:https://example.org/a", "file:///tmp/test", None,
+    ])
+    body.evaluate = AsyncMock(side_effect=["<p><img></p>", None])
+    body.press = AsyncMock()
+    form.description = lambda: body
+    await form.fill_description(SimpleNamespace(localized_images=False))
+    assert form.saved_images["description"] == [link]
+    assert form.issues[0].field == "详情图"

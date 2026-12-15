@@ -84,9 +84,11 @@ def package_fields(data):
     return ret
 
 
-def safe_images(sources):
+def safe_images(sources, *, archive=False):
     images = []
-    for candidate in dict.fromkeys(item for item in sources if isinstance(item, str) and item):
+    for candidate in sources:
+        if not isinstance(candidate, str) or not candidate:
+            continue
         try:
             url = urlsplit(candidate)
             host = url.hostname or ""
@@ -96,7 +98,7 @@ def safe_images(sources):
                 images.append(candidate)
         except ValueError:
             continue
-    return images[:16]
+    return images if archive else list(dict.fromkeys(images))[:16]
 
 
 async def notify_fallback_switch(redis, reason):
@@ -249,6 +251,7 @@ async def listing_facts(auth, db, identifier, from_pool, sku_codes=None):
     if pool is not None and formal is None:
         snapshot = pool.snapshot
         title = pool.title
+        merchant_code = pool.code
         latest = await listing_source_snapshot(pool.source_url, snapshot)
         shipping_origin = latest.get("shipping_origin")
         latest_variants = (latest.get("sku") or {}).get("variants", [])
@@ -288,6 +291,7 @@ async def listing_facts(auth, db, identifier, from_pool, sku_codes=None):
         if linked_pool and linked_pool.code_sync_status in ("pending", "failed"):
             raise CustomException(msg="请先完成产品库编码同步")
         title = item.title
+        merchant_code = item.outer_id
         snapshot = await listing_source_snapshot(source.source_url, pool.snapshot if pool is not None else {})
         shipping_origin = snapshot.get("shipping_origin")
         source_variants = (snapshot.get("sku") or {}).get("variants", [])
@@ -355,7 +359,13 @@ async def listing_facts(auth, db, identifier, from_pool, sku_codes=None):
                              capture_spec_image(snapshot.get("sku") or {}, data.get("spec_key") or ""),
                              capture_image(archived_image),
                          ])), None)})
-    return title, variants, images, snapshot.get("material"), shipping_origin
+    source = latest if pool is not None and formal is None else snapshot
+    archive = {
+        "merchant_code": merchant_code,
+        "gallery_urls": safe_images(source.get("images") or snapshot.get("images") or [], archive=True),
+        "detail_urls": safe_images(source.get("detail_images") or snapshot.get("detail_images") or [], archive=True),
+    }
+    return title, variants, images, snapshot.get("material"), shipping_origin, archive
 
 
 async def listing_source_snapshot(url, saved):
@@ -488,7 +498,8 @@ async def review_variant_images(data, issues, *, redis=None):
 
 
 async def prepare(auth, db, identifier, from_pool, sku_codes=None, *, redis=None):
-    return await render_listing(await listing_facts(auth, db, identifier, from_pool, sku_codes), redis=redis)
+    facts = await listing_facts(auth, db, identifier, from_pool, sku_codes)
+    return await render_listing(facts[:5], redis=redis)
 
 
 async def prepare_batch(auth, db, sources, selections=None, *, redis=None):
@@ -503,7 +514,7 @@ async def prepare_batch(auth, db, sources, selections=None, *, redis=None):
         except CustomException as exc:
             results[url] = ListingPreparation(issues=[ListingIssue(field="商品来源", message=exc.msg)])
             continue
-        title, variants, images, material, shipping_origin = facts
+        title, variants, images, material, shipping_origin, archive = facts
         issues = []
         stocked = []
         for row in variants:
@@ -532,14 +543,15 @@ async def prepare_batch(auth, db, sources, selections=None, *, redis=None):
         if stocked and not shipping_origin:
             issues.append(ListingIssue(field="1688 发货地", message="未取得商家发货地，请重新采集来源商品"))
         valid_variants = [row for row in stocked if 1 <= len(row["sku_code"] or "") <= 50]
-        ready[url] = ((title, valid_variants if len(stocked) <= 100 else [], images, material, shipping_origin), issues)
+        ready[url] = ((title, valid_variants if len(stocked) <= 100 else [], images, material, shipping_origin), issues, archive)
 
     slots = asyncio.Semaphore(5)
 
-    async def render(url, facts, issues):
+    async def render(url, facts, issues, archive):
         async with slots:
             try:
                 data = await render_listing(facts, redis=redis)
+                data.update(archive)
                 await review_variant_images(data, issues, redis=redis)
                 sku_urls = {v.get("image") for v in data["variants"]}
                 for image in data["images"]:
@@ -557,9 +569,9 @@ async def prepare_batch(auth, db, sources, selections=None, *, redis=None):
             _, _, _, material, shipping_origin = facts
             material = material[:100] if isinstance(material, str) and material else None
             return url, ListingPreparation(
-                listing=PendingListing(material=material, shipping_origin=shipping_origin, variants=[], images=[]),
+                listing=PendingListing(**archive, material=material, shipping_origin=shipping_origin, variants=[], images=[]),
                 issues=issues,
             )
 
-    results.update(await asyncio.gather(*(render(url, facts, issues) for url, (facts, issues) in ready.items())))
+    results.update(await asyncio.gather(*(render(url, *values) for url, values in ready.items())))
     return {url: results[url].model_dump(mode="json", exclude_none=True) for url in sources}

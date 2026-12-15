@@ -85,7 +85,7 @@ async def prepare_listing_controller(auth: ClaimAuth, db: Database, redis: Cache
 async def listing_variants_controller(
     auth: ClaimAuth, db: Database, id: Annotated[int, Query(gt=0)], from_pool: bool = False,
 ):
-    _, variants, _, _, _ = await listing.listing_facts(auth, db, id, from_pool)
+    _, variants, *_ = await listing.listing_facts(auth, db, id, from_pool)
     return SuccessResponse(data=variants)
 
 

@@ -176,6 +176,19 @@ class TracedPages:
         return item
 
 
+async def watch_notices(page):
+    # Match announcement controls, never accept a save or publish confirmation.
+    close = page.locator(
+        ".notice-list-modal__header-close:visible,"
+        ".notice-list-modal .ant-modal-close:visible,"
+        ".ant-notification-notice-close:visible,.el-notification__closeBtn:visible,"
+        ".ant-tour-close:visible,.el-tour__closebtn:visible,"
+        ".ant-modal-wrap:has(.notice-content__title) .ant-modal-close:visible,"
+        ".el-dialog:has(.notice-content__title) .el-dialog__headerbtn .el-dialog__close:visible"
+    ).last
+    await page.add_locator_handler(close, lambda: close.click(timeout=3000))
+
+
 class DianxiaomiPages:
     def __init__(self, page, draft_names):
         self.page = page
@@ -396,6 +409,7 @@ async def collect_and_claim(request, _job_id, *, auth_dir, executable, reuse_onl
 
     async def run(context):
         page = context.page
+        await watch_notices(page)
         page.set_default_timeout(12000)
         draft_names = {ClaimShop(target["platform"], target["name"]): target["draft_name"] for target in request["shops"]}
         if request.get("listings") is not None:

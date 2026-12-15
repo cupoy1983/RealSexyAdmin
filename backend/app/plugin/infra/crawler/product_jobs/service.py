@@ -39,6 +39,11 @@ class JobRunner:
         if not job:
             return False
         identifier=job['job_id']
+        archive = os.getenv("COLLECTOR_PRODUCT_ASSETS")
+        if archive and isinstance(self.store, ClaimQueue):
+            from .assets import archive_batch
+
+            await asyncio.to_thread(archive_batch, Path(archive), job["request"])
         try:
             if self.gate:await self.gate.navigate()
             result=await asyncio.wait_for(self.adapter(job['request'],identifier),timeout=self.timeout)

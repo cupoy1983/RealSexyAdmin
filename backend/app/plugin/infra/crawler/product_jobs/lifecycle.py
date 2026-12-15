@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 
-FIELDS = ('title', 'images', 'price_tiers', 'weight_raw', 'weight_unit', 'price_range', 'currency')
+FIELDS = ('title', 'images', 'detail_images', 'price_tiers', 'weight_raw', 'weight_unit', 'price_range', 'currency')
 
 
 def present(value):

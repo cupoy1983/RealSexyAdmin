@@ -20,7 +20,7 @@ from app.plugin.module_product.dianxiaomi_workflow import (
     PendingListing,
 )
 
-from .dianxiaomi_page import DOMAINS, MAIN_ROWS, DianxiaomiPages
+from .dianxiaomi_page import DOMAINS, MAIN_ROWS, DianxiaomiPages, watch_notices
 from .jit_warehouse import choose_jit_warehouse
 
 PENDING_PATH = "/web/smtChoice/offline"
@@ -119,6 +119,7 @@ class AliexpressPendingPages(DianxiaomiPages):
             with suppress(BrowserError):
                 await skip.click(timeout=2500)
         editor = await opened.value
+        await watch_notices(editor)
         editor.set_default_timeout(8000)
         try:
             await editor.wait_for_url(lambda u: urlsplit(u).hostname in DOMAINS and urlsplit(u).path == EDIT_PATH)
@@ -177,6 +178,17 @@ class AliexpressPendingPages(DianxiaomiPages):
             if editor is not None and not editor.is_closed():
                 with suppress(BrowserError):
                     await editor.close()
+
+
+def detail_link(url):
+    if not isinstance(url, str) or len(url) > 4096 or not url.startswith("https://"):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return bool(parsed.hostname and not parsed.username and not parsed.password
+                    and not any(c.isspace() for c in url))
+    except ValueError:
+        return False
 
 
 class ListingForm:
@@ -373,11 +385,74 @@ class ListingForm:
                 return True
         return False
 
+    async def upload_detail_image(self, image, number):
+        """Use the PC editor uploader, accepting only a single new durable HTTPS link."""
+        body = self.description()
+        pictures = body.locator("img")
+        read = "nodes => nodes.map(n => n.getAttribute('src'))"
+        before = set(await pictures.evaluate_all(read))
+        dialog = self.page.locator(".ant-modal:visible").filter(has_text="多图上传")
+        stage = "打开详情图片菜单"
+        try:
+            toolbar = self.page.locator(".cke_inner:visible").filter(
+                has=self.page.locator("iframe.cke_wysiwyg_frame:visible")
+            ).first
+            await toolbar.locator('[title="选择图片"]:visible').click(timeout=3500)
+            panel = self.page.frame_locator("iframe.cke_panel_frame:visible")
+            await panel.get_by_text("本地上传", exact=True).click(timeout=3500)
+            stage = "选择加工文件"
+            async with self.page.expect_file_chooser(timeout=5000) as chooser:
+                await dialog.get_by_text("选择图片", exact=True).click(timeout=3500)
+            await (await chooser.value).set_files({
+                "name": f"detail-{number}.jpg", "mimeType": "image/jpeg",
+                "buffer": base64.b64decode(image.translated_jpeg, validate=True),
+            })
+            stage = "确认详情图上传"
+            await dialog.get_by_role("button", name=CONFIRM).click(timeout=10000)
+            await dialog.wait_for(state="hidden", timeout=10000)
+            stage = "读取上传后的图片链接"
+            for _ in range(30):
+                links = {src for src in await pictures.evaluate_all(read) if detail_link(src)} - before
+                if len(links) == 1:
+                    return links.pop()
+                if links:
+                    break
+                await asyncio.sleep(.3)
+            raise ValueError("missing or ambiguous uploaded link")
+        except (BrowserError, ValueError) as exc:
+            with suppress(BrowserError):
+                if await dialog.count() == 1:
+                    await dialog.get_by_role("button", name=re.compile(r"取\s*消")).click(timeout=2000)
+                else:
+                    await self.page.keyboard.press("Escape")
+            raise ListingIncomplete(ListingIssue(
+                field="详情图", message=f"第 {number} 张{stage}失败（{type(exc).__name__}），使用原链接",
+            )) from exc
+
     async def fill_description(self, listing):
         body = self.description()
-        urls = [image.display_url for image in listing.images] if listing.localized_images else []
+        urls = []
+        if listing.localized_images:
+            saved = self.saved_images.get("variants", {})
+            uploaded = {v.image: saved[v.sku_code] for v in listing.variants
+                        if detail_link(saved.get(v.sku_code))}
+            for number, image in enumerate(listing.images, 1):
+                url = image.url
+                if image.translated_jpeg:
+                    if url not in uploaded:
+                        try:
+                            link = await self.upload_detail_image(image, number)
+                        except ListingIncomplete as exc:
+                            self.issues.extend(exc.issues)
+                            link = None
+                        uploaded[url] = link if detail_link(link) else url
+                    url = uploaded[url]
+                urls.append(url)
         if not urls:
-            urls = await body.locator("img").evaluate_all("images => images.map(img => img.src).filter(Boolean)")
+            urls = await body.locator("img").evaluate_all("images => images.map(img => img.src)")
+        if not all(map(detail_link, urls)):
+            self.issues.append(ListingIssue(field="详情图", message="跳过非 HTTPS 或无效图片链接"))
+            urls = list(filter(detail_link, urls))
         if not urls:
             raise ListingIncomplete(ListingIssue(field="详情图", message="没有可写入的详情图片"))
         html = await body.evaluate("""(el, urls) => urls.map(url => {
@@ -385,6 +460,8 @@ class ListingForm:
             img.src = url;
             return '<p>' + img.outerHTML + '</p>';
         }).join('')""", urls)
+        if len(html.encode("utf-16-le")) > 200000:
+            raise ListingIncomplete(ListingIssue(field="PC端描述", message="图片链接合计超过 10 万字符"))
         await body.evaluate("""async (el, html) => {
             const win = el.ownerDocument.defaultView;
             const editor = Object.values(win.parent.CKEDITOR?.instances || {})
@@ -970,7 +1047,7 @@ class ListingForm:
                 issues.append(ListingIssue(field="PC端描述", message="重新打开待发布后仍有介绍文字"))
         if saved_images and "description" in saved_images:
             urls = await body.locator("img").evaluate_all("images => images.map(img => img.getAttribute('src'))")
-            if urls != saved_images.get("description"):
+            if not all(map(detail_link, urls)) or urls != saved_images.get("description"):
                 issues.append(ListingIssue(field="详情图", message="待发布内的详情图与提交内容不一致"))
         if saved_images and "primary" in saved_images:
             if not await self.wait_image(self.field("产品图片"), saved_images["primary"], first=True):
@@ -1069,6 +1146,13 @@ class ListingForm:
 
     async def save(self, button=PENDING_BUTTON):
         page = self.page
+        # A failed upload may leave an editor-generated preview even after the dialog closed.
+        if await page.locator("iframe.cke_wysiwyg_frame:visible").count():
+            sources = await self.description().locator("img").evaluate_all(
+                "ns => ns.map(n => n.getAttribute('src'))"
+            )
+            if not all(map(detail_link, sources)):
+                raise ListingIncomplete(ListingIssue(field="详情图", message="仍有内嵌图片或临时地址，未提交"))
         errors = page.locator(".ant-form-item-explain-error:visible,[class*='error']:visible")
         success_text = r"保存成功|修改成功|产品编辑成功" if button == "保存" else r"产品已移入待发布"
         success = page.get_by_text(re.compile(success_text))

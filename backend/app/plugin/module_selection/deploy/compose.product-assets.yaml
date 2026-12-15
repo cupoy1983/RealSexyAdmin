@@ -1,0 +1,11 @@
+# Optional overlay. Mount the dedicated data-disk directory, never the entire disk.
+services:
+  product-jobs:
+    environment:
+      COLLECTOR_PRODUCT_ASSETS: /product-assets
+    volumes:
+      - type: bind
+        source: /data/product-assets
+        target: /product-assets
+        bind:
+          create_host_path: false
