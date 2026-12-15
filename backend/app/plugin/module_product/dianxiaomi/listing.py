@@ -134,7 +134,10 @@ async def english_content(title, names, images, *, redis=None, ambiguous_materia
         "Set white_background=true only for a clean white background. Locate ALL Chinese text anywhere in every image, including small labels, headings, captions, descriptions, "
         "annotations and units. Return a separate text_regions entry for EVERY contiguous Chinese phrase. "
         "Each entry has box [left,top,right,bottom] on a 0 to 1000 grid tightly enclosing only one contiguous "
-        "Chinese label, verbatim source, concise english and orientation (horizontal or vertical). "
+        "Chinese label. Check the bottom caption of every column, including Chinese immediately before "
+        "measurements. Enclose the actual Chinese strokes, not the blank below or adjacent numbers. "
+        "Determine direction from the Chinese characters alone, independent of arrows. Return "
+        "verbatim source, concise english and orientation (horizontal or vertical). "
         "Include all strokes and outlines. Add backdrop=panel for decorative promotional headlines "
         "over textured photos or patterns, backdrop=plain for solid backgrounds and dimension labels. "
         "Use short natural English that fits, and split adjacent vertical columns into separate regions. "
@@ -393,6 +396,9 @@ def _image_failure_reason(error):
         return "图片读取或编码失败，请检查图片文件"
     return {
         "missing text coordinates": "识别到中文，但模型未返回文字坐标",
+        "ambiguous text position": "文字框附近出现多个可能位置，无法确定原文",
+        "unresolved text position": "文字框偏移，未找到匹配笔画",
+        "unresolved text edge": "文字笔画与周围图案相连，无法可靠分离",
         "invalid text coordinates": "文字坐标超出图片范围或顺序错误",
         "text region has no background": "文字区域周围没有可采样的背景",
         "mixed text region": "未能单独定位中文，避免覆盖英文或尺寸",

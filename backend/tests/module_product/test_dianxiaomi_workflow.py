@@ -1330,3 +1330,83 @@ def test_decorative_label_panel_covers_outline(orientation):
     assert red - green < 150  # Neither panel nor cream lettering may leave the red outline.
     assert result.getpixel((10, 10))[2] > 110
     assert result.crop((100, 100, 300, 300)).convert("L").getextrema()[1] > 200
+
+
+def test_plain_label_corrects_orientation_offset_and_clipped_side():
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    from app.plugin.module_product.dianxiaomi.image_translation import TextRegion, replace_text
+
+    im = Image.new("RGB", (1000, 1000), "black")
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((200, 200, 249, 220), fill="white")
+    draw.rectangle((700, 400, 733, 459), fill="white")
+    draw.rectangle((738, 330, 740, 550), fill="white")
+    draw.rectangle((200, 910, 279, 938), fill="white")
+    draw.rectangle((284, 910, 320, 938), fill="white")
+    raw = BytesIO()
+    im.save(raw, format="PNG")
+    regions = [
+        TextRegion(box=(200, 200, 250, 221), source="实心", english="Solid", orientation="vertical"),
+        TextRegion(box=(700, 400, 730, 460), source="空心", english="Hollow", orientation="vertical"),
+        TextRegion(box=(200, 945, 280, 975), source="内直径", english="Inner diameter"),
+    ]
+    out = Image.open(BytesIO(base64.b64decode(replace_text(raw.getvalue(), regions)))).convert("L")
+    ink = out.point(lambda v: 255 if v > 128 else 0)
+    x, y, r, b = ink.crop((100, 100, 350, 350)).getbbox()
+    assert r - x > 2 * (b - y) and b - y >= 14
+    assert not ink.crop((730, 400, 735, 460)).getbbox()
+    assert ink.getpixel((739, 424)) and ink.getpixel((285, 920))
+    assert not ink.crop((0, 945, 320, 999)).getbbox()
+    assert ink.crop((0, 910, 190, 939)).getbbox()
+
+
+@pytest.mark.parametrize("vertical", [True, False])
+def test_offset_label_requires_unique_row_or_column(vertical):
+    from PIL import Image
+    from app.plugin.module_product.dianxiaomi.image_translation import _snap_label_row
+
+    im = Image.new("RGB", (150, 150))
+    box = (50, 60, 100, 80)
+    first = (50, 35, 100, 55)
+    second = (50, 85, 100, 105)
+    if vertical:
+        box, first, second = [(y, x, b, r) for x, y, r, b in (box, first, second)]
+    im.paste("white", first)
+    assert _snap_label_row(im, box, (0, 0, 0), [box], vertical) == first
+    im.paste("white", second)
+    with pytest.raises(ValueError, match="ambiguous text position"):
+        _snap_label_row(im, box, (0, 0, 0), [box], vertical)
+
+
+def test_cleanup_follows_faint_strokes_but_leaves_detached_measurement():
+    from PIL import Image
+    from app.plugin.module_product.dianxiaomi.image_translation import _erase_and_check
+
+    im = Image.new("RGB", (100, 100))
+    im.paste("white", (30, 20, 50, 60))
+    im.paste((52, 52, 52), (49, 40, 55, 44))
+    im.paste("white", (57, 0, 59, 90))
+    _erase_and_check(im, (30, 20, 50, 60), (29, 18, 51, 62), (0, 0, 0), [])
+    assert im.getbbox() == (57, 0, 59, 90)
+
+
+def test_repeated_labels_share_font_size():
+    from io import BytesIO
+    import base64
+    from PIL import Image
+    from app.plugin.module_product.dianxiaomi.image_translation import replace_text, TextRegion
+
+    im = Image.new("RGB", (1000, 1000))
+    boxes = [(100, 100, 190, 132), (400, 400, 480, 426)]
+    for box in boxes:
+        im.paste("white", box)
+    raw = BytesIO()
+    im.save(raw, format="PNG")
+    labels = [TextRegion(box=box, source="示例", english="Example", orientation="vertical") for box in boxes]
+    data = replace_text(raw.getvalue(), labels)
+    result = Image.open(BytesIO(base64.b64decode(data))).convert("L").point(lambda v: 255 if v > 128 else 0)
+    bounds = [result.crop((0, y, 1000, y+100)).getbbox() for y in (80, 380)]
+    assert all(r-x > b-y > 14 for x, y, r, b in bounds)
+    assert abs((bounds[0][3]-bounds[0][1]) - (bounds[1][3]-bounds[1][1])) <= 1

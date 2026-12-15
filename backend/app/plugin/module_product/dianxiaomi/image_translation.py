@@ -81,6 +81,156 @@ def _layout_space(image, box, background, vertical, occupied):
     return clear, limits
 
 
+def _snap_label_row(image, box, background, occupied, vertical=False):
+    """Recover a plain label whose predicted box landed in the adjacent blank row."""
+    from PIL import Image, ImageChops
+
+    if vertical:
+        # Transpose the local search window only, even for long detail images.
+        l, t, r, b = box
+        offset = max(0, l - 2*(r-l))
+        crop = image.crop((offset, t, min(image.width, r+2*(r-l)), b))
+        candidate = _snap_label_row(
+            crop.transpose(Image.Transpose.TRANSPOSE), (0, l-offset, b-t, r-offset),
+            background, [(y-t, x-offset, end-t, right-offset) for x, y, right, end in occupied],
+        )
+        return candidate[1]+offset, t, candidate[3]+offset, b
+    l, t, r, b = box
+    h = b - t
+    top, bottom = max(0, t - 2*h), min(image.height, b + 2*h)
+    for x, y, right, end in occupied:
+        if x < r and right > l:
+            if end <= t:
+                top = max(top, end)
+            if y >= b:
+                bottom = min(bottom, y)
+    strip = image.crop((l, top, r, bottom))
+    diff = ImageChops.difference(strip, Image.new("RGB", strip.size, background)).convert("L")
+    mask = diff.point(lambda v: 255 if v >= 75 else 0)
+    rows = mask.getprojection()[1]
+    if sum(rows[t-top:b-top]) > h * .2:
+        return box
+    candidates = []
+    start = 0
+    for end, ink in enumerate([*rows, 0]):
+        if ink:
+            continue
+        if .5*h <= end-start <= 1.6*h:
+            bounds = mask.crop((0, start, r-l, end)).getbbox()
+            if bounds and bounds[2]-bounds[0] >= (r-l)*.6:
+                candidates.append((l, top+start, r, top+end))
+        start = end + 1
+    if len(candidates) > 1:
+        raise ValueError("ambiguous text position")
+    if not candidates and not any(rows[t-top:b-top]) and any(rows):
+        raise ValueError("unresolved text position")
+    return candidates[0] if candidates else box
+
+
+def _reading_direction(image, box, background, direction, count):
+    """Use visible ink proportions when the text axis is unambiguous."""
+    from PIL import Image, ImageChops
+
+    patch = image.crop(box)
+    w, h = patch.size
+    if count >= 2:
+        diff = ImageChops.difference(patch, Image.new("RGB", patch.size, background)).convert("L")
+        bounds = diff.point(lambda value: 255 if value >= 75 else 0).getbbox()
+        if bounds:
+            x, y, r, b = bounds
+            if (r-x)*(b-y) >= w*h*.35:
+                w, h = r-x, b-y
+        if max(w, h) >= 1.65 * min(w, h):
+            return h > w
+    return direction == "vertical" if direction else h > w
+
+
+def _erase_and_check(image, box, erase, background, occupied):
+    """Remove low-contrast stroke tails still connected across the erase boundary."""
+    from PIL import Image, ImageChops
+
+    l, t, r, b = box
+    pad = min(24, max(4, round(min(r-l, b-t)*.4)))
+    x, y, right, end = erase
+    area = (max(0, x-pad), max(0, y-pad), min(image.width, right+pad), min(image.height, end+pad))
+    patch = image.crop(area)
+    mask = ImageChops.difference(patch, Image.new("RGB", patch.size, background)).convert("L")
+    mask = mask.point(lambda value: 255 if value >= 36 else 0)
+    ox, oy = area[:2]
+    for a, c, d, e in occupied:
+        if (a, c, d, e) != box and (d <= l or a >= r or e <= t or c >= b):
+            if a < area[2] and d > ox and c < area[3] and e > oy:
+                mask.paste(0, (a-ox, c-oy, d-ox, e-oy))
+    image.paste(background, erase)
+    # Only cross the border from ink inside it. Detached numbers and arrows stay intact.
+    # A broad colour band that spans the surrounding patch is background.
+    # Do not flood-fill a two-tone backdrop as though it were a faint stroke.
+    outside = mask.copy()
+    outside.paste(0, (x-ox, y-oy, right-ox, end-oy))
+    margin_area = patch.width * patch.height - (right-x) * (end-y)
+    if outside.histogram()[255] > margin_area * .35:
+        return
+    pixels = mask.load()
+
+    def ink(i, j):
+        return ox <= i < area[2] and oy <= j < area[3] and pixels[i-ox, j-oy]
+
+    todo = []
+    for i in range(x, right):
+        if ink(i, y):
+            todo.append((i, y-1))
+        if ink(i, end-1):
+            todo.append((i, end))
+    for j in range(y, end):
+        if ink(x, j):
+            todo.append((x-1, j))
+        if ink(right-1, j):
+            todo.append((right, j))
+    mask.paste(0, (x-ox, y-oy, right-ox, end-oy))
+    tails = set()
+    while todo:
+        i, j = todo.pop()
+        if not ink(i, j):
+            continue
+        pixels[i-ox, j-oy] = 0
+        tails.add((i, j))
+        if len(tails) > min(8000, (r-l)*(b-t)//3):
+            # A large connected area can be artwork rather than a character.
+            raise ValueError("unresolved text edge")
+        todo.extend(((i-1, j), (i+1, j), (i, j-1), (i, j+1)))
+    for point in tails:
+        image.putpixel(point, background)
+
+
+def _cover_strokes(image, box, background, occupied):
+    """Include connected side strokes and antialiasing without crossing a gap."""
+    from PIL import Image, ImageChops
+
+    l, t, r, b = box
+    pad = max(2, round(min(r-l, b-t)*.25))
+    a, z = max(0, l-pad), min(image.width, r+pad)
+    top, bottom = max(0, t-2), min(image.height, b+2)
+    for x, y, right, end in occupied:
+        if y < b and end > t:
+            if right <= l:
+                a = max(a, right)
+            if x >= r:
+                z = min(z, x)
+        if x < z and right > a:
+            if end <= t:
+                top = max(top, end)
+            if y >= b:
+                bottom = min(bottom, y)
+    strip = image.crop((a, t, z, b))
+    diff = ImageChops.difference(strip, Image.new("RGB", strip.size, background)).convert("L")
+    cols = diff.point(lambda v: 255 if v >= 65 else 0).getprojection()[0]
+    while l > a and cols[l-a] and cols[l-a-1]:
+        l -= 1
+    while r < z and cols[r-a-1] and cols[r-a]:
+        r += 1
+    return max(a, l-1), top, min(z, r+1), bottom
+
+
 def _complete_label(image, box, background, vertical, count, occupied):
     """Follow clipped strokes towards the bottom of horizontal or stacked Han text."""
     from PIL import Image, ImageChops
@@ -209,6 +359,7 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
     boxes = [(x * width // 1000, y * height // 1000, r * width // 1000, b * height // 1000)
              for x, y, r, b in (region.box for region in regions)]
     occupied = list(boxes)
+    labels = []
     for region, box in zip(regions, boxes, strict=True):
         x0, y0, x1, y1 = region.box
         if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000):
@@ -237,19 +388,27 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
         ):
             _panel(image, box, occupied, text, vertical, background)
             continue
-        box = _complete_label(artwork, box, background, vertical, len(HAN.findall(region.source)), occupied)
+        count = len(HAN.findall(region.source))
+        vertical = _reading_direction(artwork, box, background, region.orientation, count)
+        box = _snap_label_row(artwork, box, background, occupied, vertical)
+        box = _complete_label(artwork, box, background, vertical, count, occupied)
+        erase = _cover_strokes(artwork, box, background, occupied)
         left, top, right, bottom = box
         w, h = right - left, bottom - top
         occupied.append(box)
         if vertical:
             w, h = h, w
         (before, after), (max_before, max_after) = _layout_space(artwork, box, background, vertical, occupied)
+        protect_numbers = not vertical and count >= 2 and after < h // 2 and before > h // 2
+        if protect_numbers:
+            before = max(0, before - 4)
+            after = max(0, after - 4)
         for size in range(max(8, min(round(h * 1.2), 180)), 7, -1):
             font = ImageFont.load_default(size=size)
             x, y, far_x, far_y = font.getbbox(text)
             # Total overlap is bounded across both sides, not per side.
             extra = max(0, far_x - x - w)
-            allowance = min((far_x - x) // 10, min(w, h) // 2)
+            allowance = 0 if protect_numbers else min((far_x - x) // 10, min(w, h) // 2)
             if extra <= min(max_before + max_after, before + after + allowance) and far_y - y <= h:
                 break
         else:
@@ -267,15 +426,26 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
             top -= shift
         else:
             left -= shift
-        # Erase only the original Chinese. Outside the box only the new glyphs are painted.
-        image.paste(background, box)
+        # Keep the erase margin independent of the English font size.
+        _erase_and_check(image, box, erase, background, occupied)
+        labels.append((text, vertical, left, top, w, h, size, fill))
+        occupied.append((left, top, left + (h if vertical else w), top + (w if vertical else h)))
+    # Fit each label first. Repeated captions at similar scales share a font,
+    # without letting a single tiny outlier shrink the entire image.
+    for text, vertical, left, top, w, h, size, fill in labels:
+        sizes = [other_size for label, axis, _, _, _, height, other_size, _ in labels
+                 if label.casefold() == text.casefold() and axis == vertical
+                 and max(height, h) <= 1.6 * min(height, h)]
+        common = min(value for value in sizes if value >= max(sizes) * .65)
+        font = ImageFont.load_default(size=min(size, common))
+        x, y, far_x, far_y = font.getbbox(text)
         patch = Image.new("RGBA", (w, h))
         position = ((w - far_x - x) // 2, (h - far_y - y) // 2)
         ImageDraw.Draw(patch).text(position, text, font=font, fill=fill)
         if vertical:
             patch = patch.transpose(Image.Transpose.ROTATE_270)
         image.paste(patch, (left, top), patch)
-        occupied.append((left, top, left + patch.width, top + patch.height))
+
     output = BytesIO()
     image.save(output, format="JPEG", quality=88, optimize=True)
     if output.tell() > MAX_BYTES:
