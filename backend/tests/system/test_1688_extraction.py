@@ -160,7 +160,8 @@ def test_description_shadow_dom_uses_lazy_urls_without_vendor_banners():
       {getAttribute:k=>k==='src'?'https://cbu01.alicdn.com/b.jpg':null}
     ]}};
     const section = {scrollIntoView(){},querySelector:s=>s.includes('.html-description')?host:null};
-    global.document={querySelector:s=>s.includes('#description')?section:null};
+    let calls = 0;
+    global.document={querySelector:s=>s.includes('#description') && ++calls>3?section:null};
     eval('('+fs.readFileSync(process.argv[1],'utf8')+')')().then(x=>console.log(JSON.stringify(x)));
     """
     result = subprocess.run(["node", "-e", harness, str(SCRIPT.with_name("detail_images_1688.js"))],

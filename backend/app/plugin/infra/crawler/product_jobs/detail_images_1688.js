@@ -11,11 +11,15 @@ async () => {
       .map(key => img.getAttribute(key)?.trim())
       .find(value => /^(https?:)?\/\//i.test(value))
   ).filter(Boolean).map(src => src.replace(/^(http:)?\/\//i, 'https://'));
-  const target = section() || document.querySelector('#desc-lazyload-container');
-  if (!target) return [];
-  target.scrollIntoView({ block: 'center', behavior: 'instant' });
+  // SKU data may be ready before the lazy description module mounts.
+  let target;
   let last = [];
-  for (let attempt = 0; attempt < 15; attempt++) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const current = section() || document.querySelector('#desc-lazyload-container');
+    if (current && current !== target) {
+      target = current;
+      target.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
     const urls = read();
     if (urls.length && JSON.stringify(urls) === JSON.stringify(last)) return urls;
     last = urls;

@@ -216,7 +216,7 @@ async def collect(request, job_id, *, auth_dir, config_path, diagnostics_dir, ex
         try:
             result = normalize(raw, request, page.url)
             try:
-                urls = await asyncio.wait_for(page.evaluate(DETAIL_IMAGES), timeout=4)
+                urls = await asyncio.wait_for(page.evaluate(DETAIL_IMAGES), timeout=7)
                 result["detail_images"] = detail_links(urls)
                 if result["detail_images"]:
                     result["field_sources"]["detail_images"] = "description_dom"
