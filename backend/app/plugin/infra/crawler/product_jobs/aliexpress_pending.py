@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import logging
 import re
 from contextlib import suppress
 from pathlib import PurePosixPath
@@ -75,11 +76,23 @@ class AliexpressPendingPages(DianxiaomiPages):
             if not record:
                 raise PageResultUnknown("保存后尚未查到待发布记录")
             listing, category, customs, compliance, warehouses, saved_images = expected
+            if saved_images.get("record_id", record) != record:
+                raise PageResultUnknown("待发布记录已变更")
             stage = "待发布编辑页"
             editor = await self.open_editor(source_url, shop, record)
             try:
                 form = ListingForm(editor)
                 await form.verify_identity(self.draft_names[shop], source_url)
+                # Consume the write permission before attempting repair. Read retries cannot save twice.
+                if saved_images.pop("repair_allowed", False):
+                    stage = "规格图补传"
+                    if await form.repair_missing_images(listing, saved_images):
+                        await editor.close()
+                        if await self._find_claim(source_url, shop, PENDING_PATH) != record:
+                            raise PageResultUnknown("补图后待发布记录已变更")
+                        editor = await self.open_editor(source_url, shop, record)
+                        form = ListingForm(editor)
+                        await form.verify_identity(self.draft_names[shop], source_url)
                 stage = "待发布字段"
                 await form.verify_saved(listing, customs, compliance, warehouses, saved_images)
                 if category:
@@ -146,6 +159,8 @@ class AliexpressPendingPages(DianxiaomiPages):
             self.pending_fields[source_url, shop] = (listing, category, customs, compliance, form.stock_warehouses, form.saved_images)
             try:
                 await form.save_with_dimensions(button)
+                if listing.localized_images and listing.variants:
+                    form.saved_images.update(record_id=record, repair_allowed=True)
             except ListingIncomplete as exc:
                 raise ListingIncomplete(*form.issues, *exc.issues) from exc
             except (PageResultUnknown, BrowserError) as exc:
@@ -472,7 +487,7 @@ class ListingForm:
                         saved = None
                         self.issues.append(ListingIssue(field="规格图", sku=variant.sku_code, message="保留已有规格图，来源未匹配"))
                     else:
-                        saved = await self.attempt("规格图", self.upload_image, parameter, image, issue, sku=variant.sku_code)
+                        saved = await self.attempt("规格图", self.upload_sku_image, parameter, image, issue, sku=variant.sku_code)
                     if saved:
                         self.saved_images.setdefault("variants", {})[variant.sku_code] = saved
                 else:
@@ -573,50 +588,159 @@ class ListingForm:
                 return True
         return False
 
+    async def upload_sku_image(self, scope, image, issue):
+        failures = []
+        original = set(await self.image_previews(scope))
+        for attempt in (1, 2):
+            if attempt == 2:
+                await asyncio.sleep(1)
+                # A delayed preview belongs to the previous attempt. Never overwrite it.
+                previews = [url for url in await self.image_previews(scope) if url not in original]
+                if previews:
+                    if len(previews) == 1 and previews[0].startswith("https://"):
+                        return previews[0]
+                    failures.append("预览未稳定，跳过重复上传")
+                    break
+            network_errors = []
+
+            def observe(response):
+                url = urlsplit(response.url)
+                host = url.hostname or ""
+                if response.status < 400 or not (host == "dianxiaomi.com" or host.endswith(".dianxiaomi.com")):
+                    return
+                stage = {"getSign.json": "获取上传签名", "cosDxmCallBack.json": "确认上传回调"}.get(
+                    url.path.rsplit("/", 1)[-1]
+                )
+                if response.request.method == "PUT" and host.endswith("-cos.dianxiaomi.com"):
+                    stage = "上传图片文件"
+                if stage:
+                    network_errors.append(f"{stage}：HTTP {response.status}")
+
+            self.page.on("response", observe)
+            try:
+                return await self.upload_image(scope, image, issue)
+            except (ListingIncomplete, BrowserError) as exc:
+                reason = exc.issues[0].message if isinstance(exc, ListingIncomplete) else "定位上传控件失败"
+                if network_errors:
+                    reason = network_errors[-1]
+                failures.append(f"第{attempt}次：{reason}")
+                logging.getLogger(__name__).warning("规格图 %s %s", issue.sku, failures[-1])
+                with suppress(BrowserError):
+                    await self.page.keyboard.press("Escape")
+            finally:
+                self.page.remove_listener("response", observe)
+        raise ListingIncomplete(issue.model_copy(update={"message": "；".join(failures)[:240]}))
+
+    async def repair_missing_images(self, listing, saved_images):
+        images = {img.url: img for img in (*listing.images, *listing.sku_images)}
+        if not any(v.image in images for v in listing.variants):
+            return False
+        rows, codes, _ = await self.ready_stock_grid(listing.variants)
+        names = self.page.locator("input[maxlength='20']:visible")
+        values = await names.evaluate_all("ns => ns.map(n => n.value)")
+        saved = saved_images.setdefault("variants", {})
+        repaired = False
+        problems = []
+        for v in listing.variants:
+            if not v.image or v.image not in images:
+                continue
+            name = v.name.replace(" ", "-")
+            issue = ListingIssue(field="规格图", sku=v.sku_code, message="无法唯一匹配规格，未补图")
+            if (codes.count(v.sku_code) != 1 or values.count(name) != 1
+                    or sum(x.name.replace(" ", "-") == name for x in listing.variants) != 1):
+                problems.append(issue)
+                continue
+            scope = names.nth(values.index(name)).locator("xpath=ancestor::tr[1]")
+            try:
+                if len(codes) > 1:
+                    color = (await scope.locator("td").first.inner_text()).strip()
+                    label = (await rows.nth(codes.index(v.sku_code)).locator("td").nth(1).inner_text()).strip()
+                    if label not in (color, f"({name})", f"{color} ({name})"):
+                        problems.append(issue)
+                        continue
+                await scope.scroll_into_view_if_needed()
+                if await self.image_previews(scope):
+                    continue
+                await asyncio.sleep(1)
+                if await self.image_previews(scope):
+                    continue
+                if await names.nth(values.index(name)).input_value() != name:
+                    problems.append(issue)
+                    continue
+                saved[v.sku_code] = await self.upload_sku_image(scope, images[v.image], issue)
+                repaired = True
+            except ListingIncomplete as exc:
+                problems.extend(exc.issues)
+            except BrowserError:
+                problems.append(issue.model_copy(update={"message": "补图时规格控件未就绪"}))
+        if problems:
+            saved_images["repair_issues"] = problems
+        if repaired:
+            try:
+                await self.save("保存")
+            except (BrowserError, PageResultUnknown):
+                # Reopen once to check the actual persisted previews. Never repeat a save on timeout.
+                logging.getLogger(__name__).warning("规格图补传保存响应不确定，回查原记录")
+        return repaired
+
     async def upload_image(self, scope, image, issue):
+        stage = "定位上传控件"
+
+        def failure(reason):
+            return ListingIncomplete(issue.model_copy(update={"message": stage + "：" + reason}))
+
         file_input = scope.locator('input[type="file"]')
         count = await file_input.count()
         use_menu = count == 0 and issue.sku is not None
         if count != 1 and not use_menu:
-            raise ListingIncomplete(issue)
+            raise failure("控件数量异常")
         before = set(await self.image_previews(scope))
         try:
+            stage = "读取加工图"
             if image.translated_jpeg:
                 content = base64.b64decode(image.translated_jpeg, validate=True)
                 extension, mime = "jpg", "image/jpeg"
             else:
+                stage = "下载原图"
                 target = urlsplit(image.url)
                 host = target.hostname or ""
                 if (host != "alicdn.com" and not host.endswith(".alicdn.com")) or target.port not in (None, 443):
-                    raise ListingIncomplete(issue)
+                    raise failure("来源地址不符合要求")
                 async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
                     async with client.stream("GET", image.url) as response:
                         response.raise_for_status()
                         mime = response.headers.get("content-type", "").split(";")[0]
                         extension = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(mime)
                         if not extension:
-                            raise ListingIncomplete(issue)
+                            raise failure("不支持的图片类型")
                         content = bytearray()
                         async for chunk in response.aiter_bytes():
                             content.extend(chunk)
                             if len(content) > 5_000_000:
-                                raise ListingIncomplete(issue)
+                                raise failure("图片超过 5 MB")
             payload = {"name": f"listing.{extension}", "mimeType": mime, "buffer": bytes(content)}
             if use_menu:
+                stage = "打开选择图片菜单"
                 await scope.get_by_text("选择图片", exact=True).hover(timeout=3500)
+                stage = "打开本地图片选择器"
                 async with self.page.expect_file_chooser(timeout=5000) as chooser:
                     await self.page.get_by_text("本地图片", exact=True).filter(visible=True).click(timeout=3500)
-                await (await chooser.value).set_files(payload)
+                picker = await chooser.value
+                stage = "提交文件"
+                await picker.set_files(payload)
             else:
+                stage = "提交文件"
                 await file_input.set_input_files(payload)
+            stage = "等待店小秘上传预览"
             for _ in range(30):
                 added = [url for url in await self.image_previews(scope) if url.startswith("https://") and url not in before]
                 if len(added) == 1:
                     return added[0]
                 await asyncio.sleep(0.3)
         except (BrowserError, ValueError, httpx.HTTPError) as exc:
-            raise ListingIncomplete(issue) from exc
-        raise ListingIncomplete(issue)
+            reason = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+            raise failure(reason) from exc
+        raise failure("9 秒内未出现唯一新图片")
 
     async def fill_primary(self, images):
         field = self.field("产品图片")
@@ -833,7 +957,7 @@ class ListingForm:
         raise PageResultUnknown("待发布规格编码或库存列未稳定，无法逐项确认")
 
     async def verify_saved(self, listing, customs_values, compliance, warehouses=None, saved_images=None):
-        issues = []
+        issues = list((saved_images or {}).get("repair_issues", []))
         if listing.title is not None:
             try:
                 await expect(self.field("产品标题").locator("input[type=text]")).to_have_value(listing.title, timeout=8000)

@@ -176,27 +176,24 @@ async def test_listing_selection_filters_skus_and_their_property_images(monkeypa
         await listing_service.listing_facts(None, db, 1, True, ["WRONG"])
 
 
-@pytest.mark.parametrize("initial,verified,eligible", [
-    ("hands_only", "hands_only", True),
-    ("other", "other", False),
-    ("unknown", "hands_only", False),
-    ("hands_only", "other", False),
+@pytest.mark.parametrize("initial,eligible", [
+    ("hands_only", True), ("none", True), ("other", False), ("unknown", False),
 ])
-async def test_render_accepts_hands_only_in_the_primary(monkeypatch, initial, verified, eligible):
-    region = listing_service.TextRegion(box=(10, 10, 900, 100), source="20 厘米", english="20 cm")
+async def test_render_uses_translated_image_without_second_model_call(monkeypatch, initial, eligible):
+    region = listing_service.TextRegion(box=(10, 10, 900, 100), source="厘米", english="cm")
     photos = ["https://img.alicdn.com/hand.jpg", "https://img.alicdn.com/main.jpg"]
     first = listing_service.EnglishContent(title="Example", description="Example", variants=["Silver"], images=[
         listing_service.ImageReview(number=1, usable=True, reason="", white_background=True,
                                     human_presence=initial, has_chinese=True, text_regions=[region]),
         listing_service.ImageReview(number=2, usable=True, reason="", white_background=True, human_presence="none", has_chinese=False),
     ])
-    second = first.model_copy(update={"variants": [], "images": [
-        listing_service.ImageReview(number=1, usable=True, reason="", white_background=True, human_presence=verified, product_preserved=True, has_chinese=False),
-    ]})
-    monkeypatch.setattr(listing_service, "english_content", AsyncMock(side_effect=[first, second]))
+    model = AsyncMock(return_value=first)
+    monkeypatch.setattr(listing_service, "english_content", model)
     monkeypatch.setattr(listing_service, "translate_image", AsyncMock(return_value="YWJj"))
     data = await listing_service.render_listing(("Source", [{"name": "银色", "image": photos[0]}], photos, None, None))
     assert data["images"][0]["usable"] and data["images"][0]["white_background"] is eligible
+    model.assert_awaited_once()
+    assert data["images"][0]["reason"] == "已替换为英文"
     assert data["images"][0]["translated_jpeg"] == "YWJj"
     assert data["images"][1]["white_background"]
     listing_service.translate_image.assert_awaited_once_with(photos[0], [region])
@@ -222,6 +219,7 @@ def test_image_text_translation_preserves_measurement_and_replaces_pixels():
     ImageDraw.Draw(image).rectangle((30, 20, 250, 50), fill="black")
     raw = BytesIO()
     image.save(raw, format="PNG")
+    region = region.model_copy(update={"source": "长度", "english": "Length"})
     result = Image.open(BytesIO(base64.b64decode(replace_text(raw.getvalue(), [region]))))
     assert result.size == image.size
     assert sum(result.getpixel((x, 47))[0] > 240 for x in range(30, 250)) > 50
@@ -737,22 +735,32 @@ async def test_primary_waits_for_preview_but_does_not_accept_second_picture(monk
     assert not await form.wait_image(None, "right", first=True)
 
 
-def test_dimension_callout_on_mixed_background_only_for_verified_measurements():
+@pytest.mark.parametrize("orientation,box", [
+    ("vertical", (425, 100, 575, 900)),
+    ("horizontal", (100, 425, 900, 575)),
+])
+def test_chinese_label_on_contrasting_background(orientation, box):
+    import base64
     from io import BytesIO
     from PIL import Image, ImageDraw
     from app.plugin.module_product.dianxiaomi.image_translation import replace_text
 
-    image = Image.new("RGB", (1000, 1000), "white")
-    ImageDraw.Draw(image).rectangle((0, 0, 500, 999), fill="red")
+    image = Image.new("RGB", (1000, 1000), "black")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, 500, 999), fill="red")
+    draw.rectangle((20, 30, 80, 60), fill="white")
     raw = BytesIO()
     image.save(raw, format="PNG")
-    region = listing_service.TextRegion(box=(400, 200, 600, 235), source="内直径4.4cm",
-                                        english="Inner diameter 4.4 cm", allow_background_patch=True)
-    assert replace_text(raw.getvalue(), [region])
-    for changes in ({"english": "Inner diameter 5 cm"}, {"allow_background_patch": False},
-                    {"box": (200, 200, 900, 350)}):
-        with pytest.raises(ValueError):
-            replace_text(raw.getvalue(), [region.model_copy(update=changes)])
+    region = listing_service.TextRegion(box=box, source="空心", english="Hollow", orientation=orientation)
+    numbers = listing_service.TextRegion(box=(20, 30, 80, 60), source="13cm", english="wrong")
+    result = Image.open(BytesIO(base64.b64decode(replace_text(raw.getvalue(), [region, numbers]))))
+    assert min(result.getpixel((50, 45))) > 240
+    assert result.getpixel((200, 200))[0] > 240 and max(result.getpixel((800, 200))) < 10
+    ink = result.crop(box).getchannel("G").point(lambda x: 255 if x > 200 else 0).getbbox()
+    assert ink
+    assert (ink[3] - ink[1] > ink[2] - ink[0]) == (orientation == "vertical")
+    with pytest.raises(ValueError, match="mixed text region"):
+        replace_text(raw.getvalue(), [region.model_copy(update={"source": "空心13cm/5.11in"})])
 
 
 @pytest.mark.asyncio
@@ -918,7 +926,7 @@ async def test_listing_category_scope(category, expected):
 
 @pytest.mark.parametrize("error,reason", [
     (ValueError("missing text coordinates"), "模型未返回文字坐标"),
-    (ValueError("text overlaps a textured area"), "背景复杂"),
+    (ValueError("mixed text region"), "单独定位中文"),
     (ValueError("translation does not fit the text region"), "放不下英文"),
     (httpx.ReadTimeout("private"), "下载超时"),
     (httpx.HTTPStatusError("private", request=httpx.Request("GET", "https://example.org"),
@@ -931,7 +939,7 @@ def test_image_failure_reason(error, reason):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["texture", "timeout", "changed"])
+@pytest.mark.parametrize("failure", ["mixed", "timeout", "download"])
 async def test_image_failure_preserves_original_and_continues(monkeypatch, failure):
     service = listing_service
     url = "https://img.alicdn.com/sku.jpg"
@@ -939,14 +947,13 @@ async def test_image_failure_preserves_original_and_continues(monkeypatch, failu
     output = service.EnglishContent(title="Example", description="Example", variants=["Small"], images=[
         service.ImageReview(number=1, usable=True, reason="", has_chinese=True, text_regions=[region]),
     ])
-    review = service.EnglishContent(title="Review", description="Review", variants=[], images=[
-        service.ImageReview(number=1, usable=True, reason="", has_chinese=False, product_preserved=False),
-    ])
-    model = AsyncMock(side_effect=[output, TimeoutError() if failure == "timeout" else review])
+    model = AsyncMock(return_value=output)
     monkeypatch.setattr(service, "english_content", model)
-    edit = AsyncMock(return_value="YWJj")
-    if failure == "texture":
-        edit.side_effect = ValueError("text overlaps a textured area")
+    edit = AsyncMock(side_effect={
+        "mixed": ValueError("mixed text region"),
+        "timeout": httpx.ReadTimeout("private"),
+        "download": httpx.ConnectError("private"),
+    }[failure])
     monkeypatch.setattr(service, "translate_image", edit)
     monkeypatch.setattr(service, "load_ai_notification_config", lambda **kw: object())
     notice = AsyncMock(side_effect=TimeoutError())
@@ -960,5 +967,186 @@ async def test_image_failure_preserves_original_and_continues(monkeypatch, failu
     assert issues[0].sku == "SKU-1" and "保留原图" in issues[0].message
     notice.assert_awaited_once()
     assert "SKU-1" in notice.await_args.args[-1] and url not in notice.await_args.args[-1]
-    if failure != "texture":
-        assert model.await_args.kwargs["originals"] == [url]
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [True, False])
+async def test_sku_retry_skips_late_preview_but_not_existing_image(monkeypatch, late):
+    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    form = dx.ListingForm(MagicMock())
+    form.page.keyboard.press = AsyncMock()
+    issue = ListingIssue(field="规格图", sku="SKU-1", message="提交文件失败")
+    form.image_previews = AsyncMock(side_effect=[["https://old"], ["https://new" if late else "https://old"]])
+    form.upload_image = AsyncMock(side_effect=[ListingIncomplete(issue), "https://new"])
+    assert await form.upload_sku_image(None, None, issue) == "https://new"
+    assert form.upload_image.await_count == (1 if late else 2)
+
+
+@pytest.mark.asyncio
+async def test_upload_failure_records_both_stages(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    form = dx.ListingForm(MagicMock())
+    form.page.keyboard.press = AsyncMock()
+    form.image_previews = AsyncMock(return_value=[])
+    scope = MagicMock()
+    scope.locator.return_value.count = AsyncMock(return_value=1)
+    scope.locator.return_value.set_input_files = AsyncMock(side_effect=dx.BrowserError("private"))
+    issue = ListingIssue(field="规格图", sku="SKU-1")
+    with pytest.raises(ListingIncomplete) as error:
+        await form.upload_sku_image(scope, SimpleNamespace(translated_jpeg="YWJj"), issue)
+    assert scope.locator.return_value.set_input_files.await_count == 2
+    message = error.value.issues[0].message
+    assert "第1次：提交文件" in message and "第2次：提交文件" in message and "private" not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing,matched", [(True, True), (False, True), (False, False)])
+async def test_repair_empty_slot_only(monkeypatch, existing, matched):
+    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    form = dx.ListingForm(MagicMock())
+    names = form.page.locator.return_value
+    names.evaluate_all = AsyncMock(return_value=["M" if matched else "L"])
+    names.nth.return_value.input_value = AsyncMock(return_value="M")
+    names.nth.return_value.locator.return_value.scroll_into_view_if_needed = AsyncMock()
+    form.image_previews = AsyncMock(return_value=["https://keep"] if existing else [])
+    form.ready_stock_grid = AsyncMock(return_value=(None, ["SKU-1"], 0))
+    form.save = AsyncMock()
+    form.upload_sku_image = AsyncMock(return_value="https://uploaded")
+    listing = SimpleNamespace(images=[], sku_images=[SimpleNamespace(url="https://img")],
+                              variants=[SimpleNamespace(image="https://img", name="M", sku_code="SKU-1")])
+    saved = {}
+    assert await form.repair_missing_images(listing, saved) == (matched and not existing)
+    if matched and not existing:
+        form.save.assert_awaited_once_with("保存")
+        assert saved["variants"]["SKU-1"] == "https://uploaded"
+    else:
+        form.upload_sku_image.assert_not_awaited()
+        form.save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_sku_request_reports_http_stage_without_url(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    form = dx.ListingForm(MagicMock())
+    form.page.keyboard.press = AsyncMock()
+    form.image_previews = AsyncMock(return_value=[])
+    issue = ListingIssue(field="规格图", sku="SKU-1", message="预览超时")
+
+    async def upload(*args):
+        observe = form.page.on.call_args.args[1]
+        observe(SimpleNamespace(status=403, request=SimpleNamespace(method="PUT"),
+                                url="https://album-cos.dianxiaomi.com/test?private"))
+        raise ListingIncomplete(issue)
+
+    form.upload_image = upload
+    with pytest.raises(ListingIncomplete) as exc:
+        await form.upload_sku_image(None, None, issue)
+    message = exc.value.issues[0].message
+    assert "上传图片文件：HTTP 403" in message and "private" not in message
+    assert form.page.remove_listener.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_after_repair_read_timeout_does_not_repeat_write(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
+
+    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
+    pages = dx.AliexpressPendingPages(MagicMock(), {ALI: "shop"})
+    pages._find_claim = AsyncMock(return_value="original")
+    pages.open_editor = AsyncMock(side_effect=[AsyncMock(), AsyncMock(), AsyncMock()])
+    form = MagicMock()
+    form.verify_identity = AsyncMock()
+    form.repair_missing_images = AsyncMock(return_value=True)
+    form.verify_saved = AsyncMock(side_effect=[PageResultUnknown(), None])
+    monkeypatch.setattr(dx, "ListingForm", MagicMock(return_value=form))
+    saved = {"record_id": "original", "repair_allowed": True}
+    pages.pending_fields[FIRST, ALI] = (MagicMock(), "", {}, {}, {}, saved)
+    assert await pages.find_pending(FIRST, ALI) == "original"
+    form.repair_missing_images.assert_awaited_once()
+    assert form.verify_saved.await_count == 2 and pages.open_editor.await_count == 3
+    pages.pending_fields[FIRST, ALI] = (MagicMock(), "", {}, {}, {}, dict(saved, repair_allowed=True))
+    pages._find_claim.return_value = "different"
+    with pytest.raises(PageResultUnknown):
+        await pages.find_pending(FIRST, ALI)
+    form.repair_missing_images.assert_awaited_once()
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+def test_translation_expands_into_free_space_and_stops_at_existing_marks(vertical):
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    from app.plugin.module_product.dianxiaomi.image_translation import replace_text
+
+    image = Image.new("RGB", (1000, 1000), "black")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((480, 480, 519, 519), fill="white")
+    draw.rectangle((525, 460, 530, 550), fill="white")
+    if vertical:
+        image = image.transpose(Image.Transpose.TRANSPOSE)
+    raw = BytesIO()
+    image.save(raw, format="PNG")
+    region = listing_service.TextRegion(box=(480, 480, 520, 520), source="防水", english="Waterproof",
+                                        orientation="vertical" if vertical else "horizontal")
+    result = Image.open(BytesIO(base64.b64decode(replace_text(raw.getvalue(), [region]))))
+    if vertical:
+        result = result.transpose(Image.Transpose.TRANSPOSE)
+    assert result.crop((200, 480, 475, 520)).convert("L").getextrema()[1] > 200
+    assert min(result.getpixel((527, 500))) > 240
+    assert result.crop((540, 480, 850, 520)).convert("L").getextrema()[1] < 15
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+def test_translation_can_overlap_decoration_but_not_other_labels(vertical):
+    from PIL import Image, ImageDraw
+    from app.plugin.module_product.dianxiaomi.image_translation import _layout_space
+
+    image = Image.new("RGB", (200, 200), "black")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, 44, 199), fill="red")
+    draw.rectangle((155, 0, 199, 199), fill="blue")
+    other = (175, 80, 195, 120)
+    if vertical:
+        image = image.transpose(Image.Transpose.TRANSPOSE)
+        other = (80, 175, 120, 195)
+    clear, limits = _layout_space(image, (80, 80, 120, 120), (0, 0, 0), vertical, [other])
+    assert clear == (33, 33)
+    assert limits == (80, 53)
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+def test_render_spends_small_overlap_budget_on_decoration(vertical):
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageDraw, ImageFont
+    from app.plugin.module_product.dianxiaomi.image_translation import replace_text
+
+    image = Image.new("RGB", (1000, 1000), "black")
+    font = ImageFont.load_default(size=96)
+    text = "Wide"
+    x, _, right, _ = font.getbbox(text)
+    edge = 500 + (right - x) // 2 - 6
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((edge, 0, 999, 999), fill="red")
+    draw.rectangle((0, 0, 999 - edge, 999), fill="red")
+    if vertical:
+        image = image.transpose(Image.Transpose.TRANSPOSE)
+    raw = BytesIO()
+    image.save(raw, format="PNG")
+    region = listing_service.TextRegion(box=(460, 460, 540, 540), source="宽", english=text,
+                                        orientation="vertical" if vertical else "horizontal")
+    result = Image.open(BytesIO(base64.b64decode(replace_text(raw.getvalue(), [region]))))
+    if vertical:
+        result = result.transpose(Image.Transpose.TRANSPOSE)
+    ink = result.getchannel("G").point(lambda x: 255 if x > 150 else 0).getbbox()
+    assert ink and (ink[0] < 1000 - edge or ink[2] > edge)
+    assert 1000 - edge - 12 <= ink[0] and ink[2] <= edge + 12
