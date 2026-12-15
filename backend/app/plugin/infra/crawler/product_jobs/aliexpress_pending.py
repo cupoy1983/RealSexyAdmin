@@ -392,42 +392,97 @@ class ListingForm:
         read = "nodes => nodes.map(n => n.getAttribute('src'))"
         before = set(await pictures.evaluate_all(read))
         dialog = self.page.locator(".ant-modal:visible").filter(has_text="多图上传")
-        stage = "打开详情图片菜单"
-        try:
-            toolbar = self.page.locator(".cke_inner:visible").filter(
-                has=self.page.locator("iframe.cke_wysiwyg_frame:visible")
-            ).first
-            await toolbar.locator('[title="选择图片"]:visible').click(timeout=3500)
-            panel = self.page.frame_locator("iframe.cke_panel_frame:visible")
-            await panel.get_by_text("本地上传", exact=True).click(timeout=3500)
-            stage = "选择加工文件"
-            async with self.page.expect_file_chooser(timeout=5000) as chooser:
-                await dialog.get_by_text("选择图片", exact=True).click(timeout=3500)
-            await (await chooser.value).set_files({
-                "name": f"detail-{number}.jpg", "mimeType": "image/jpeg",
-                "buffer": base64.b64decode(image.translated_jpeg, validate=True),
-            })
-            stage = "确认详情图上传"
-            await dialog.get_by_role("button", name=CONFIRM).click(timeout=10000)
-            await dialog.wait_for(state="hidden", timeout=10000)
-            stage = "读取上传后的图片链接"
-            for _ in range(30):
-                links = {src for src in await pictures.evaluate_all(read) if detail_link(src)} - before
-                if len(links) == 1:
-                    return links.pop()
+        failures = []
+
+        async def added():
+            return {src for src in await pictures.evaluate_all(read) if detail_link(src)} - before
+
+        for attempt in (1, 2):
+            stage = "检查延迟插入"
+            try:
+                if attempt == 2:
+                    links = await added()
+                    if len(links) == 1:
+                        return links.pop()
+                    if links:
+                        failures.append("出现多个新增链接，无法确定对应图片")
+                        break
+                stage = "打开详情图片菜单"
+                toolbar = self.page.locator(".cke_inner:visible").filter(
+                    has=self.page.locator("iframe.cke_wysiwyg_frame:visible")
+                ).first
+                await toolbar.locator('[title="选择图片"]:visible').click(timeout=3500)
+                panel = self.page.frame_locator("iframe.cke_panel_frame:visible")
+                await panel.get_by_text("本地上传", exact=True).click(timeout=3500)
+                stage = "选择加工文件"
+                async with self.page.expect_file_chooser(timeout=5000) as chooser:
+                    await dialog.get_by_text("选择图片", exact=True).click(timeout=3500)
+                file = await chooser.value
+                stage = "等待上传回调"
+                async with self.page.expect_response(
+                    lambda r: urlsplit(r.url).path.endswith("/cosDxmCallBack.json")
+                    and r.request.method == "POST", timeout=20000,
+                ) as callback:
+                    await file.set_files({
+                        "name": f"detail-{number}.jpg", "mimeType": "image/jpeg",
+                        "buffer": base64.b64decode(image.translated_jpeg, validate=True),
+                    })
+                response = await callback.value
+                stage = f"上传回调 HTTP {response.status}"
+                if not response.ok:
+                    raise ValueError(stage)
+                payload = await response.json()
+                if not isinstance(payload, dict) or str(payload.get("code")) != "0":
+                    stage = "上传回调业务未成功"
+                    raise ValueError(stage)
+                stage = "等待上传预览"
+                await self.wait_detail_preview(dialog)
+                stage = "确认详情图上传"
+                await dialog.get_by_role("button", name=CONFIRM).click(timeout=10000)
+                await dialog.wait_for(state="hidden", timeout=10000)
+                stage = "读取编辑器链接"
+                for _ in range(30):
+                    links = await added()
+                    if len(links) == 1:
+                        return links.pop()
+                    if links:
+                        failures.append("出现多个新增链接，无法确定对应图片")
+                        break
+                    await asyncio.sleep(.3)
                 if links:
                     break
-                await asyncio.sleep(.3)
-            raise ValueError("missing or ambiguous uploaded link")
-        except (BrowserError, ValueError) as exc:
-            with suppress(BrowserError):
-                if await dialog.count() == 1:
-                    await dialog.get_by_role("button", name=re.compile(r"取\s*消")).click(timeout=2000)
-                else:
-                    await self.page.keyboard.press("Escape")
-            raise ListingIncomplete(ListingIssue(
-                field="详情图", message=f"第 {number} 张{stage}失败（{type(exc).__name__}），使用原链接",
-            )) from exc
+                stage = "编辑器未新增 HTTPS 图片链接"
+                raise ValueError(stage)
+            except (BrowserError, ValueError, TimeoutError) as exc:
+                failures.append(f"第{attempt}次{stage}失败（{type(exc).__name__}）")
+                try:
+                    if await dialog.count() == 1:
+                        await dialog.get_by_role("button", name=re.compile(r"取\s*消")).click(timeout=2000)
+                        await dialog.wait_for(state="hidden", timeout=3000)
+                    else:
+                        await self.page.keyboard.press("Escape")
+                except BrowserError:
+                    failures.append("无法关闭上传弹窗")
+                    break
+        raise ListingIncomplete(ListingIssue(
+            field="详情图", message=f"第 {number} 张{'，'.join(failures)}，使用原链接",
+        ))
+
+    @staticmethod
+    async def wait_detail_preview(dialog):
+        for _ in range(40):
+            if await dialog.evaluate("""el => {
+                const visible = n => n.getClientRects().length > 0;
+                return Array.from(el.querySelectorAll('img')).some(n =>
+                    visible(n) && n.complete && n.naturalWidth >= 48 && n.naturalHeight >= 48
+                    && n.width >= 32 && n.height >= 32)
+                    || Array.from(el.querySelectorAll('div,li')).some(n =>
+                        visible(n) && n.clientWidth >= 48 && n.clientHeight >= 48
+                        && /url\\(["']?(https:|blob:|data:image)/.test(getComputedStyle(n).backgroundImage));
+            }"""):
+                return
+            await asyncio.sleep(.25)
+        raise TimeoutError("missing detail preview")
 
     async def fill_description(self, listing):
         body = self.description()

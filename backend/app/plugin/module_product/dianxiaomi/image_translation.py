@@ -26,6 +26,7 @@ MAX_BYTES = 2_000_000
 
 
 class TextRegion(BaseModel):
+    backdrop: Literal["plain", "panel"] | None = None
     orientation: Literal["horizontal", "vertical"] | None = None
     box: tuple[int, int, int, int] = Field(description="Left, top, right, bottom on a 0–1000 grid")
     source: str = Field(min_length=1, max_length=240)
@@ -111,7 +112,9 @@ def _complete_label(image, box, background, vertical, count, occupied):
             while right < edge and columns[1 + right - box[2]]:
                 right += 1
     box = left, top, right, bottom
-    limit = min(image.height, top + round(expected + glyph * .15))
+    # The model can place the entire box above the actual label. Follow ink
+    # from the first visible row, stopping at the gap before a measurement.
+    limit = min(image.height, bottom + round(glyph * 1.3), top + round(expected + glyph * .8))
     for x, y, r, _ in occupied:
         if x < right and r > left and y >= bottom:
             limit = min(limit, y)
@@ -121,6 +124,17 @@ def _complete_label(image, box, background, vertical, count, occupied):
     strip = image.crop((left + inset, top, right - inset, limit))
     diff = ImageChops.difference(strip, Image.new("RGB", strip.size, background)).convert("L")
     rows = diff.point(lambda v: 255 if v >= 75 else 0).getprojection()[1]
+    if not any(rows[bottom - top:bottom - top + max(1, round(glyph * .1))]):
+        return box
+    if any(rows):
+        start_ink = rows.index(1)
+        # Do not treat the blank between two stacked characters as the end.
+        minimum = start_ink + round(expected * .72)
+        for pos in range(max(bottom - top, minimum), len(rows)):
+            if rows[pos] or pos < 1:
+                continue
+            if not any(rows[pos:pos + max(2, round(glyph * .12))]):
+                return left, top, right, top + pos
     gap = max(1, round(glyph * .14))
     end = bottom
     for y in range(bottom, limit):
@@ -129,6 +143,56 @@ def _complete_label(image, box, background, vertical, count, occupied):
         if rows[y - top]:
             end = y + 1
     return left, top, right, end
+
+
+def _panel(image, box, occupied, text, vertical, background):
+    """Cover the headline and its outline, keeping neighbouring labels clear."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    x, y, r, b = box
+    pad = max(3, round(min(r - x, b - y) * .16))
+    left, top = max(0, x - pad), max(0, y - pad)
+    right, bottom = min(image.width, r + pad), min(image.height, b + pad)
+    for a, c, d, e in occupied:
+        if a < right and d > left:
+            if e <= y:
+                top = max(top, e)
+            if c >= b:
+                bottom = min(bottom, c)
+        if c < bottom and e > top:
+            if d <= x:
+                left = max(left, d)
+            if a >= r:
+                right = min(right, a)
+    width, height = right - left, bottom - top
+    if vertical:
+        width, height = height, width
+    scale = 2
+    w, h = width * scale, height * scale
+    ink = tuple(int(channel * .35) + tint for channel, tint in zip(background, (32, 7, 15)))
+    patch = Image.new("RGBA", (w, h))
+    draw = ImageDraw.Draw(patch)
+    radius = min(pad * scale, min(w, h) // 6)
+    draw.rounded_rectangle((0, 0, w - 1, h - 1), radius, fill=ink,
+                           outline="#f2cba1", width=max(1, radius // 7))
+    words = text.split()
+    options = [text] + [" ".join(words[:k]) + "\n" + " ".join(words[k:]) for k in range(1, len(words))]
+    if vertical:
+        options = [text]
+    for size in range(min(h, 320), 13, -2):
+        font = ImageFont.load_default(size=size)
+        for label in options:
+            x0, y0, x1, y1 = draw.multiline_textbbox((0, 0), label, font, align="center")
+            if x1 - x0 <= w * .88 and y1 - y0 <= h * .8:
+                draw.multiline_text(((w-x0-x1)//2, (h-y0-y1)//2), label, font=font,
+                                    fill="#fff0d9", align="center", stroke_width=max(1, size//60))
+                patch = patch.resize((width, height), Image.Resampling.LANCZOS)
+                if vertical:
+                    patch = patch.transpose(Image.Transpose.ROTATE_270)
+                image.paste(patch, (left, top), patch)
+                occupied.append((left, top, right, bottom))
+                return
+    raise ValueError("translation does not fit the text region")
 
 
 def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
@@ -166,6 +230,13 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
             raise ValueError("text region has no background")
         background = tuple(sorted(channel)[len(colors) // 2] for channel in zip(*colors, strict=True))
         vertical = region.orientation == "vertical" if region.orientation else h > w
+        contrast = sum(max(abs(a-b) for a, b in zip(pixel, background)) > 38 for pixel in colors)
+        if region.backdrop == "panel" or (
+            region.backdrop is None and min(w, h) >= 40 and contrast > len(colors) * .4
+            and len({tuple(c // 32 for c in pixel) for pixel in colors}) >= 10
+        ):
+            _panel(image, box, occupied, text, vertical, background)
+            continue
         box = _complete_label(artwork, box, background, vertical, len(HAN.findall(region.source)), occupied)
         left, top, right, bottom = box
         w, h = right - left, bottom - top

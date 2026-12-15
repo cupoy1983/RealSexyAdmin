@@ -1257,3 +1257,76 @@ async def test_detail_keeps_only_persistent_links_from_existing_editor():
     await form.fill_description(SimpleNamespace(localized_images=False))
     assert form.saved_images["description"] == [link]
     assert form.issues[0].field == "详情图"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("codes", [[0], [1, 0], [1, 1]])
+async def test_detail_callback_and_preview_before_confirm(codes):
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    page = MagicMock()
+    form = ListingForm(page)
+    dialog = page.locator.return_value.filter.return_value
+    dialog.count = AsyncMock(return_value=1)
+    dialog.wait_for = AsyncMock()
+    events = []
+    dialog.evaluate = AsyncMock(side_effect=lambda *_: events.append("preview") or True)
+    dialog.get_by_role.return_value.click = AsyncMock(side_effect=lambda **kw: events.append(
+        "confirm" if kw["timeout"] == 10000 else "cancel"
+    ))
+    page.locator.return_value.filter.return_value.first.locator.return_value.click = AsyncMock()
+    page.frame_locator.return_value.get_by_text.return_value.click = AsyncMock()
+    dialog.get_by_text.return_value.click = AsyncMock()
+    url = "https://example.org/detail.jpg"
+    form.description = MagicMock()
+    form.description.return_value.locator.return_value.evaluate_all = AsyncMock(
+        side_effect=lambda *_: [url] if "confirm" in events else []
+    )
+    upload = AsyncMock()
+    upload.set_files.side_effect = lambda *_: events.append("file")
+    replies = iter(codes)
+
+    async def resolved(value):
+        return value
+
+    def context(value):
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=SimpleNamespace(value=resolved(value)))
+        return cm
+
+    response = SimpleNamespace(status=200, ok=True, json=AsyncMock(
+        side_effect=lambda: events.append("callback") or {"code": next(replies)}
+    ))
+    page.expect_file_chooser.side_effect = lambda **kw: context(upload)
+    page.expect_response.side_effect = lambda *a, **kw: context(response)
+    item = SimpleNamespace(translated_jpeg="YWJj")
+    if codes[-1]:
+        with pytest.raises(ListingIncomplete) as exc:
+            await form.upload_detail_image(item, 4)
+        assert "第2次" in exc.value.issues[0].message
+        assert events == ["file", "callback", "cancel"] * 2
+    else:
+        assert await form.upload_detail_image(item, 4) == url
+        assert events == ["file", "callback", "cancel"] * (len(codes)-1) + [
+            "file", "callback", "preview", "confirm"
+        ]
+
+
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_decorative_label_panel_covers_outline(orientation):
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    from app.plugin.module_product.dianxiaomi.image_translation import replace_text
+
+    source = Image.new("RGB", (400, 400), "navy")
+    ImageDraw.Draw(source).rectangle((94, 94, 305, 305), fill="red")
+    raw = BytesIO()
+    source.save(raw, format="PNG")
+    region = listing_service.TextRegion(box=(250, 250, 750, 750), source="柔软舒适",
+                                       english="Soft and cozy", orientation=orientation, backdrop="panel")
+    result = Image.open(BytesIO(base64.b64decode(replace_text(raw.getvalue(), [region]))))
+    red, green, _ = result.getpixel((97, 160))
+    assert red - green < 150  # Neither panel nor cream lettering may leave the red outline.
+    assert result.getpixel((10, 10))[2] > 110
+    assert result.crop((100, 100, 300, 300)).convert("L").getextrema()[1] > 200
