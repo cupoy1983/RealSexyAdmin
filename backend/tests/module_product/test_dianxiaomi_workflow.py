@@ -191,7 +191,7 @@ async def test_render_accepts_hands_only_in_the_primary(monkeypatch, initial, ve
         listing_service.ImageReview(number=2, usable=True, reason="", white_background=True, human_presence="none", has_chinese=False),
     ])
     second = first.model_copy(update={"variants": [], "images": [
-        listing_service.ImageReview(number=1, usable=True, reason="", white_background=True, human_presence=verified, has_chinese=False),
+        listing_service.ImageReview(number=1, usable=True, reason="", white_background=True, human_presence=verified, product_preserved=True, has_chinese=False),
     ]})
     monkeypatch.setattr(listing_service, "english_content", AsyncMock(side_effect=[first, second]))
     monkeypatch.setattr(listing_service, "translate_image", AsyncMock(return_value="YWJj"))
@@ -747,9 +747,9 @@ def test_dimension_callout_on_mixed_background_only_for_verified_measurements():
     raw = BytesIO()
     image.save(raw, format="PNG")
     region = listing_service.TextRegion(box=(400, 200, 600, 235), source="内直径4.4cm",
-                                        english="Inner diameter 4.4 cm")
+                                        english="Inner diameter 4.4 cm", allow_background_patch=True)
     assert replace_text(raw.getvalue(), [region])
-    for changes in ({"english": "Inner diameter 5 cm"}, {"source": "长度4.4cm"},
+    for changes in ({"english": "Inner diameter 5 cm"}, {"allow_background_patch": False},
                     {"box": (200, 200, 900, 350)}):
         with pytest.raises(ValueError):
             replace_text(raw.getvalue(), [region.model_copy(update=changes)])
@@ -928,3 +928,37 @@ async def test_listing_category_scope(category, expected):
 def test_image_failure_reason(error, reason):
     message = listing_service._image_failure_reason(error)
     assert reason in message and "private" not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["texture", "timeout", "changed"])
+async def test_image_failure_preserves_original_and_continues(monkeypatch, failure):
+    service = listing_service
+    url = "https://img.alicdn.com/sku.jpg"
+    region = service.TextRegion(box=(20, 10, 150, 55), source="长", english="Length")
+    output = service.EnglishContent(title="Example", description="Example", variants=["Small"], images=[
+        service.ImageReview(number=1, usable=True, reason="", has_chinese=True, text_regions=[region]),
+    ])
+    review = service.EnglishContent(title="Review", description="Review", variants=[], images=[
+        service.ImageReview(number=1, usable=True, reason="", has_chinese=False, product_preserved=False),
+    ])
+    model = AsyncMock(side_effect=[output, TimeoutError() if failure == "timeout" else review])
+    monkeypatch.setattr(service, "english_content", model)
+    edit = AsyncMock(return_value="YWJj")
+    if failure == "texture":
+        edit.side_effect = ValueError("text overlaps a textured area")
+    monkeypatch.setattr(service, "translate_image", edit)
+    monkeypatch.setattr(service, "load_ai_notification_config", lambda **kw: object())
+    notice = AsyncMock(side_effect=TimeoutError())
+    monkeypatch.setattr(service, "send_ai_group_notice", notice)
+    variant = {"name": "小", "image": url, "sku_code": "SKU-1"}
+    data = await service.render_listing(("Example", [variant], [url], None, None))
+    issues = []
+    await service.review_variant_images(data, issues)
+    image, = data["images"]
+    assert image["usable"] and image["url"] == url and "translated_jpeg" not in image
+    assert issues[0].sku == "SKU-1" and "保留原图" in issues[0].message
+    notice.assert_awaited_once()
+    assert "SKU-1" in notice.await_args.args[-1] and url not in notice.await_args.args[-1]
+    if failure != "texture":
+        assert model.await_args.kwargs["originals"] == [url]

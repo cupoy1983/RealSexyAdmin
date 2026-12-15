@@ -25,6 +25,7 @@ MAX_BYTES = 2_000_000
 
 
 class TextRegion(BaseModel):
+    allow_background_patch: bool = Field(default=False, strict=True)
     box: tuple[int, int, int, int] = Field(description="Left, top, right, bottom on a 0–1000 grid")
     source: str = Field(min_length=1, max_length=240)
     english: str = Field(min_length=1, max_length=240)
@@ -67,12 +68,11 @@ def replace_text(raw: bytes, regions: list[TextRegion]) -> str:
             raise ValueError("text region has no background")
         textured = any(max(channel) - min(channel) > 32 for channel in zip(*colors, strict=True))
         if textured:
-            # A bounded dimension callout may cross the product edge. Never infer or repaint the object.
-            if not (re.fullmatch(r"内直径\s*\d+(?:\.\d+)?\s*(?:cm|mm|厘米|毫米)", region.source.strip(), re.I)
-                    and re.fullmatch(r"Inner diameter:?\s*\d+(?:\.\d+)?\s*(?:cm|mm)", text, re.I)
-                    and 8 <= y1 - y0 <= 55 and 60 <= x1 - x0 <= 300):
+            # Only a bounded label may cover a textured margin, never repaint the whole subject.
+            if not (region.allow_background_patch and y1 - y0 <= 150
+                    and (x1 - x0) * (y1 - y0) <= 50000):
                 raise ValueError("text overlaps a textured area")
-            background = (255, 255, 255)
+            background = tuple(sorted(channel)[len(colors) // 2] for channel in zip(*colors, strict=True))
         else:
             background = tuple(sum(channel) // len(colors) for channel in zip(*colors, strict=True))
         for size in range(min(bottom - top, 180), 7, -1):
