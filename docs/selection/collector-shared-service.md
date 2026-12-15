@@ -167,3 +167,9 @@ collector 通过只读 `/auth` 挂载读取授权，通过只读 `/session-healt
 45 项相关测试通过，含失败保留、迟到顺序、字段补留、账号／调用方隔离、历史保留、异常到期及可选文件导出失败。已部署 collector-product-jobs:lifecycle-v2-20261127；生产 SQLite 变更前创建私有快照，旧镜像及环境回滚副本保留。镜像在无网络、无真实数据卷的临时容器内通过覆盖与幂等冒烟测试；正式 API capabilities 已返回 save_modes=[overwrite,history]、default_save_mode=overwrite。仅重建空闲商品执行器，其他三个服务与挂载语义均核对未变。首次部署验收曾因 Docker 挂载数组顺序差异断言失败，改为按目标、来源和读写属性排序比较后验收通过。
 
 商品中心可显式传 save_mode=overwrite；不传也采用该模式。该功能处理 Collector 内结果与中转文件，不代表跨中心免采缓存、商品发布成功确认或业务库历史管理已实现。当前工作仅在 worktree，未提交推送。
+
+### 店小秘刊登请求体上限
+
+英文图以 Base64 随刊登资料提交。外层 HTTPS 网关和内层登录网关都要给精确路径 `location = /collector/v1/dianxiaomi/jobs` 设置 `client_max_body_size 8m;`，与 OA 和任务服务的 `LISTING_BATCH_BYTES` 一致。限制针对整批 JSON。外层复制原转发配置和请求头，内层使用仓库的 `nginx-product-jobs.conf`，保留认证头、路径改写与禁重试设置。其他接口沿用原限制。
+
+生产外层配置位于 `~/selection-collector/production-https/nginx.conf`，同目录的 `nginx-product-jobs.conf` 由登录服务只读挂载到 `/opt/login/nginx-product-jobs.conf`。重建时核对挂载，修改前备份，两层分别执行配置检查并热加载。用 OA 服务凭据提交空 JSON 加尾随空格，不带幂等键，验证 8 MiB 到达任务服务并返回幂等键校验错误，超过 1 字节应由网关返回 413。不要用未认证大包判断转发是否正常，服务提前拒绝认证会导致网关写入中断。
