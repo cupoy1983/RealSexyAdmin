@@ -914,3 +914,17 @@ async def test_listing_category_scope(category, expected):
     assert calls["带电及电源方式"].args[2] is None
     for field in ("高关注化学品", "产地（国家或地区）", "是否性暗示"):
         assert (field in calls) is expected
+
+
+@pytest.mark.parametrize("error,reason", [
+    (ValueError("missing text coordinates"), "模型未返回文字坐标"),
+    (ValueError("text overlaps a textured area"), "背景复杂"),
+    (ValueError("translation does not fit the text region"), "放不下英文"),
+    (httpx.ReadTimeout("private"), "下载超时"),
+    (httpx.HTTPStatusError("private", request=httpx.Request("GET", "https://example.org"),
+                           response=httpx.Response(403)), "HTTP 403"),
+    (OSError("private"), "读取或编码失败"),
+])
+def test_image_failure_reason(error, reason):
+    message = listing_service._image_failure_reason(error)
+    assert reason in message and "private" not in message

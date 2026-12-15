@@ -366,6 +366,29 @@ async def listing_source_snapshot(url, saved):
     return saved
 
 
+def _image_failure_reason(error):
+    if isinstance(error, httpx.TimeoutException):
+        return "原图下载超时"
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"原图下载失败（HTTP {error.response.status_code}）"
+    if isinstance(error, httpx.HTTPError):
+        return "原图下载失败，请检查网络连接"
+    if isinstance(error, OSError):
+        return "图片读取或编码失败，请检查图片文件"
+    return {
+        "missing text coordinates": "识别到中文，但模型未返回文字坐标",
+        "invalid text coordinates": "文字坐标超出图片范围或顺序错误",
+        "text region has no background": "文字区域周围没有可采样的背景",
+        "text overlaps a textured area": "文字区域背景复杂，替换可能覆盖商品",
+        "translation does not fit the text region": "原文字区域放不下英文译文",
+        "translation changed numbers or contains Chinese": "译文改变了数字或仍含中文",
+        "translation changed the unit": "译文改变了计量单位",
+        "unsupported image dimensions or animation": "图片像素超限或为动图",
+        "source image is too large": "原图文件过大",
+        "translated image is too large": "英文图文件过大",
+    }.get(str(error), "图片加工失败，请核对原图")
+
+
 async def render_listing(facts, *, redis=None, image_only=False):
     title, variants, images, material, shipping_origin = facts
     material = material.strip()[:100] if isinstance(material, str) and material.strip() else None
@@ -388,8 +411,8 @@ async def render_listing(facts, *, redis=None, image_only=False):
                     raise ValueError("missing text coordinates")
                 item["translated_jpeg"] = await translate_image(item["url"], image.text_regions)
                 translated.append(item)
-            except (ValueError, OSError, httpx.HTTPError):
-                item.update(usable=False, white_background=False, reason="中文区域无法可靠替换，请核对原图")
+            except (ValueError, OSError, httpx.HTTPError) as exc:
+                item.update(usable=False, white_background=False, reason=_image_failure_reason(exc))
         reviewed.append(item)
     if translated:
         verification = await english_content(title, [], [f"data:image/jpeg;base64,{item['translated_jpeg']}" for item in translated], redis=redis, image_only=True)
