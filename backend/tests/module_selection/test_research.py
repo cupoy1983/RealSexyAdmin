@@ -34,6 +34,46 @@ def test_verification_notice_uses_production_research_entry(monkeypatch):
     assert "https://fixture.invalid/#/selection/research" in text
     assert "127.0.0.1" not in text
 
+def test_waiting_dispatch_reminds_once_at_noon_and_six_beijing_time(monkeypatch):
+    import json
+
+    from app.plugin.module_selection.collector import dispatch, reliability
+
+    async def scenario():
+        async with notification_cache() as redis:
+            client = AsyncMock()
+            client.capabilities.return_value = {"protocol_version": 1}
+            dispatcher = dispatch.Dispatcher(1, client, redis)
+            dispatcher.reserve = AsyncMock(return_value=dispatch.Dispatch(184, 176, "active", 1, {}))
+            dispatcher.mark = AsyncMock()
+
+            async def poll(day, utc_hour, minute, state="waiting_human"):
+                now = datetime(2026, 12, day, utc_hour, minute, tzinfo=UTC)
+                monkeypatch.setattr(dispatch, "time", now.timestamp)
+                client.status.return_value = {"state": state, "progress": {"verification_episode": 1}}
+                await dispatcher.step()
+
+            async def events():
+                return {json.loads(member)[0] for member in await redis.zrange(reliability.QUEUE, 0, -1)}
+
+            notice = "batch:176:184:verification:dispatch"
+            await poll(17, 3, 59)
+            assert await events() == {f"{notice}:1"}
+            await poll(17, 4, 0)
+            await poll(17, 4, 2, "waiting_reopen")
+            await poll(17, 10, 0)
+            reminders = {f"{notice}:reminder:20261217:12", f"{notice}:reminder:20261217:18"}
+            assert await events() == {f"{notice}:1", *reminders}
+            await poll(18, 4, 0, "cooldown")
+            await poll(18, 4, 5)
+            await poll(18, 10, 0, "running")
+            assert await events() == {f"{notice}:1", *reminders}
+            await poll(19, 4, 0)
+            assert await events() == {f"{notice}:1", *reminders, f"{notice}:reminder:20261219:12"}
+
+    asyncio.run(scenario())
+
+
 @pytest.fixture
 def machine(research, monkeypatch, tmp_path):
     import hashlib

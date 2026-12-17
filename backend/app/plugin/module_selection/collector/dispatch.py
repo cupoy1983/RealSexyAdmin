@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import os
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from time import time
 
 import httpx
@@ -20,7 +20,7 @@ from app.plugin.module_selection.collection.dispatch_store import encode
 from app.plugin.module_selection.collection.schema import CollectionResult
 from app.plugin.module_selection.research.assistance_notification import queue_batch_issues, reminder_text
 from app.plugin.module_selection.research.model import ResearchRunModel, ResearchTaskModel
-from app.plugin.module_selection.research.plan import FEATURE
+from app.plugin.module_selection.research.plan import BUSINESS_ZONE, FEATURE
 from app.plugin.module_selection.research.products import WATCH_FEATURE
 from app.plugin.module_selection.research.schema import ClaimSchema
 from app.plugin.module_selection.research.service import LEASE_SECONDS, ResearchService, conflict, utcnow
@@ -158,8 +158,13 @@ class Dispatcher:
         elif state in {"queued", "running", "waiting_human", "waiting_reopen", "reopening", "reopening_active", "cooldown"}:
             if state in {"waiting_human", "waiting_reopen"}:
                 episode = progress.get("verification_episode") or 1
-                await enqueue(self.redis, f"batch:{dispatch.task_id}:{run_id}:verification:dispatch:{episode}",
-                              reminder_text(dispatch.task_id, run_id, None))
+                notice = f"batch:{dispatch.task_id}:{run_id}:verification:dispatch"
+                message = reminder_text(dispatch.task_id, run_id, None)
+                await enqueue(self.redis, f"{notice}:{episode}", message)
+                now = datetime.fromtimestamp(time(), BUSINESS_ZONE)
+                if now.hour in (12, 18) and now.minute < 5:
+                    slot = now.strftime("%Y%m%d:%H")
+                    await enqueue(self.redis, f"{notice}:reminder:{slot}", message)
             await self.mark(dispatch, "active")
         else:
             raise conflict("Collector 的批次状态与后台不一致，请核对后继续")

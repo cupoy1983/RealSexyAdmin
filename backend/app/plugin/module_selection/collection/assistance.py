@@ -31,18 +31,28 @@ def manual_status(assistance, status, retry_after):
     )
 
 
+def matches_collection_page(current_url, original_url):
+    current = urlsplit(amazon_page(current_url or "") or "")
+    original = urlsplit(original_url)
+    if original.path.rstrip("/") == "/s":
+        if current.path.rstrip("/") != "/s":
+            return False
+        actual, expected = parse_qs(current.query), parse_qs(original.query)
+        return actual.get("k") == expected.get("k") and actual.get("page", ["1"]) == expected.get("page", ["1"])
+    actual_product = DETAIL_PATH.search(current.path)
+    expected_product = DETAIL_PATH.search(original.path)
+    return bool(actual_product and expected_product and actual_product[1] == expected_product[1])
+
+
 def verification_message(data, expected_postal, *, detail_required, current_url, requested_url, search_url=None):
     if data.get("blocked"):
         return "页面仍需要验证，请处理后再点击继续"
     if expected_postal and expected_postal not in (data.get("delivery") or ""):
         return f"请在原浏览器确认配送邮编 {expected_postal} 后再点击继续"
     rendered_url = urlsplit(data.get("page_url") or current_url) if search_url or detail_required else None
-    if search_url and rendered_url.path.rstrip("/") == "/s":
-        expected = parse_qs(urlsplit(search_url).query)
-        actual = parse_qs(rendered_url.query)
-        if (not amazon_page(rendered_url.geturl()) or actual.get("k") != expected.get("k")
-                or actual.get("page", ["1"]) != expected.get("page", ["1"])):
-            return "请打开本批次的原搜索结果后再点击继续"
+    if search_url:
+        if not matches_collection_page(rendered_url.geturl(), search_url):
+            return "原搜索结果未能打开，批次仍在等待。可再次点击继续复核。"
         return None if any(card.get("asin") and card.get("title") for card in data.get("cards") or []) else (
             "原搜索页尚未显示商品结果，请检查页面后再点击继续"
         )
@@ -55,7 +65,7 @@ def verification_message(data, expected_postal, *, detail_required, current_url,
         if not current:
             return "请在原浏览器打开可正常访问的 Amazon 商品详情页后再点击继续"
         if requested and current[1] != requested[1]:
-            return f"请打开本批次正在采集的商品 {requested[1]} 后再点击继续"
+            return f"原商品 {requested[1]} 未能打开，批次仍在等待。可再次点击继续复核。"
         # Availability can be verified before the stricter ASIN extraction used by collect().
         if not detail.get("title"):
             return "未识别到商品详情页标题。请等页面加载完成后再点击继续。"
@@ -143,6 +153,8 @@ class HumanAssistance:
             elif getattr(browser, "market_request", None) is not None:
                 return_url = entry_url(browser.market_request)
         search_url = return_url if urlsplit(return_url or "").path.rstrip("/") == "/s" else None
+        if return_url and not postal_code:
+            message = "请在原浏览器完成 Amazon 验证后点击继续，系统会回到原采集页面复核。"
 
         def capture_retry_after(response):
             nonlocal retry_after, retry_until
@@ -202,14 +214,20 @@ class HumanAssistance:
                             return False
                         await asyncio.sleep(2)
                         continue
+                    # On resume, an off-site or blank tab can return to the saved target
+                    # without inspecting or accepting any content from the other page.
+                    offsite_resume = resume_pending and return_url and not amazon_page(page.url)
                     phase = "verify_host"
-                    browser.verify_host("https://www.amazon.com/")
+                    if not offsite_resume:
+                        browser.verify_host("https://www.amazon.com/")
                     if not announced and not self.live_desktop:
                         phase = "announce"
                         await self.publish_status("preparing", code, message="正在准备原验证页面")
                         announced = True
                     phase = "recheck_verification" if resume_pending else "inspect_page"
-                    if check_id:
+                    if offsite_resume:
+                        data = {"page_url": page.url}
+                    elif check_id:
                         async with asyncio.timeout(12):
                             data = await browser.evaluate(EXTRACT)
                     else:
@@ -218,8 +236,8 @@ class HumanAssistance:
                         resume_pending = False
                         restored_page = False
                         message = None
-                        rendered_url = amazon_page(data.get("page_url") or page.url) if return_url else None
-                        if rendered_url and not urlsplit(rendered_url).path.strip("/") and not data.get("blocked"):
+                        rendered_url = data.get("page_url") or page.url
+                        if return_url and not data.get("blocked") and not matches_collection_page(rendered_url, return_url):
                             remaining_wait = retry_until - time.monotonic()
                             if remaining_wait > 0:
                                 message = f"Amazon 要求继续等待，请至少等待 {int(remaining_wait) + 1} 秒后再点击继续"
@@ -284,8 +302,8 @@ class HumanAssistance:
                 except Exception as error:
                     log_local_error(self.path, phase, error)
                     if check_id and phase in {"verify_host", "recheck_verification"}:
-                        message = ("请回到正常的 Amazon 商品详情页，再点击继续采集" if phase == "verify_host"
-                                   else "暂时无法读取商品详情。请等页面加载完成，再点击继续采集。")
+                        message = ("Amazon 页面暂时无法打开。可再次点击继续复核。" if return_url else
+                                   "暂时无法读取 Amazon 页面。请等页面加载完成，再点击继续采集。")
                         reject_verification(check_id, message)
                         check_id = None
                         resume_pending = False

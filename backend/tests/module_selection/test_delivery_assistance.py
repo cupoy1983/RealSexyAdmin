@@ -274,8 +274,8 @@ def test_verification_accepts_only_the_requested_search_with_visible_results():
 
 
 async def test_resume_navigation_releases_verification_response_listener():
-    url = "https://www.amazon.com/s?k=fixture"
-    detail = "https://www.amazon.com/dp/B000000001"
+    url = "https://www.amazon.com/dp/B000000001"
+    detail = url + "?ref=fixture"
     listeners = {}
     main_frame = object()
 
@@ -408,27 +408,31 @@ async def test_realtime_window_reopens_after_timeout_and_stays_open_when_verific
 
 
 @pytest.mark.parametrize(
-    "path,returned_status,returned_block,allow,retry_after",
+    "path,current_url,current_block,returned_status,returned_block,returned_delivery,allow,retry_after",
     [
-        ("/dp/B000000001", 200, None, True, 0),
-        ("/s?k=fixture&page=2", 200, None, True, 0),
-        ("/", 200, None, True, 0),
-        ("/s?k=fixture", 200, "captcha", False, 0),
-        ("/s?k=fixture", 503, None, False, 0),
-        ("/s?k=fixture", 200, None, False, 720),
+        ("/dp/B000000001", "https://www.amazon.com/", None, 200, None, "10001", True, 0),
+        ("/s?k=fixture&page=2", "https://www.amazon.com/s?k=other&page=2", None, 200, None, "10001", True, 0),
+        ("/s?k=fixture&page=2", "https://www.amazon.com/s?k=fixture&page=3", None, 200, None, "10001", True, 0),
+        ("/dp/B000000001", "https://www.amazon.com/dp/B000000002", None, 200, None, "10001", True, 0),
+        ("/s?k=fixture", "about:blank", None, 200, None, "10001", True, 0),
+        ("/", "https://www.amazon.com/", None, 200, None, "10001", True, 0),
+        ("/s?k=fixture", "https://www.amazon.com/", None, 200, "captcha", "10001", False, 0),
+        ("/s?k=fixture", "https://www.amazon.com/", None, 503, None, "10001", False, 0),
+        ("/s?k=fixture", "https://www.amazon.com/", None, 200, None, "90210", False, 0),
+        ("/s?k=fixture", "https://www.amazon.com/s?k=other", None, 200, None, "10001", False, 720),
+        ("/s?k=fixture", "https://www.amazon.com/errors/validateCaptcha", "captcha", 200, None, "10001", False, 0),
     ],
 )
-async def test_continue_from_home_rechecks_original_page_in_the_same_browser(
-    path, returned_status, returned_block, allow, retry_after, monkeypatch,
+async def test_continue_rechecks_original_page_in_the_same_browser(
+    path, current_url, current_block, returned_status, returned_block, returned_delivery, allow, retry_after,
 ):
     from app.plugin.module_selection.collection.schema import CollectionRequest
     from app.plugin.module_selection.collection.service import entry_url
 
-    home = "https://www.amazon.com/"
     original = "https://www.amazon.com" + path
     request = CollectionRequest(keyword="fixture")
     target = entry_url(request) if path == "/" else original
-    page = SimpleNamespace(url=home, is_closed=lambda: False)
+    page = SimpleNamespace(url=current_url, is_closed=lambda: False)
     rejected = Mock()
     client = SimpleNamespace(
         live_desktop=True, begin_verification=Mock(return_value=retry_after), reject_verification=rejected,
@@ -446,23 +450,25 @@ async def test_continue_from_home_rechecks_original_page_in_the_same_browser(
 
     helper.exchange = AsyncMock(side_effect=exchange)
     helper.cooldown_after_verification = AsyncMock()
+    snapshots = [
+        {
+            "page_url": target, "blocked": returned_block, "delivery": returned_delivery,
+            "detail": {"title": "Fixture", "asin": "B000000001"},
+            "cards": [{"title": "Fixture", "asin": "B000000001"}],
+        },
+    ]
+    if current_url.startswith("https://"):
+        snapshots.insert(0, {"page_url": current_url, "blocked": current_block, "delivery": "New York 10001"})
     browser = SimpleNamespace(
         page=page, market_request=request, verify_host=Mock(), navigate=AsyncMock(side_effect=navigate),
         navigation_info={"requested_url": original},
-        evaluate=AsyncMock(side_effect=[
-            {"page_url": home, "blocked": None, "delivery": "New York 10001"},
-            {
-                "page_url": target, "blocked": returned_block, "delivery": "New York 10001",
-                "detail": {"title": "Fixture", "asin": "B000000001"},
-                "cards": [{"title": "Fixture", "asin": "B000000001"}],
-            },
-        ]),
+        evaluate=AsyncMock(side_effect=snapshots),
     )
     assert await helper(browser, "captcha") is allow
-    client.begin_verification.assert_called_once_with("captcha", target, home, 0)
-    if retry_after:
+    client.begin_verification.assert_called_once_with("captcha", target, current_url, 0)
+    if retry_after or current_block:
         browser.navigate.assert_not_awaited()
-        assert "继续等待" in rejected.call_args.args[1]
+        assert ("继续等待" if retry_after else "仍需要验证") in rejected.call_args.args[1]
     else:
         browser.navigate.assert_awaited_once_with(target, reuse_preloaded=False)
     if allow:
