@@ -26,11 +26,7 @@ esac
 [ -d "$destination" ] && [ -w "$destination" ]
 
 cd -- "$(dirname -- "$0")"
-docker compose --profile backup run --rm --no-deps backup \
+exec docker compose --profile backup run --rm --no-deps backup \
     python -m module_selection.collection.backup_sync \
     --source /data/batches --destination /backup \
     --state-dir /data/private/backup --once
-
-exec docker compose --profile backup run --rm --no-deps backup \
-    python -m module_selection.collection.diagnostic_backup \
-    --source /data/diagnostics --destination /backup/diagnostics

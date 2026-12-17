@@ -37,6 +37,9 @@ class BatchDispatchClient(ProductJobsClient):
     async def status(self, run_id):
         return await self.request("GET", self.path(run_id))
 
+    async def diagnostic(self, run_id):
+        return await self.request("GET", self.path(run_id) + "/diagnostic")
+
     async def read_result(self, run_id):
         return await self.request("GET", self.path(run_id) + "/result")
 

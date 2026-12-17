@@ -7,6 +7,9 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from .schema import CollectionRequest
+from .service import entry_url
+
 
 def encode(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -94,6 +97,10 @@ class DispatchStore:
         with self.transaction() as db:
             return self._status(self._get(db, run_id, owner))
 
+    def task_id(self, owner: str, run_id: int) -> int:
+        with self.transaction() as db:
+            return json.loads(self._get(db, run_id, owner)["request"])["task_id"]
+
     def claim(self, now: float) -> dict | None:
         with self.transaction() as db:
             busy = db.execute("""
@@ -162,7 +169,21 @@ class DispatchStore:
     def request_reopen(self, owner: str, run_id: int) -> dict:
         with self.transaction() as db:
             row = self._get(db, run_id, owner)
-            if row["state"] == "waiting_reopen":
+            if row["state"] == "retry_waiting":
+                progress = json.loads(row["progress"] or "{}")
+                if progress.get("retry_reason") != "navigation_timeout":
+                    raise DispatchError(409, "batch_not_waiting_for_verification")
+                if db.execute("""SELECT 1 FROM dispatch WHERE run_id != ?
+                    AND state IN ('running', 'waiting_human', 'waiting_reopen', 'reopening',
+                                  'reopening_active', 'cooldown', 'complete') LIMIT 1""", (run_id,)).fetchone():
+                    raise DispatchError(409, "collector_busy")
+                request = CollectionRequest.model_validate(json.loads(row["request"])["request"])
+                progress["verification"] = {"code": "navigation_timeout", "url": entry_url(request), "retry_after": 0}
+                progress["verification_episode"] = progress.get("verification_episode", 0) + 1
+                db.execute("UPDATE dispatch SET state = 'reopening', progress = ? WHERE run_id = ?",
+                           (encode(progress), run_id))
+                row = self._get(db, run_id, owner)
+            elif row["state"] == "waiting_reopen":
                 db.execute("UPDATE dispatch SET state = 'reopening' WHERE run_id = ?", (run_id,))
                 row = self._get(db, run_id, owner)
             elif row["state"] not in ("reopening", "reopening_active", "waiting_human"):

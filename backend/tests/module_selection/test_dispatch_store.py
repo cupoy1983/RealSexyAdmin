@@ -79,6 +79,31 @@ def test_reopen_after_restart_keeps_serial_slot_and_cooldown(tmp_path):
     assert store.resume(720)["run_id"] == 1
 
 
+def test_timeout_can_be_reopened_without_preempting_another_batch(tmp_path):
+    store = DispatchStore(tmp_path)
+    first = {"task_id": 1, "request": {"keyword": "fixture"}}
+    store.submit("armbian", 1, first)
+    batch = store.claim(0)
+    progress = {"retry_reason": "navigation_timeout", "diagnostic_ref": "task-1/run-1/fixture",
+                "partial_result": {"products": ["retained"]}}
+    store.checkpoint(1, batch["generation"], "retry_waiting", progress, ready_at=300)
+    store.submit("armbian", 2, {**first, "task_id": 2})
+    next_batch = store.claim(0)
+    with pytest.raises(DispatchError, match="collector_busy"):
+        store.request_reopen("armbian", 1)
+    assert store.status("armbian", 1)["state"] == "retry_waiting"
+    store.finish(2, next_batch["generation"], {})
+    store.acknowledge("armbian", 2, store.result("armbian", 2)["result_hash"])
+    with pytest.raises(DispatchError, match="batch_not_found"):
+        store.request_reopen("other", 1)
+    assert store.request_reopen("armbian", 1)["state"] == "reopening"
+    reopened = store.resume(0)
+    assert reopened["run_id"] == 1
+    assert reopened["progress"]["partial_result"] == progress["partial_result"]
+    assert reopened["progress"]["diagnostic_ref"] == progress["diagnostic_ref"]
+    assert reopened["progress"]["verification"]["code"] == "navigation_timeout"
+
+
 def test_service_api_authentication_and_batch_ownership(tmp_path):
     store = DispatchStore(tmp_path)
     registry = tmp_path / "auth.json"
@@ -87,7 +112,11 @@ def test_service_api_authentication_and_batch_ownership(tmp_path):
         {"id": owner, "token_sha256": hashlib.sha256(token.encode()).hexdigest(), "enabled": True}
         for owner, token in tokens.items()
     ]}), encoding="utf-8")
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler(store, registry)) as server:
+    from fakeredis import FakeRedis
+    from app.plugin.module_selection.collection.diagnostic_cache import EVIDENCE_TTL, evidence_key
+
+    redis = FakeRedis()
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler(store, registry, diagnostics=tmp_path, redis=redis)) as server:
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -99,8 +128,26 @@ def test_service_api_authentication_and_batch_ownership(tmp_path):
                 assert client.get(path).status_code == 401
                 assert client.put(path, json=request, headers=headers).json()["data"]["state"] == "queued"
                 assert client.get(path, headers=other).status_code == 404
+                scene = tmp_path / "task-1" / "run-1" / "20261217T140000-123456abcdef"
+                scene.mkdir(parents=True)
+                (scene / "metadata.json").write_text('{"code":"navigation_timeout","stage":"browser"}')
+                (scene / "page.png").write_bytes(b"fixture")
+                assert client.get(path + "/diagnostic", headers=other).status_code == 404
+                evidence = client.get(path + "/diagnostic", headers=headers)
+                assert evidence.headers["Cache-Control"] == "no-store"
+                assert evidence.json()["data"]["image"] == "Zml4dHVyZQ=="
+
                 assert client.put(path, json=request, headers=other).status_code == 409
                 claim = store.claim(0)
+                reference = "task-1/run-1/redis-20261217T140000-123456abcdef"
+                key = evidence_key(1, 1, "navigation_timeout")
+                redis.set(key, json.dumps({"metadata": {
+                    "diagnostic_ref": reference, "stage": "browser", "captured_at": None,
+                }, "image": "cG5n"}), ex=EVIDENCE_TTL)
+                store.checkpoint(1, claim["generation"], "running", {"diagnostic_ref": reference})
+                assert client.get(path + "/diagnostic", headers=headers).json()["data"]["reference"] == reference
+                redis.expireat(key, 1)
+                assert client.get(path + "/diagnostic", headers=headers).json()["data"] is None
                 store.finish(1, claim["generation"], {"products": ["fixture"]})
                 result = client.get(path + "/result", headers=headers).json()["data"]
                 receipt = {"result_hash": result["result_hash"]}

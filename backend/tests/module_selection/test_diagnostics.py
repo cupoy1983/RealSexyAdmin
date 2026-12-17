@@ -147,3 +147,48 @@ async def test_backup_rejects_path_traversal_manifest(tmp_path):
     (case / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="路径"):
         sync_diagnostics(tmp_path / "source", tmp_path / "backup")
+
+
+async def test_independent_diagnostics_only_write_expiring_redis_evidence(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from fakeredis import FakeRedis
+
+    from app.plugin.module_selection.collection import diagnostic_cache
+    from app.plugin.module_selection.collection.schema import CollectionRequest
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(diagnostic_cache, "capture_page_png", AsyncMock(return_value=b"png"))
+    request = CollectionRequest(keyword="fixture")
+    with FakeRedis() as redis:
+        recorder = diagnostic_cache.CachedDiagnosticRecorder(redis, 1, 2, request)
+        ref = await recorder.capture(
+            object(), stage="browser", code="navigation_timeout", message="timeout", error=TimeoutError(),
+        )
+        key = diagnostic_cache.evidence_key(1, 2, "navigation_timeout")
+        assert "/redis-" in ref
+        assert diagnostic_cache.EVIDENCE_TTL == 86400
+        assert 86398 <= redis.ttl(key) <= 86400
+        assert diagnostic_cache.read_cached_evidence(redis, 1, 2)["image"] == "cG5n"
+        redis.expire(key, 20)
+        assert diagnostic_cache.read_cached_evidence(redis, 1, 2)["reference"] == ref
+        assert 0 < redis.ttl(key) <= 20
+        redis.expireat(key, 1)
+        assert diagnostic_cache.read_cached_evidence(redis, 1, 2) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_unavailable_diagnostic_redis_does_not_write_to_disk(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from redis.exceptions import ConnectionError
+
+    from app.plugin.module_selection.collection.diagnostic_cache import CachedDiagnosticRecorder
+    from app.plugin.module_selection.collection.schema import CollectionRequest
+
+    monkeypatch.chdir(tmp_path)
+    redis = Mock()
+    redis.set.side_effect = ConnectionError()
+    recorder = CachedDiagnosticRecorder(redis, 1, 2, CollectionRequest(keyword="fixture"))
+    assert await recorder.capture(None, stage="browser", code="navigation_timeout", message="timeout") is None
+    assert list(tmp_path.iterdir()) == []

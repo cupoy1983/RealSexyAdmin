@@ -240,6 +240,12 @@
               :name="run.id"
               :title="`批次 ${run.id} · ${statusLabel(run.status)}`"
             >
+              <TimeoutDiagnostic
+                v-if="run.status !== 'running' && run.dispatch_state &&
+                  run.result?.issues?.some(issue => issue.code === 'navigation_timeout')"
+                :task-id="detail.id"
+                :run-id="run.id"
+              />
               <ElAlert
                 v-if="run.status !== 'running' && run.result?.assistance_requested && !run.result?.assistance_resolved"
                 type="info"
@@ -362,6 +368,7 @@
 
 <script setup lang="ts">
 import AssistancePanel from "./AssistancePanel.vue";
+import TimeoutDiagnostic from "./TimeoutDiagnostic.vue";
 import { formatSelectionTime } from "../time";
 import { ElForm, ElFormItem, type FormInstance, type FormRules } from "element-plus";
 import type { SearchFormItem } from "@/components/forms/fa-search-bar/index.vue";

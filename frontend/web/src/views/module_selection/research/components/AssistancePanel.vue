@@ -2,28 +2,37 @@
   <ElCard v-if="showPanel" style="margin: 12px 0">
     <template #header>{{ statusHeading }}</template>
     <p v-if="notice" role="status">{{ notice }}</p>
-    <template v-if="status?.state === 'desktop'">
+    <TimeoutDiagnostic
+      v-if="runId && status && status.state !== 'waiting' && status.retry_reason === 'navigation_timeout'"
+      :task-id="taskId"
+      :run-id="runId"
+      :reference="status.diagnostic_ref"
+      :stage="status.failure_stage"
+    />
+    <template v-if="status?.state === 'desktop' || canInvestigate">
       <ElAlert
         :title="
           checking
             ? '正在复核采集页面和配送邮编，请稍候。'
-            : status.verification_check?.state === 'rejected'
+            : status?.state === 'desktop' && status.verification_check?.state === 'rejected'
               ? `复核未通过。 ${status.message}`
-              : status.message
+              : statusText
         "
         :type="checking ? 'info' : 'warning'"
         :closable="false"
       />
-      <p v-if="status.desktop_failed && !desktopOpen" role="status">
+      <p v-if="status?.state === 'desktop' && status.desktop_failed && !desktopOpen" role="status">
         实时接管连接失败，请重新打开窗口。原批次仍在等待验证。
       </p>
       <p>
-        完成 Amazon 验证后点继续。系统会回到原采集页面并复核配送邮编和页面内容。
+        {{ canInvestigate || (status?.state === 'desktop' && status.code === 'navigation_timeout')
+          ? "在 Collector 浏览器里检查原 Amazon 页面。能正常打开后点继续，系统会复核原页面和配送邮编。"
+          : "完成 Amazon 验证后点继续。系统会回到原采集页面并复核配送邮编和页面内容。" }}
       </p>
       <p>每次接管最多开放 10 分钟。窗口断开后，可以重新打开同一浏览器。</p>
       <ElSpace wrap style="margin-top: 12px">
         <ElButton v-if="!desktopOpen" type="primary" :loading="opening" @click="openDesktop"
-          >{{ status.reopen_required ? "重新打开实时接管" : "打开实时接管" }}</ElButton
+          >{{ canInvestigate ? "打开实时排查" : status?.state === 'desktop' && status.reopen_required ? "重新打开实时接管" : "打开实时接管" }}</ElButton
         >
         <ElButton v-else @click="closeDesktop">关闭接管窗口</ElButton>
         <ElButton
@@ -115,6 +124,7 @@ import ResearchAPI, {
   type AssistanceCommand,
 } from "@/api/module_selection/research";
 import { formatSelectionTime } from "../time";
+import TimeoutDiagnostic from "./TimeoutDiagnostic.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -132,6 +142,9 @@ const canReload = computed(
     props.active &&
     status.value?.reload_supported === true &&
     (status.value.state === "waiting" || status.value.state === "frame_unavailable")
+);
+const canInvestigate = computed(() =>
+  status.value?.state === "retry_waiting" && status.value.network_reopen === true
 );
 const statusHeading = computed(() => {
   if (status.value?.state === "cooldown") return "等待恢复采集";
@@ -206,7 +219,11 @@ async function openDesktop() {
     const { default: RemoteFrame } = await import("@novnc/novnc");
     const response = await ResearchAPI.desktop(props.taskId, props.runId);
     const { window, ticket } = response.data.data.secret;
-    if (stopped || !desktopTarget.value || status.value?.state !== "desktop") return;
+    if (stopped || !desktopTarget.value || !status.value ||
+        (status.value.state !== "desktop" && !canInvestigate.value)) return;
+    if (status.value.state === "retry_waiting") {
+      status.value = { ...status.value, state: "desktop", code: "navigation_timeout", message: "正在打开本批次的采集页面。" };
+    }
     const socket = ResearchAPI.desktopSocket(props.taskId, props.runId, window);
     const connection = new RemoteFrame(desktopTarget.value, socket, { wsProtocols: [ticket] });
     desktop = connection;

@@ -68,6 +68,8 @@ pyee==13.0.1
     # via playwright
 python-dotenv==1.2.4
     # via pydantic-settings
+redis==7.1.0
+    # via -r backend/app/plugin/module_selection/deploy/requirements.in
 typing-extensions==4.16.0
     # via
     #   anyio

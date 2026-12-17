@@ -188,6 +188,39 @@ async def test_navigation_failure_keeps_page_when_crawlee_error_context_has_none
     assert capture.await_args.args[0].page is page
 
 
+async def test_reopened_timeout_leaves_browser_available_for_manual_diagnosis(monkeypatch):
+    from playwright.async_api import TimeoutError as NavigationTimeout
+    from app.plugin.module_selection.collection import crawlee_engine
+    from app.plugin.module_selection.collection.schema import CollectionRequest
+
+    url = "https://www.amazon.com/s?k=fixture"
+    reference = "task-1/run-2/20261217T140000-123456abcdef"
+    page = SimpleNamespace(url="chrome-error://chromewebdata/", is_closed=lambda: False)
+    progress = SimpleNamespace(reopen={"code": "navigation_timeout", "url": url}, data={})
+    assistance = AsyncMock(return_value=False)
+    assistance.live_desktop = True
+    capture = AsyncMock(return_value=reference)
+
+    async def run(target, handle, **kwargs):
+        assert target == url and kwargs["wait_for_operator"]
+        return await kwargs["on_error"](SimpleNamespace(page=page, response=None), NavigationTimeout())
+
+    monkeypatch.setattr(crawlee_engine, "run_retained_browser", run)
+    monkeypatch.setattr(crawlee_engine, "configured_session", lambda: None)
+    monkeypatch.setattr(crawlee_engine, "capture_failure", capture)
+    marker = crawlee_engine.CURRENT_CHECKPOINT.set(progress)
+    operator = crawlee_engine.CURRENT_ASSISTANCE.set(assistance)
+    try:
+        with pytest.raises(service.CollectionBlocked, match="原批次仍等待人工验证"):
+            await crawlee_engine.collect_with_crawlee(CollectionRequest(keyword="fixture"))
+    finally:
+        crawlee_engine.CURRENT_ASSISTANCE.reset(operator)
+        crawlee_engine.CURRENT_CHECKPOINT.reset(marker)
+    assert progress.data["diagnostic_ref"] == reference
+    assert assistance.await_args.args[0].page is page
+    assert assistance.await_args.args[1] == "navigation_timeout"
+
+
 async def test_postal_controls_do_not_treat_checkpoint_as_market_success():
     browser, _ = browser_fixture()
     browser.evaluate.side_effect = [{'blocked': None, 'delivery': 'China'},

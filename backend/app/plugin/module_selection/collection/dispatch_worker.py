@@ -14,7 +14,8 @@ from app.plugin.infra.crawler.session import GuestSessionStore
 from app.plugin.infra.crawler.traffic import TrafficGate
 
 from .assistance import HumanAssistance
-from .diagnostics import CURRENT_DIAGNOSTICS, DiagnosticRecorder
+from .diagnostic_cache import CachedDiagnosticRecorder, local_redis
+from .diagnostics import CURRENT_DIAGNOSTICS
 from .dispatch_api import handler
 from .dispatch_assistance import DispatchAssistance
 from .dispatch_progress import DispatchProgress
@@ -57,7 +58,7 @@ class BrowserExecutor:
             CURRENT_GATE: self.gate,
             CURRENT_SESSION: GuestSessionStore(self.private / "guest-session.json", f"amazon:US:en-US:{request.postal_code}",
                                               {"amazon.com", "www.amazon.com"}),
-            CURRENT_DIAGNOSTICS: DiagnosticRecorder(self.diagnostic, task_id, run_id, request),
+            CURRENT_DIAGNOSTICS: CachedDiagnosticRecorder(self.diagnostic, task_id, run_id, request),
             CURRENT_ASSISTANCE: HumanAssistance(local, path, ""),
         }
         markers = [(variable, variable.set(value)) for variable, value in tokens.items()]
@@ -96,10 +97,12 @@ class BrowserExecutor:
                 return
             issue = result.issues[-1] if result.issues else None
             reason = result.retry_reason or (issue.code if issue else "collection_failed")
-            print(f"{job['run_id']}：{reason}，诊断编号 {issue.diagnostic_ref if issue and issue.diagnostic_ref else '未留档'}。",
-                  flush=True)
             progress.data["retry_reason"] = reason
-            progress.data["diagnostic_ref"] = issue.diagnostic_ref if issue else None
+            progress.data["failure_stage"] = issue.stage if issue else None
+            if issue and issue.diagnostic_ref:
+                progress.data["diagnostic_ref"] = issue.diagnostic_ref
+            reference = progress.data.get("diagnostic_ref") or "未留档"
+            print(f"{job['run_id']}：{reason}，诊断编号 {reference}。", flush=True)
             due = time.time() + max(NAVIGATION_COOLDOWN_SECONDS, self.gate.remaining)
             if attempt == 0 and not progress.data.get("first_retry_due"):
                 progress.data["first_retry_due"] = due
@@ -146,9 +149,9 @@ async def run(args):
         tls.load_cert_chain(args.cert, args.key)
     elif args.cert or args.key or args.host not in {"127.0.0.1", "localhost"}:
         raise ValueError("仅本机回环允许 HTTP，跨主机派单须使用 TLS")
-    with single_instance(private):
+    with single_instance(private), local_redis() as redis:
         store = DispatchStore(private)
-        executor = BrowserExecutor(store, private, output, diagnostics, args.browser)
+        executor = BrowserExecutor(store, private, output, redis, args.browser)
         loop = asyncio.get_running_loop()
 
         def control(*arguments):
@@ -159,7 +162,7 @@ async def run(args):
                 future.cancel()
                 raise DispatchError(503, "browser_control_unavailable") from None
 
-        with ThreadingHTTPServer((args.host, args.port), handler(store, Path(args.registry), control)) as server:
+        with ThreadingHTTPServer((args.host, args.port), handler(store, Path(args.registry), control, diagnostics, redis)) as server:
             if tls is not None:
                 server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
             thread = Thread(target=server.serve_forever, daemon=True)

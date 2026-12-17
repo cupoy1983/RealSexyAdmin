@@ -101,6 +101,13 @@ async def assistance_command(auth: Auth, db: DB, task_id: TaskID, run_id: RunID,
     return SuccessResponse(data=result)
 
 
+@ResearchRouter.get("/{task_id}/runs/{run_id}/assistance/diagnostic", summary="查看选品导航超时的诊断现场")
+async def assistance_diagnostic(auth: Auth, db: DB, task_id: TaskID, run_id: RunID, redis: Annotated[Redis, Depends(redis_getter)]):
+    response = SuccessResponse(data={"secret": await AssistanceService(auth, db, redis).diagnostic(task_id, run_id)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @ResearchRouter.post("/{task_id}/runs/{run_id}/assistance/desktop", summary="打开本批次的实时接管窗口")
 async def assistance_desktop(auth: Auth, db: DB, task_id: TaskID, run_id: RunID, redis: Annotated[Redis, Depends(redis_getter)]):
     result = await AssistanceService(auth, db, redis).desktop(task_id, run_id)

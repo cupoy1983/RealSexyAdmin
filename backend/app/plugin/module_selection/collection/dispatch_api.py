@@ -9,9 +9,12 @@ from http.server import BaseHTTPRequestHandler
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from redis.exceptions import RedisError
 
 from app.plugin.infra.crawler.service_auth import ServiceAuthError, authenticate
 
+from .diagnostic_cache import read_cached_evidence
+from .diagnostics import read_archive
 from .dispatch_store import DispatchError
 from .schema import CollectionRequest
 
@@ -44,7 +47,7 @@ class DesktopFrame(BaseModel):
     data: str | None = Field(default=None, max_length=87384)
 
 
-def handler(store, registry, control=None):
+def handler(store, registry, control=None, diagnostics=None, redis=None):
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(10)
@@ -90,7 +93,7 @@ def handler(store, registry, control=None):
                         if not packet.data or not 0 < len(base64.b64decode(packet.data, validate=True)) <= 65536:
                             raise DispatchError(422, "invalid_desktop_frame")
                     return self.reply(200, control(owner, int(desktop[1]), packet.action, desktop[2], packet.data))
-                match = re.fullmatch(r"/v1/selection/batches/([1-9][0-9]{0,17})(/result|/ack|/reopen|/retry)?", self.path)
+                match = re.fullmatch(r"/v1/selection/batches/([1-9][0-9]{0,17})(/result|/ack|/reopen|/retry|/diagnostic)?", self.path)
                 if not match:
                     raise DispatchError(404, "not_found")
                 run_id, operation = int(match[1]), (self.command, match[2])
@@ -99,6 +102,15 @@ def handler(store, registry, control=None):
                     return self.reply(200, store.submit(owner, run_id, request.model_dump(mode="json")))
                 if operation == ("GET", None):
                     return self.reply(200, store.status(owner, run_id))
+                if operation == ("GET", "/diagnostic") and diagnostics is not None:
+                    task_id = store.task_id(owner, run_id)
+                    evidence = read_cached_evidence(redis, task_id, run_id) if redis is not None else None
+                    if evidence is None:
+                        progress = store.status(owner, run_id).get("progress") or {}
+                        reference = (progress.get("diagnostic_ref") or "").rsplit("/", 1)[-1]
+                        if not reference.startswith("redis-"):
+                            evidence = read_archive(diagnostics, task_id, run_id)
+                    return self.reply(200, evidence)
                 if operation == ("GET", "/result"):
                     return self.reply(200, store.result(owner, run_id))
                 if operation == ("POST", "/ack"):
@@ -116,7 +128,7 @@ def handler(store, registry, control=None):
                 return self.reply(error.status, message=str(error))
             except (ValueError, ValidationError, UnicodeError):
                 return self.reply(422, message="invalid_request")
-            except (OSError, sqlite3.Error):
+            except (OSError, sqlite3.Error, RedisError):
                 return self.reply(503, message="service_unavailable")
 
         do_GET = dispatch

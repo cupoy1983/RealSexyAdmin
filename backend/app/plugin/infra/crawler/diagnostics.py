@@ -53,22 +53,27 @@ async def capture_page_files(browser, directory, metadata):
     except Exception as failure:
         metadata["capture_errors"].append("html_" + type(failure).__name__)
     try:
-        page = getattr(browser, "page", browser if hasattr(browser, "screenshot") else None)
-        if page is not None:
-            image = await page.screenshot(type="png", full_page=False, timeout=5000, animations="disabled", mask=[page.locator(MASK_SELECTOR)])
-        else:
-            # Edge 诊断入口走原调试连接；不读取会话存储或请求头。
-            await browser.evaluate("""(() => {const s=document.createElement('style');s.id='selection-diagnostic-mask';s.textContent='input:not([type=hidden]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable],#nav-link-accountList{visibility:hidden!important}';document.head.append(s)})()""")
-            try:
-                response = await browser.command("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
-                image = base64.b64decode(response["data"])
-            finally:
-                await browser.evaluate("document.querySelector('#selection-diagnostic-mask')?.remove()")
-        if len(image) > MAX_IMAGE_BYTES:
-            raise ValueError("image_too_large")
+        image = await capture_page_png(browser)
         write_private_bytes(directory / "page.png", image)
     except Exception as failure:
         metadata["capture_errors"].append("screenshot_" + type(failure).__name__)
+
+
+async def capture_page_png(browser):
+    page = getattr(browser, "page", browser if hasattr(browser, "screenshot") else None)
+    if page is not None:
+        image = await page.screenshot(type="png", full_page=False, timeout=5000, animations="disabled", mask=[page.locator(MASK_SELECTOR)])
+    else:
+        # Edge 诊断入口走原调试连接；不读取会话存储或请求头。
+        await browser.evaluate("""(() => {const s=document.createElement('style');s.id='selection-diagnostic-mask';s.textContent='input:not([type=hidden]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable],#nav-link-accountList{visibility:hidden!important}';document.head.append(s)})()""")
+        try:
+            response = await browser.command("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
+            image = base64.b64decode(response["data"])
+        finally:
+            await browser.evaluate("document.querySelector('#selection-diagnostic-mask')?.remove()")
+    if len(image) > MAX_IMAGE_BYTES:
+        raise ValueError("image_too_large")
+    return image
 
 
 def write_manifest(directory):

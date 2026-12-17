@@ -93,6 +93,13 @@ export interface ResearchTask {
   runs?: ResearchRun[];
 }
 
+export interface BatchDiagnostic {
+  reference: string;
+  stage?: string;
+  captured_at?: string;
+  image?: string | null;
+}
+
 export interface AssistanceFrame {
   frame_id: string;
   image: string;
@@ -111,6 +118,11 @@ export type AssistanceStatus =
       resume_at?: number;
       reopen_required?: boolean;
       desktop_failed?: boolean;
+      code?: string;
+      retry_reason?: string | null;
+      failure_stage?: string | null;
+      diagnostic_ref?: string | null;
+      network_reopen?: boolean;
       verification_check?: { id: string; state: "pending" | "rejected" } | null;
       reload_supported?: boolean;
       message: string;
@@ -151,6 +163,11 @@ const ResearchAPI = {
   assistance(taskId: number, runId: number) {
     return request<ApiResponse<{ secret: AssistanceStatus | null }>>({
       url: `${RESEARCH_API_PATH}/${taskId}/runs/${runId}/assistance`,
+    });
+  },
+  diagnostic(taskId: number, runId: number) {
+    return request<ApiResponse<{ secret: BatchDiagnostic | null }>>({
+      url: RESEARCH_API_PATH + "/" + taskId + "/runs/" + runId + "/assistance/diagnostic",
     });
   },
   control(taskId: number, runId: number, data: AssistanceCommand) {

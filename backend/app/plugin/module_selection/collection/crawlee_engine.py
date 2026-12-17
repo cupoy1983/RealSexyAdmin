@@ -281,6 +281,7 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
     assistance = CURRENT_ASSISTANCE.get()
     reopen = checkpoint.reopen if checkpoint is not None else None
     target_url = reopen["url"] if reopen else entry_url(request)
+    network_reopen = reopen is not None and reopen["code"] == "navigation_timeout"
     assistance_budget = 1200 if assistance is not None else 0
     navigation_steps = request.max_pages + request.max_products + 4
     handler_budget = navigation_steps * (request.interval_seconds + 45) * 2 + assistance_budget
@@ -338,13 +339,17 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
 
     async def failed(context, error):
         result = navigation_failure(request, error, started, initial_navigation=not handler_started)
-        if store:
-            store.discard()
         page = getattr(context, 'page', None) or entry_page
         browser = PlaywrightPageBrowser(page, preloaded_url=entry_url(request)) if page is not None else None
         result.issues[0].diagnostic_ref = await capture_failure(
             browser, stage="browser", code=result.issues[0].code, message=result.issues[0].message, error=error,
         )
+        if network_reopen and not handler_started and page is not None and not page.is_closed():
+            if result.issues[0].diagnostic_ref:
+                checkpoint.data["diagnostic_ref"] = result.issues[0].diagnostic_ref
+            return await handle(context)
+        if store:
+            store.discard()
         return result
 
     retains_page = getattr(assistance, "live_desktop", False) is True
@@ -352,7 +357,7 @@ async def collect_with_crawlee(request: CollectionRequest, executable: str | Non
     result = await runner(
         target_url, handle, prepare=prepare, on_error=failed,
         options=BrowserJobOptions(executable=executable, storage_state=saved_session,
-            navigation_wait_until='commit', navigation_timeout_seconds=60,
+            navigation_wait_until='commit', navigation_timeout_seconds=20 if network_reopen else 60,
             handler_timeout_seconds=handler_budget + (MAX_VERIFICATION_RETRY_AFTER_SECONDS if assistance is not None else 0)),
         **({"wait_for_operator": True} if reopen else {}),
     )

@@ -5,6 +5,7 @@ import AssistancePanel from "./AssistancePanel.vue";
 
 const api = vi.hoisted(() => ({
   assistance: vi.fn(),
+  diagnostic: vi.fn(),
   control: vi.fn(),
   desktop: vi.fn(),
   desktopSocket: vi.fn(),
@@ -116,6 +117,41 @@ describe("采集端人工接管", () => {
       await button("打开实时接管").trigger("click");
       await flushPromises();
       expect(api.desktop.mock.calls).toEqual([[1, 2], [1, 2]]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("导航超时展示归档现场，人工可打开原批次排查", async () => {
+    api.assistance.mockResolvedValue({
+      data: { data: { secret: {
+        state: "retry_waiting",
+        retry_reason: "navigation_timeout",
+        network_reopen: true,
+        failure_stage: "browser",
+        diagnostic_ref: "task-1/run-2/fixture",
+        message: "采集中断，本批次等待自动重试。",
+      } } },
+    });
+    api.diagnostic.mockResolvedValue({ data: { data: { secret: {
+      image: "cG5n", reference: "task-1/run-2/fixture",
+    } } } });
+    api.desktop.mockResolvedValue({ data: { data: { secret: { window: "fixture", ticket: "fixture" } } } });
+    api.desktopSocket.mockReturnValue("wss://fixture.invalid");
+    const wrapper = open();
+    try {
+      await flushPromises();
+      const button = (label: string) => wrapper.findAll("button").find((item) => item.text() === label)!;
+      expect(wrapper.text()).toContain("浏览器初始导航");
+      expect(wrapper.text()).toContain("task-1/run-2/fixture");
+      await button("查看超时现场").trigger("click");
+      await flushPromises();
+      expect(wrapper.get("img").attributes("src")).toBe("data:image/png;base64,cG5n");
+      await button("打开实时排查").trigger("click");
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      expect(api.desktop).toHaveBeenCalledWith(1, 2);
+      expect(button("验证完成，继续采集").attributes("disabled")).toBeDefined();
     } finally {
       wrapper.unmount();
     }
