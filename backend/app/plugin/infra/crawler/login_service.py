@@ -25,6 +25,29 @@ from .session_api import SessionAPIError
 DEVICE = "chromium-desktop-zh-CN-v1"
 
 
+def success_markers(page, platform, site):
+    selectors = list(site["success_selectors"])
+    if platform == "dianxiaomi":
+        # Older mounted site registries only list the manual collection button.
+        auto = "button:has-text('采集并自动认领')"
+        if auto not in selectors:
+            selectors.append(auto)
+        return page.locator(", ".join(selectors)).filter(visible=True).first
+    return page.locator(", ".join(selectors)).first
+
+
+async def wait_for_success_marker(page, platform, site):
+    marker = success_markers(page, platform, site)
+    if platform != "dianxiaomi":
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(marker.wait_for(timeout=0), timeout=6)
+        return
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    with contextlib.suppress(PlaywrightTimeout):
+        await marker.wait_for(state="visible", timeout=10000)
+
+
 class LoginManager:
     def __init__(self, sites, directory):
         self.sites, self.directory = sites, Path(directory)
@@ -122,8 +145,10 @@ class LoginManager:
             if signal['state'] == 'access_denied':
                 return {'state': 'unknown', 'reason': signal['reason']}
             if target.hostname in site["success_hosts"]:
-                for selector in site["success_selectors"]:
-                    if await page.locator(selector).first.is_visible():
+                markers = ([success_markers(page, platform, site)] if platform == "dianxiaomi" else
+                           [page.locator(selector).first for selector in site["success_selectors"]])
+                for marker in markers:
+                    if await marker.is_visible():
                         return {"state": "valid", "reason": "verified"}
                 if reveal:
                     for selector in site.get("success_hover_selectors", []):
@@ -132,8 +157,8 @@ class LoginManager:
                             await asyncio.sleep(0.3)
                         except Exception:
                             pass
-                for selector in site["success_selectors"]:
-                    if await page.locator(selector).first.is_visible():
+                for marker in markers:
+                    if await marker.is_visible():
                         return {"state": "valid", "reason": "verified"}
             if target.hostname in site.get("login_hosts", []):
                 return {"state": "login_required", "reason": "login_redirect"}
@@ -150,11 +175,7 @@ class LoginManager:
         try:
             page = await self.context.new_page()
             await page.goto(site["check_url"], wait_until="domcontentloaded", timeout=15000)
-            try:
-                marker = page.locator(", ".join(site["success_selectors"])).first
-                await asyncio.wait_for(marker.wait_for(timeout=0), timeout=6)
-            except TimeoutError:
-                pass
+            await wait_for_success_marker(page, platform, site)
             actual = urlsplit(page.url)
             if (actual.scheme, actual.netloc, actual.path) != (address.scheme, address.netloc, address.path):
                 return {"state": "login_required", "reason": "login_redirect"}
@@ -199,6 +220,8 @@ class LoginManager:
                         await context.route("**/*", route)
                         page = await context.new_page()
                         await page.goto(site.get("check_url", site["url"]), wait_until="domcontentloaded", timeout=30000)
+                        if platform == "dianxiaomi":
+                            await wait_for_success_marker(page, platform, site)
                         result = await self.classify(context, platform, reveal=True, target_page=page)
                         if result['state'] == 'valid':
                             store.save_verified(await context.storage_state(indexed_db=True))

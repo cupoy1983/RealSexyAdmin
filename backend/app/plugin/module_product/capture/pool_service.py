@@ -139,12 +139,21 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
     title = str(snapshot.get("title") or "").strip()
     if not title:
         raise CustomException(msg="采集结果缺少商品名称")
-    sequence, code = await next_pool_code(db, category_code)
     snapshot = dict(snapshot)
     sku = dict(snapshot.get("sku") or {})
     variants = sku.get("variants") or [{}]
     if retained_skus is not None:
         variants = _retain_variants(variants, retained_skus)
+    from ..library.identity import register_product, sku_cost
+
+    missing = [
+        str(row.get("spec_key") or f"第 {index} 个规格")
+        for index, row in enumerate(variants, 1) if sku_cost(row.get("price"), snapshot) is None
+    ]
+    if missing:
+        raise CustomException(msg=f"1688 采集缺价：{'、'.join(missing[:5])}（共 {len(missing)} 个规格）"
+                                  "没有有效 SKU 价格或可用阶梯价，请重新采集")
+    sequence, code = await next_pool_code(db, category_code)
     sku["variants"] = [
         {**variant, "sku_code": f"{code}-{ordinal:02d}"}
         for ordinal, variant in enumerate(variants, start=1)
@@ -156,7 +165,6 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
         async with db.begin_nested():
             db.add(row)
             await db.flush()
-            from ..library.identity import register_product
             await register_product(db, row)
     except IntegrityError as exc:
         row = await db.scalar(existing.with_for_update())

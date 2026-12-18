@@ -10,7 +10,7 @@ from app.core.base_schema import AuthSchema
 from app.core.dependencies import AuthPermission, db_getter, redis_getter
 from app.core.router_class import OperationLogRoute
 
-from . import batch_service, listing
+from . import batch_service, category_mapping, listing
 
 
 # 沿用授权标识，已有管理员和运营配置在入口更名后继续生效。
@@ -33,6 +33,7 @@ class SkuSelection(BaseModel):
 
 
 class BatchInput(BaseModel):
+    regenerate: bool = Field(default=False, strict=True)
     source_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
     pool_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
     store_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=10)
@@ -55,7 +56,7 @@ async def options_controller(auth: ClaimAuth, db: Database, keyword: Annotated[s
 async def submit_controller(auth: ClaimAuth, db: Database, redis: Cache, data: BatchInput):
     return SuccessResponse(data=await batch_service.submit_batch(
         auth, db, data.source_ids, data.store_ids, data.request_key, data.pool_ids,
-        sku_selections=data.sku_selections, redis=redis,
+        sku_selections=data.sku_selections, redis=redis, regenerate=data.regenerate, background=True,
     ))
 
 
@@ -99,6 +100,12 @@ async def switch_controller(auth: ClaimAuth, data: SwitchInput):
     return SuccessResponse(data=await batch_service.set_switch(data.enabled))
 
 
+@ClaimRouter.post("/jobs/{job_id}/delete", response_model=ResponseSchema[dict])
+async def delete_controller(auth: ClaimAuth, job_id: Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")],
+                            selection: dict[str, str]):
+    return SuccessResponse(data=await batch_service.delete_job(job_id, selection))
+
+
 @ClaimRouter.get("/jobs/{job_id}/result", response_model=ResponseSchema[dict])
 async def result_controller(auth: ClaimAuth, db: Database, job_id: Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]):
     return SuccessResponse(data=await batch_service.batch_result(db, job_id))
@@ -117,3 +124,40 @@ async def login_progress_controller(auth: LoginAuth, operation_id: Annotated[str
 @LoginRouter.post("/{operation_id}/entry", response_model=ResponseSchema[dict])
 async def login_entry_controller(auth: LoginAuth, operation_id: Annotated[str, Path(min_length=1, max_length=64)]):
     return SuccessResponse(data=await batch_service.login_entry(operation_id))
+
+
+@ClaimRouter.get("/category-mappings", response_model=ResponseSchema[list])
+async def list_categories_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:category_mapping:query"]))], db: Database,
+    platform: category_mapping.Platform = "aliexpress_full",
+):
+    return SuccessResponse(data=await category_mapping.read_all(db, platform))
+
+
+@ClaimRouter.put("/category-mappings", response_model=ResponseSchema[dict])
+async def save_categories_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:category_mapping:update"]))], db: Database,
+    data: Annotated[list[category_mapping.Rule], Field(min_length=1, max_length=2000)],
+):
+    await category_mapping.save(db, data)
+    return SuccessResponse(data={"count": len(data)})
+
+
+@ClaimRouter.get("/category-catalog", response_model=ResponseSchema[dict])
+async def catalog_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:category_mapping:query"]))], db: Database,
+):
+    return SuccessResponse(data=await category_mapping.catalog_data(db))
+
+
+@ClaimRouter.post("/category-catalog/sync", response_model=ResponseSchema[dict])
+async def sync_catalog_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:category_mapping:update"]))],
+    db: Database, start: bool = False,
+):
+    result = await batch_service._collector_call("同步速卖通分类", lambda client: client.request(
+        "POST" if start else "GET", "dianxiaomi/category-catalog",
+    ))
+    if result["state"] == "done":
+        await category_mapping.apply_catalog(db, result["key"], result.pop("nodes"))
+    return SuccessResponse(data=result)

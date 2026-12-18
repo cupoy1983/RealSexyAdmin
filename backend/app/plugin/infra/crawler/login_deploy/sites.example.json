@@ -53,7 +53,7 @@
     "verify_check_url_on_confirm": true,
     "domains": ["dianxiaomi.com", "www.dianxiaomi.com"],
     "success_hosts": ["www.dianxiaomi.com"],
-    "success_selectors": ["a[href='/web/productCrawl/dataAcquisition']", "button:has-text('开始采集')"],
+    "success_selectors": ["a[href='/web/productCrawl/dataAcquisition']", "button:has-text('开始采集')", "button:has-text('采集并自动认领')"],
     "login_hosts": [],
     "challenge_selectors": [],
     "ttl_seconds": 43200

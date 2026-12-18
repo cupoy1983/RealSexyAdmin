@@ -93,3 +93,11 @@ def test_gallery_and_description_are_never_inferred_from_sku(tmp_path):
     assert not list((path / "详情").iterdir())
     assert (path / "SKU图/001.jpg").is_file()
     book.close()
+
+
+def test_incomplete_ai_output_does_not_replace_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "is_mount", lambda self: True)
+    (tmp_path / ".product-assets").touch()
+    prepared = {"listing": listing().model_dump(), "issues": [{"field": "规格名称2"}]}
+    assets.archive_batch(tmp_path, {"listings": {URL: prepared}})
+    assert not (tmp_path / "123").exists()

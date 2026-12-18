@@ -56,7 +56,7 @@ saved_by_sku_id = await library.batch_fill_source_spec_ids(db, [entry])
 | is_active、is_deleted、code_sync_status、code_sync_error、auto_purchase_allowed | 有效性、删除标志、同步状态、错误提示和本次查询的放行标志 |
 | skus[] | 每项含 product_sku_id、sku_code、sku_name、source_spec_name、source_sku_id、source_spec_id、original_price、weight_kg、image_url、is_active |
 
-外部 ID 按字符串处理。价格为人民币，重量为千克，内部返回 Decimal 或 None，不能把缺值当零。原始价来自首次保留的规格价格，不读人工维护成本。回填需要同时核对本地规格主键、1688 商品 ID 和 SKU ID。相同值幂等，冲突抛 CustomException，批量回填整批回滚。单次返回保存的 specId，批次返回规格主键到 specId 的字典。
+外部 ID 按字符串处理。价格为人民币，重量为千克，内部返回 Decimal 或 None，不能把缺值当零。原始价优先取首次保留的规格正价，不读人工维护成本。规格价为 0 或为空时，取同一商品快照中最高的有效阶梯单价，不按起订量排序。1688 采集返回后，规格自身无有效价格且没有有效阶梯价时，立即显示缺价规格并保留重新采集入口。缺价规格不能直接入库。删除缺价规格后只核对保留项。已有独立正价的规格无需阶梯价。历史商品仍无有效正价时按缺价处理。产品库明细、转入快麦、订单查询和店小秘从产品库取价共用此规则。新入库的规格同步写入该成本，历史数据在读取时计算，保留原始快照。回填需要同时核对本地规格主键、1688 商品 ID 和 SKU ID。相同值幂等，冲突抛 CustomException，批量回填整批回滚。单次返回保存的 specId，批次返回规格主键到 specId 的字典。
 
 ## 表结构
 

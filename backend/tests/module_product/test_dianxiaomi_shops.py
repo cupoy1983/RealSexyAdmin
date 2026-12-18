@@ -90,7 +90,7 @@ async def test_dianxiaomi_session_uses_its_own_collector(monkeypatch, state):
 async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monkeypatch):
     auth = SimpleNamespace(user=SimpleNamespace(id=1, is_superuser=True))
     engine = create_async_engine("sqlite+aiosqlite://")
-    request = AsyncMock(return_value={"state": "queued"})
+    request = AsyncMock(return_value={"matches": [], "state": "queued"})
 
     async def collector_call(_action, call):
         return await call(SimpleNamespace(request=request))
@@ -159,12 +159,32 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             ])
             assert prepared[url]["listing"]["power_supply"] == "电池供电"
             prepare_batch.assert_awaited_once_with(ordinary_user, db, {url: (1, False)}, {(1, False): ["TEST01-01"]}, redis=None)
-            request.assert_awaited_once_with(
+            request.assert_awaited_with(
                 "POST", "dianxiaomi/jobs", headers={"Idempotency-Key": "dx:2:test-batch"},
                 json={"source_urls": [url], "listings": prepared, "shops": [
                     {"platform": "aliexpress_full", "name": "测试店 A", "draft_name": "测试店 A"},
                 ]},
             )
+            import asyncio
+            release = asyncio.Event()
+
+            async def slow_render(*args, **kwargs):
+                await release.wait()
+                return prepared
+
+            monkeypatch.setattr(batch_service.listing, "snapshot_batch", AsyncMock(return_value=({}, {})))
+            monkeypatch.setattr(batch_service.listing, "render_batch", slow_render)
+            request.return_value["job_id"] = "a" * 32
+            result = await asyncio.wait_for(batch_service.submit_batch(
+                ordinary_user, db, [1], [1], "test-async", background=True
+            ), 2)
+            assert result["job_id"] == "a" * 32
+            assert request.await_args.kwargs["json"]["preparation"] == "reserve"
+            release.set()
+            await asyncio.gather(*batch_service._tasks)
+            delivery = request.await_args.kwargs["json"]
+            assert delivery["preparation"] == "ready" and delivery["job_id"] == result["job_id"]
+            assert delivery["batch"]["listings"] == prepared
             with pytest.raises(CustomException, match="请选择已启用店小秘采集"):
                 await batch_service.submit_batch(auth, db, [1], [5], "test-unmarked")
             with pytest.raises(CustomException, match="可用速卖通全托管店铺"):
@@ -174,7 +194,17 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
                 await batch_service.submit_batch(auth, db, [1], [1], "test-ambiguous")
             assert not (await service.update(1, StoreUpdateSchema(dianxiaomi_enabled=False))).dianxiaomi_enabled
             assert [shop["id"] for shop in await batch_service.eligible_shops(auth, db)] == [5]
-            assert request.await_count == 1
+            assert request.await_count == 5  # 同步路径两次，后台路径预检、登记、交付各一次
+            assert request.await_args_list[0].args == ("POST", "dianxiaomi/preflight")
+            request.return_value = {"matches": [dict(url=url, platform="aliexpress_full", name=(await batch_service.eligible_shops(auth, db))[0]["name"],
+                                                     busy=False, record="draft")]}
+            prepare_batch.reset_mock()
+            result = await batch_service.submit_batch(ordinary_user, db, [1], [5], "repeat")
+            assert not result["submitted"] and result["skipped"]
+            prepare_batch.assert_not_awaited()
+            prepared[url]["listing"]["title"] = "Updated"
+            await batch_service.submit_batch(ordinary_user, db, [1], [5], "update", regenerate=True)
+            assert request.await_args.kwargs["json"]["refresh_record_id"] == "draft"
             request.return_value = {"items": [{"source_url": url, "state": "existing"}]}
             assert (await batch_service.batch_result(db, "fixture"))["items"][0]["image"] == (
                 "https://cbu01.alicdn.com/img/ibank/test.jpg"
@@ -207,6 +237,14 @@ async def test_capture_pool_assigns_stable_codes_without_creating_an_erp_item(mo
                 await connection.run_sync(model.__table__.create)
         async with AsyncSession(engine) as db:
             retained = [{"source_sku_id": "100", "source_spec_name": "黑"}] if filter_skus else None
+            snapshot = pool_service.current_product.return_value["result"]
+            snapshot["price_tiers"] = [{"price": "0"}, {"price": None}]
+            snapshot["sku"]["variants"][0]["price"] = "0"
+            with pytest.raises(CustomException, match="1688 采集缺价：黑"):
+                await pool_service.save_product(None, db, url=url, category_code="fixture", retained_skus=retained)
+            snapshot["sku"]["variants"][0]["price"] = "2"
+            if not filter_skus:
+                snapshot["price_tiers"] = [{"price": "3"}]
             saved = await pool_service.save_product(None, db, url=url, category_code="fixture", retained_skus=retained)
             assert saved["code"] == "COLLECT-FIXTURE0001"
             repeated = await pool_service.save_product(None, db, url=url + "?tracking=yes", category_code="fixture")

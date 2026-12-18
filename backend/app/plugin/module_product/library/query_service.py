@@ -9,7 +9,7 @@ from app.core.exceptions import CustomException
 
 from ..capture.pool_model import CapturedProduct, CapturedSku, CodeOwner
 from ..mapping.model import SourceModel
-from .identity import source_key, weight
+from .identity import sku_cost, source_key, weight
 
 
 async def _lookup(db, codes, *, by_sku, lock):
@@ -39,7 +39,7 @@ async def _lookup(db, codes, *, by_sku, lock):
                 source_spec_name=s.source_spec_name,
                 source_sku_id=s.source_sku_id,
                 source_spec_id=s.source_spec_id,
-                original_price=s.original_price,
+                original_price=sku_cost(s.original_price, rows[s.product_id].snapshot),
                 image_url=s.image_url,
                 weight_kg=s.weight_kg,
                 is_active=s.is_active,

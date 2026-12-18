@@ -73,12 +73,12 @@
               开始采集
             </ElButton>
             <ElButton
-              v-if="job?.replayed && cacheHold > 0"
+              v-if="(job?.replayed && cacheHold > 0) || priceError"
               type="warning"
               :disabled="jobBusy"
               @click="handleRefresh"
             >
-              重新采集（{{ cacheHold }}）
+              重新采集<span v-if="cacheHold > 0">（{{ cacheHold }}）</span>
             </ElButton>
             <span class="hint" style="margin-left: 8px"
               >单条采集；采完在下面确认信息后发布到快麦。</span
@@ -90,6 +90,7 @@
           正在重新采集，下面先保留上次结果，新结果回来后会替换。
         </div>
 
+        <ElAlert v-if="priceError" type="error" :title="priceError" :closable="false" show-icon />
         <div v-if="jobError" class="hint" style="color: var(--el-color-danger)">{{ jobError }}</div>
 
         <ElDescriptions v-if="job" :column="2" size="small" border style="margin-top: 4px">
@@ -295,7 +296,7 @@
           v-if="jobResult && saveDestination === 'pool'"
           type="primary"
           :loading="poolBusy"
-          :disabled="saveOptionsLocked"
+          :disabled="saveOptionsLocked || jobBusy || !!priceError"
           @click="handleSavePool"
         >
           {{ poolSaved ? `已保存 ${poolSaved}` : "保存到采集产品库" }}
@@ -315,7 +316,7 @@
           v-if="jobResult && saveDestination === 'kuaimai' && canPublishToKuaimai"
           type="primary"
           :loading="publishBusy"
-          :disabled="saveOptionsLocked"
+          :disabled="saveOptionsLocked || jobBusy || !!priceError"
           style="margin-left: auto"
           @click="handlePublish"
         >
@@ -467,7 +468,16 @@ const JOB_STATE_TEXT: Record<string, string> = {
   needs_login: "需要登录",
   needs_verification: "需要验证",
 };
+const priceError = computed(() => {
+  if (!jobResult.value) return "";
+  const missing = publishSkus.value.filter((sku) => !(Number(sku.purchase_price) > 0));
+  if (!missing.length) return "";
+  const names = missing.slice(0, 5).map((sku) => sku.source_spec_name).join("、");
+  return `1688 采集缺价：${names}（共 ${missing.length} 个规格）没有有效 SKU 价格或可用阶梯价，请重新采集或移除缺价规格。`;
+});
+
 const jobStateText = computed(() => {
+  if (priceError.value && !jobBusy.value) return "采集缺价";
   // 复用上次结果：宽限期内先不宣布「采集完成」（倒计时只在按钮上，不在这一格重复）
   if (cacheHold.value > 0 && job.value?.state === "succeeded") {
     return "复用上次结果";
@@ -498,7 +508,7 @@ function fillPublish(result: CaptureJobResult) {
       source_sku_id: String(variant.source_sku_id || ""),
       source_spec_name: variant.spec_key || "默认",
       sku_pic_path: captureSpecImage(result.sku, variant.spec_key || ""),
-      purchase_price: maxTier ?? (Number.isFinite(price) && price > 0 ? price : undefined),
+      purchase_price: Number.isFinite(price) && price > 0 ? price : maxTier,
       weight: toKg(variant.weight_raw, variant.weight_unit),
     };
   });
@@ -516,7 +526,7 @@ function fillPublish(result: CaptureJobResult) {
     .map((row) => row.purchase_price)
     .filter((price): price is number => typeof price === "number");
   publishForm.title = result.title ?? "";
-  publishForm.purchase_price = maxTier ?? (skuPrices.length ? Math.max(...skuPrices) : undefined);
+  publishForm.purchase_price = skuPrices.length ? Math.max(...skuPrices) : undefined;
   publishForm.weight = toKg(result.weight_raw, result.weight_unit);
   publishSkus.value = rows;
 }
@@ -996,7 +1006,7 @@ async function submitClaim() {
   if (!pending || claimBusy.value) return;
   claimBusy.value = true;
   try {
-    await DianxiaomiAPI.enqueue(
+    const { data: { data: result } } = await DianxiaomiAPI.enqueue(
       pending.pool ? [] : [pending.id],
       pending.storeIds,
       pending.key,
@@ -1005,7 +1015,8 @@ async function submitClaim() {
     );
     if (pendingClaim.value !== pending) return;
     pendingClaim.value = undefined;
-    ElMessage.success("已加入店小秘工作流");
+    if (result.submitted) ElMessage.success("已加入店小秘工作流");
+    if (result.skipped.length) ElMessage.info("已跳过 " + result.skipped.join("；"));
     if (poolSaved.value) close(false);
   } catch {
     ElMessage.warning("商品已保存，店小秘入队待确认，可点击重试");
@@ -1058,6 +1069,7 @@ async function startClaim(id: number | undefined, pool: boolean) {
 }
 
 async function handleSavePool() {
+  if (jobBusy.value || priceError.value) return;
   if (saveDestination.value !== "pool" || saveOptionsLocked.value || !canSaveWithClaim()) return;
   const retainedSkus = publishSkus.value.map(({ source_sku_id, source_spec_name }) => ({
     source_sku_id,
@@ -1093,6 +1105,7 @@ async function handleSavePool() {
 
 /** 采集结果人工确认后，一次调商品档案的新增接口发布到快麦（不落草稿表）。 */
 async function handlePublish() {
+  if (jobBusy.value || priceError.value) return;
   if (saveDestination.value !== "kuaimai" || !canPublishToKuaimai.value || saveOptionsLocked.value || !canSaveWithClaim()) return;
   const kept = publishSkus.value;
   if (!publishForm.seller_cat_cid) {

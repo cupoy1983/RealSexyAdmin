@@ -27,7 +27,7 @@ async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkey
     engine = create_async_engine("sqlite+aiosqlite://")
     source_url = "https://detail.1688.com/offer/12345.html"
     snapshot = {
-        "source_id": "12345", "title": "测试商品", "images": ["https://example.com/main.jpg"],
+        "source_id": "12345", "title": "测试商品", "price_tiers": [{"price": "2"}], "images": ["https://example.com/main.jpg"],
         "sku": {
             "properties": [{"values": [{"name": "白", "imageUrl": "//example.com/white.jpg"}]}],
             "variants": [

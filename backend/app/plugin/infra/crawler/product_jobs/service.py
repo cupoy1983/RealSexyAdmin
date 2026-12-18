@@ -46,7 +46,8 @@ class JobRunner:
             await asyncio.to_thread(archive_batch, Path(archive), job["request"])
         try:
             if self.gate:await self.gate.navigate()
-            result=await asyncio.wait_for(self.adapter(job['request'],identifier),timeout=self.timeout)
+            timeout = self.timeout(job["request"]) if callable(self.timeout) else self.timeout
+            result=await asyncio.wait_for(self.adapter(job['request'],identifier),timeout=timeout)
             self.store.finish(identifier,'succeeded',result=result)
             if self.results_dir:
                 try:
@@ -117,6 +118,8 @@ async def main():
     registry=os.environ['COLLECTOR_CLIENT_REGISTRY']
     claim_queue = None
     claim_shops = None
+    category_sync = None
+    verify_delete = None
     tasks = []
     loop = asyncio.get_running_loop()
     if os.getenv("COLLECTOR_DIANXIAOMI_ENABLED") == "1":
@@ -126,6 +129,10 @@ async def main():
         claim_queue.recover()
         auth_dir = os.environ.get("COLLECTOR_AUTH_DIR", "/auth")
         executable = os.environ.get("COLLECTOR_CHROME", "/opt/google/chrome/chrome")
+        from .dianxiaomi_delete import verify
+        verify_delete = partial(verify, auth_dir=auth_dir, executable=executable)
+        from .category_catalog import CategorySync
+        category_sync = CategorySync(session_store(auth_dir))
         catalog = ClaimShopCatalog(session_store(auth_dir), partial(list_claim_shops, executable=executable))
 
         def claim_shops():
@@ -138,9 +145,11 @@ async def main():
 
         claim_runner = JobRunner(claim_queue, partial(
             collect_and_claim, auth_dir=auth_dir, executable=executable,
-        ), timeout=585)
+            report=claim_queue.report,
+        ), timeout=None)
         tasks.append(asyncio.create_task(claim_runner.serve()))
-    server=ThreadingHTTPServer(('0.0.0.0',8090),handler(store,registry,claim_queue,claim_shops));server.daemon_threads=True
+    bind_host = '127.0.0.1' if os.environ.get('COLLECTOR_WSL_HOST_NETWORK') == '1' else '0.0.0.0'
+    server=ThreadingHTTPServer((bind_host,8090),handler(store,registry,claim_queue,claim_shops,category_sync,verify_delete));server.daemon_threads=True
     threading.Thread(target=server.serve_forever,daemon=True).start()
     runner=JobRunner(store,adapter,gate=gate,results_dir=os.environ.get('COLLECTOR_RESULT_DIR','/data/product-results'),diagnostics_dir=root/'diagnostics')
     tasks.append(asyncio.create_task(runner.serve()))

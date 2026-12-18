@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from app.plugin.module_product.dianxiaomi_workflow import LISTING_BATCH_BYTES
 from .schema import JobError, JobRequest, ProductReference, ProductTitleRequest
-from .dianxiaomi_queue import ClaimBatch, ClaimSwitch
+from .dianxiaomi_queue import ClaimBatch, ClaimSwitch, Preparation
 
 
 def authenticate(path, header):
@@ -23,7 +23,7 @@ def authenticate(path, header):
         raise JobError(401, "unauthorized") from None
 
 
-def handler(store, registry, claim_queue=None, claim_shops=None):
+def handler(store, registry, claim_queue=None, claim_shops=None, category_sync=None, verify_delete=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -91,20 +91,43 @@ def handler(store, registry, claim_queue=None, claim_shops=None):
 
         def dispatch_claim(self, owner, path):
             prefix = "/v1/dianxiaomi/"
+            if category_sync and path == prefix + "category-catalog" and self.command in ("GET", "POST"):
+                return self.reply(200, category_sync(self.command == "POST"))
             if self.command == "GET" and path == prefix + "queue":
                 return self.reply(200, claim_queue.overview(owner))
             if self.command == "GET" and path == prefix + "shops" and claim_shops is not None:
                 return self.reply(200, claim_shops())
             match = re.fullmatch(prefix + r"jobs/([a-f0-9]{32})(/result)?", path)
+            deletion = re.fullmatch(prefix + r"jobs/([a-f0-9]{32})/delete", path)
+            if self.command == "POST" and deletion and verify_delete:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise JobError(422, "invalid_request")
+                data = json.loads(self.rfile.read(size))
+                if data == {"scope": "batch"}:
+                    selection = None
+                elif isinstance(data, dict) and set(data) == {"source_url", "platform", "name"} and all(
+                    isinstance(v, str) and v for v in data.values()
+                ):
+                    selection = data["source_url"], data["platform"], data["name"]
+                else:
+                    raise JobError(422, "invalid_request")
+                try:
+                    claim_queue.delete_verified(owner, deletion[1], selection, verify_delete)
+                except ValueError as exc:
+                    return self.reply(200, {"blocked": str(exc)})
+                return self.reply(200, claim_queue.overview(owner))
             if self.command == "GET" and match:
                 return self.reply(200, claim_queue.get(owner, match[1], result=bool(match[2])))
-            if self.command != "POST" or path not in {prefix + "jobs", prefix + "switch"}:
+            if self.command != "POST" or path not in {prefix + "jobs", prefix + "switch", prefix + "preflight"}:
                 raise JobError(404, "not_found")
             size = int(self.headers.get("Content-Length", "0"))
-            limit = LISTING_BATCH_BYTES if path == prefix + "jobs" else 8192
+            limit = 8192 if path == prefix + "switch" else LISTING_BATCH_BYTES
             if not 0 < size <= limit or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 raise JobError(422, "invalid_request")
             body = self.rfile.read(size)
+            if path == prefix + "preflight":
+                return self.reply(200, claim_queue.preflight(owner, ClaimBatch.model_validate_json(body)))
             if path == prefix + "switch":
                 enabled = ClaimSwitch.model_validate_json(body).enabled
                 claim_queue.set_enabled(enabled)
@@ -112,10 +135,24 @@ def handler(store, registry, claim_queue=None, claim_shops=None):
             key = self.headers.get("Idempotency-Key", "")
             if not re.fullmatch(r"[A-Za-z0-9_.:-]{8,128}", key):
                 raise JobError(422, "invalid_idempotency_key")
-            request = ClaimBatch.model_validate_json(body).model_dump(mode="json", exclude_none=True)
-            job, replayed = claim_queue.submit(owner, key, request)
+            payload = json.loads(body)
+            stage = Preparation.model_validate(payload) if isinstance(payload, dict) and "preparation" in payload else None
+            request = (stage.batch if stage else ClaimBatch.model_validate(payload)).model_dump(mode="json", exclude_none=True)
+            action = stage.preparation if stage else None
+            if action == "reserve":
+                if "listings" in request:
+                    raise JobError(422, "invalid_preparation")
+                request["preparing"] = True
+                if refresh := stage.refresh:
+                    request["refresh_record_id"] = refresh
+            elif action:
+                return self.reply(200, claim_queue.update_preparation(
+                    owner, key, stage.job_id, request, action
+                ))
+            job, replayed = claim_queue.submit(owner, key, request, check_new=claim_queue.check_new_submission)
             return self.reply(200 if replayed else 202, {**job, "replayed": replayed})
 
+        do_DELETE = dispatch
         do_GET = dispatch
         do_POST = dispatch
     return Handler

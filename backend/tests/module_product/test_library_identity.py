@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from app.core.exceptions import CustomException
 from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel
 from app.plugin.module_product.capture.pool_model import CapturedProduct, CapturedSku, CodeOwner
+from app.plugin.module_product.dianxiaomi.model import CategoryCatalog, CategoryMapping
 from app.plugin.module_product.library import code_sync, service
 from app.plugin.module_product.library import query_service as q
 from app.plugin.module_product.library.identity import register_product
@@ -35,7 +36,8 @@ async def db():
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
         async with engine.begin() as conn:
-            for model in (CapturedProduct, CapturedSku, CodeOwner, ItemModel, ItemSkuModel, SourceModel, MirrorModel):
+            for model in (CapturedProduct, CapturedSku, CodeOwner, ItemModel, ItemSkuModel, SourceModel, MirrorModel,
+                          CategoryCatalog, CategoryMapping):
                 await conn.run_sync(model.__table__.create)
         async with AsyncSession(engine, expire_on_commit=False) as session:
             for index, code in enumerate(["A", "B"], 1):
@@ -151,3 +153,28 @@ async def test_spec_only_rename_and_external_drift(db):
     await detect_archive_drift(db, {100: "Z"}, {100: {1001: "CUSTOM"}})
     with pytest.raises(CustomException):
         await q.require_purchase_sku(db, "A-01")
+
+
+@pytest.mark.asyncio
+async def test_max_tier_only_for_missing_or_zero_cost(db, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.plugin.module_product.dianxiaomi import listing
+    from app.plugin.module_product.library.identity import sku_cost
+
+    data = snapshot("C")
+    data["price_tiers"] = [{"price": value} for value in ("9", "0", "15.50", None, "NaN", "12")]
+    data["sku"]["variants"].append(dict(sku_code="C-03", spec_key="灰", price="0.00"))
+    product = CapturedProduct(source_id="3", source_url="test", title="样品", category_code="X",
+                              sequence=3, code="C", snapshot=data)
+    db.add(product)
+    await db.flush()
+    await register_product(db, product)
+    assert [v["cost"] for v in (await service.detail(db, product.id))["variants"]] == [1.25, 15.5, 15.5]
+    assert [s["original_price"] for s in (await q.get_by_product_code(db, "C"))["skus"]] == [
+        Decimal("1.25"), Decimal("15.50"), Decimal("15.50")]
+    monkeypatch.setattr(listing, "formal_product", AsyncMock(return_value=None))
+    monkeypatch.setattr(listing, "listing_source_snapshot", AsyncMock(return_value=data))
+    facts = await listing.listing_facts(None, db, product.id, True)
+    assert [Decimal(x["supply_price_cny"]) for x in facts[1]] == [Decimal("31.25"), Decimal("45.50"), Decimal("45.50")]
+    assert data["sku"]["variants"][2]["price"] == "0.00"
+    assert sku_cost(0, {"price_tiers": [{"price": "-1"}, {"price": "0"}]}) is None

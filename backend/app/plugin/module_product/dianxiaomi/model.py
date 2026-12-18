@@ -1,4 +1,4 @@
-from sqlalchemy import Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -19,3 +19,23 @@ class DianxiaomiShopMapping(MappedBase):
     platform: Mapped[str] = mapped_column(String(32), nullable=False)
     target_shop_name: Mapped[str] = mapped_column(String(128), nullable=False)
     draft_shop_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+
+class CategoryMapping(MappedBase):
+    __tablename__ = "epc_platform_category_mapping"
+    __table_args__ = (UniqueConstraint("platform", "category_code", "leaf_id", name="uk_epc_category_leaf"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category_code: Mapped[str] = mapped_column(String(64))
+    platform: Mapped[str] = mapped_column(String(32))
+    path: Mapped[str] = mapped_column(String(512))
+    leaf_id: Mapped[str] = mapped_column(String(64))
+    enabled: Mapped[bool] = mapped_column(Boolean)
+
+
+class CategoryCatalog(MappedBase):
+    __tablename__ = "epc_platform_category_catalog"
+
+    platform: Mapped[str] = mapped_column(String(32), primary_key=True)
+    sync_key: Mapped[str] = mapped_column(String(32))
+    nodes: Mapped[dict] = mapped_column(JSON)

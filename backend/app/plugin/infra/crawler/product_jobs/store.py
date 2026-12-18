@@ -57,7 +57,7 @@ class JobStore:
     def same_request(self, existing, requested):
         return existing == requested
 
-    def submit(self, owner, key, request, *, reuse_current=False):
+    def submit(self, owner, key, request, *, reuse_current=False, check_new=None):
         request = {**request, 'save_mode': request.get('save_mode', 'overwrite')}
         body = json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         fingerprint = hashlib.sha256(body.encode()).hexdigest()
@@ -75,6 +75,8 @@ class JobStore:
                 return self.metadata(current, db=db, include_result=True), True
             if old:
                 return self.metadata(old, db=db, include_result=reuse_current), True
+            if check_new is not None:
+                check_new(db, owner, request)
             if db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0] >= self.capacity:
                 raise JobError(429, "queue_full")
             identifier = uuid4().hex

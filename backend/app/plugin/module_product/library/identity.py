@@ -23,6 +23,18 @@ def decimal_value(value):
         return None
 
 
+def sku_cost(price, snapshot):
+    """保留规格正价，零价或空价取同一商品最高有效阶梯单价。"""
+    value = decimal_value(price)
+    if value:
+        return value
+    if value is None and price is not None and str(price).strip():
+        return None
+    tiers = snapshot.get("price_tiers") or []
+    prices = (decimal_value(t.get("price")) for t in tiers if isinstance(t, dict))
+    return max((p for p in prices if p), default=None)
+
+
 def weight(record):
     if "library_weight" in record:
         return decimal_value(record["library_weight"])
@@ -33,7 +45,8 @@ def weight(record):
     return None
 
 
-def sku_values(sku, row, index):
+def sku_values(snapshot, row, index):
+    sku = snapshot["sku"]
     name = row.get("spec_key") or "默认"
     return dict(
         sku_code=row["sku_code"],
@@ -43,7 +56,7 @@ def sku_values(sku, row, index):
         sku_name=(row.get("library_name") or name)[:256],
         image_url=capture_spec_image(sku, name) or row.get("image"),
         weight_kg=weight(row),
-        original_price=decimal_value(row.get("price")),
+        original_price=sku_cost(row.get("price"), snapshot),
         sort_order=index,
         is_active=row.get("is_active", True),
     )
@@ -51,7 +64,7 @@ def sku_values(sku, row, index):
 
 async def register_product(db, product):
     sku = product.snapshot["sku"]
-    rows = [CapturedSku(product_id=product.id, **sku_values(sku, raw, i)) for i, raw in enumerate(sku["variants"], 1)]
+    rows = [CapturedSku(product_id=product.id, **sku_values(product.snapshot, raw, i)) for i, raw in enumerate(sku["variants"], 1)]
     db.add_all(rows)
     await db.flush()
     await claim_codes(db, product, [(product.code, None), *((s.sku_code, s.id) for s in rows)])

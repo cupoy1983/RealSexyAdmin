@@ -88,6 +88,11 @@ def _http_message(exc: httpx.HTTPStatusError, action: str) -> str:
     if code in (401, 403):
         return "采集服务鉴权失败：请检查服务密钥"
     if code == 409:
+        try:
+            if exc.response.json().get("msg") == "claim_already_exists":
+                return "同一商品和店铺已有本机批次，请刷新队列查看"
+        except (ValueError, AttributeError):
+            pass
         return f"{action}未执行：collector 正忙，或该请求已提交过且内容不同，请稍后再试"
     if code == 429:
         return f"{action}排队已满，请稍后再试"

@@ -54,6 +54,7 @@
               @change="(checked) => togglePlatform(group.selectableIds, checked === true)"
             >
               {{ group.label }}
+              <span v-if="group.selectableIds.length">（全选 {{ group.selectableIds.length }} 家）</span>
               <span v-if="group.platform === 'coupang' && !group.selectableIds.length">（待发布开发中）</span>
             </ElCheckbox>
             <ElCheckboxGroup
@@ -159,11 +160,16 @@
       </ElSpace>
     </div>
     <ElDescriptions v-if="listing" :title="`刊登资料 · ${listingSourceCode}`" :column="1" border>
-      <ElDescriptionsItem label="英文标题">{{ listing.title }}</ElDescriptionsItem>
-      <ElDescriptionsItem label="英文详情">{{ listing.description }}</ElDescriptionsItem>
+      <ElDescriptionsItem v-if="Object.keys(listing.validation_issues ?? {}).length" label="资料校验异常">
+        <div v-for="(reason, field) in listing.validation_issues" :key="field">
+          {{ field }} · {{ reason }}
+        </div>
+      </ElDescriptionsItem>
+      <ElDescriptionsItem label="英文标题">{{ listing.title || "未生成" }}</ElDescriptionsItem>
+      <ElDescriptionsItem label="英文详情">{{ listing.description || "未生成" }}</ElDescriptionsItem>
       <ElDescriptionsItem label="规格与供货价">
         <div v-for="sku in listing.variants" :key="sku.sku_code">
-          {{ displaySkuCode(sku.sku_code) }} · {{ sku.name }} · {{ sku.supply_price_cny ?? "缺少成本" }}
+          {{ displaySkuCode(sku.sku_code) }} · {{ sku.name || "未生成英文规格名" }} · {{ sku.supply_price_cny ?? "缺少成本" }}
           <span v-if="sku.supply_price_cny !== null"> 元</span>
           <span v-if="sku.stock === null"> · 库存未知</span>
           <span v-else-if="sku.stock === 0"> · 缺货，跳过刊登</span>
@@ -189,15 +195,10 @@
       </ElDescriptionsItem>
     </ElDescriptions>
 
+    <div v-if="storeIds.length" role="status" class="selected-stores">
+      本次提交 {{ storeIds.length }} 家店铺：{{ selectedShopNames.join("、") }}
+    </div>
     <ElSpace wrap class="workflow-actions">
-      <ElButton
-        type="primary"
-        :loading="submitting"
-        :disabled="(!sourceIds.length && !poolIds.length) || !storeIds.length || loading || variantsLoading"
-        @click="submit"
-      >
-        加入工作流
-      </ElButton>
       <ElSwitch
         :model-value="queue?.enabled ?? false"
         :disabled="!queue || switching"
@@ -205,13 +206,29 @@
         active-text="执行开关"
         @change="changeSwitch"
       />
-      <ElButton :loading="queueLoading" @click="loadQueue">刷新队列</ElButton>
+      <ElButton
+        type="primary"
+        :loading="submitting"
+        :disabled="(!sourceIds.length && !poolIds.length) || !storeIds.length || loading || variantsLoading"
+        @click="submit(false)"
+      >
+        采集
+      </ElButton>
+      <ElButton :loading="queueLoading" @click="loadQueue">刷新</ElButton>
+      <ElButton
+        :disabled="submitting || sourceIds.length + poolIds.length !== 1 || storeIds.length !== 1 || loading || variantsLoading"
+        @click="submit(true)"
+      >
+        更新档案
+      </ElButton>
     </ElSpace>
     <ElAlert v-if="queueError" :title="queueError" type="warning" :closable="false" />
     <ElTable
       class="batch-table"
       :data="queue?.jobs ?? []"
       row-key="job_id"
+      :row-class-name="batchRowClass"
+      @row-click="toggleBatchRow"
       :expand-row-keys="expandedJobId ? [expandedJobId] : []"
       :max-height="expandedJobId ? 520 : 220"
       empty-text="暂无工作流批次"
@@ -243,11 +260,17 @@
               <ElTableColumn label="处理结果" min-width="120" align="center">
                 <template #default="{ row }">{{ resultLabels[row.state] ?? row.state }}</template>
               </ElTableColumn>
-              <ElTableColumn label="未填写项与原因" min-width="230" align="center">
+              <ElTableColumn label="未填写项与原因" min-width="290" align="center">
                 <template #default="{ row }">
-                  <div v-for="(issue, index) in row.issues ?? []" :key="index">
-                    {{ [issue.sku, issue.field, issue.message || "未提供具体原因"].filter(Boolean).join(" · ") }}
+                  <div v-for="(issue, index) in visibleIssues(row as ClaimItem)" :key="index">
+                    {{ [issue.sku, issue.field, issueReason(issue.message)].filter(Boolean).join(" · ") }}
                   </div>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn v-if="batch.can_delete" label="操作" width="96" fixed="right" align="center">
+                <template #default="{ row }">
+                  <ElButton link type="danger" :disabled="!!deletingId || switching || queueLoading"
+                    @click.stop="deleteVerified(batch.job_id, row as ClaimItem)">删除单项</ElButton>
                 </template>
               </ElTableColumn>
             </ElTable>
@@ -266,14 +289,21 @@
       <ElTableColumn label="目标" min-width="94" align="center">
         <template #default="{ row }">{{ row.to_pending ? "待发布" : "采集箱" }}</template>
       </ElTableColumn>
-      <ElTableColumn label="状态" width="104" align="center">
-        <template #default="{ row }">{{ jobLabels[row.state] ?? row.state }}</template>
+      <ElTableColumn label="状态" width="194" align="center">
+        <template #default="{ row }">{{ row.progress ?? jobLabels[row.state] ?? row.state }}</template>
       </ElTableColumn>
       <ElTableColumn label="操作" min-width="112" align="center">
         <template #default="{ row }">
-          <ElButton v-if="row.state === 'succeeded'" link :aria-expanded="expandedJobId === row.job_id" @click="toggleResults(row.job_id)">
+          <ElButton v-if="row.state === 'succeeded'" link :aria-expanded="expandedJobId === row.job_id" @click.stop="toggleResults(row.job_id)">
             {{ expandedJobId === row.job_id ? "收起结果" : "查看结果" }}
           </ElButton>
+          <ElButton
+            v-if="row.can_delete"
+            link type="danger"
+            :loading="deletingId === row.job_id"
+            :disabled="!!deletingId || switching || queueLoading"
+            @click.stop="deleteVerified(row.job_id)"
+          >删除批次</ElButton>
         </template>
       </ElTableColumn>
     </ElTable>
@@ -283,12 +313,13 @@
 <script setup lang="ts">
 import ListingPowerSelect from "./ListingPowerSelect.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import type { CaptureSessionStatus } from "@/api/module_product/capture";
 import DianxiaomiAPI, {
   type AliexpressListing,
   type ClaimItem,
   type ClaimOptions,
+  type ClaimJob,
   type ClaimQueue,
 } from "@/api/module_product/dianxiaomi";
 
@@ -298,6 +329,9 @@ const options = ref<ClaimOptions>({ sources: [], shops: [] });
 const sourceIds = ref<number[]>([]);
 const poolIds = ref<number[]>([]);
 const storeIds = ref<number[]>([]);
+const selectedShopNames = computed(() =>
+  options.value.shops.filter((shop) => storeIds.value.includes(shop.id)).map((shop) => shop.name)
+);
 type ShopPlatform = ClaimOptions["shops"][number]["platform"];
 const shopPlatforms = [
   { platform: "aliexpress_full", label: "速卖通全托管" },
@@ -329,6 +363,7 @@ let skuRequest = 0;
 const submitting = ref(false);
 const switching = ref(false);
 const queueLoading = ref(false);
+const deletingId = ref("");
 const loginBusy = ref(false);
 const session = ref<CaptureSessionStatus>();
 const sessionLoading = ref(false);
@@ -386,6 +421,7 @@ const resultLabels: Record<string, string> = {
   check_required: "待回查",
   pending: "已回查待发布",
   pending_existing: "已有待发布记录",
+  online_existing: "已存在，已跳过",
   missing_fields: "待补资料",
 };
 let retryKey: { signature: string; id: string } | undefined;
@@ -482,6 +518,21 @@ async function saveSkuSelection(preview = false) {
   }
 }
 
+function visibleIssues(row: ClaimItem) {
+  return (row.issues ?? []).filter(
+    (issue) =>
+      issue.field !== "包装尺寸" ||
+      issue.message !== "来源未提供长宽高，草稿使用 999×999×999 占位，发布前须核实替换"
+  );
+}
+
+function issueReason(message?: string | null) {
+  if (message === "刊登 AI 已返回结果，但资料格式未通过校验，请重新生成") {
+    return "OA 校验 AI 返回资料时未通过，旧版未记录具体字段。";
+  }
+  return message || "该记录未提供具体原因";
+}
+
 function formatPackage(info: AliexpressListing["variants"][number]["package"]) {
   const size = [info.length_cm, info.width_cm, info.height_cm].map((value) => value ?? "缺");
   return `${info.weight_kg ? `${info.weight_kg} kg` : "缺少包装重量"} / ${size.join(" × ")} cm`;
@@ -530,8 +581,40 @@ async function loadOptions() {
   }
 }
 
+async function deleteVerified(id: string, item?: ClaimItem) {
+  if (deletingId.value) return;
+  try {
+    await ElMessageBox.confirm(
+      `确认删除${item ? offerId(item.source_url) + " · " + item.shop.shop_id : "整批 " + id.slice(0, 8)}？核实全部所选项均不存在后，清除本机记录和对应去重限制。不会删除店小秘商品。`,
+      item ? "删除单项" : "删除批次",
+      { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" }
+    );
+  } catch {
+    return;
+  }
+  if (deletingId.value || !queue.value?.jobs.some(job => job.job_id === id && job.can_delete)) return;
+  deletingId.value = id;
+  try {
+    queue.value = (await DianxiaomiAPI.deleteVerified(id, item)).data.data;
+    if (expandedJobId.value === id) {
+      ++resultRequest;
+      resultsLoading.value = false;
+      expandedJobId.value = undefined;
+      results.value = [];
+      if (item && queue.value.jobs.some(job => job.job_id === id)) await toggleResults(id);
+    }
+    ElMessage.success(item ? "已删除单项" : "已删除批次");
+  } catch {
+    // HTTP 拦截器已提示核实失败，避免同一错误再次进入 Vue 全局异常处理。
+    return;
+  } finally {
+    deletingId.value = "";
+    await loadQueue();
+  }
+}
+
 async function loadQueue() {
-  if (queueLoading.value || switching.value) return;
+  if (queueLoading.value || switching.value || deletingId.value) return;
   queueLoading.value = true;
   try {
     queue.value = (await DianxiaomiAPI.queue()).data.data;
@@ -544,7 +627,7 @@ async function loadQueue() {
   }
 }
 
-async function submit() {
+async function submit(regenerate: boolean) {
   const sourceCount = sourceIds.value.length + poolIds.value.length;
   if (submitting.value || !sourceCount || !storeIds.value.length) return;
   if (sourceCount > 30 || storeIds.value.length > 10) {
@@ -564,6 +647,9 @@ async function submit() {
   const signature = JSON.stringify([sources, pools, stores, rows.map((row) => [choices[skuKey(row)], powerChoices.value[skuKey(row)]])]);
   submitting.value = true;
   try {
+    if (regenerate) {
+      await ElMessageBox.confirm("将重新生成刊登资料并覆盖该店铺的原待发布草稿，不会发布。", "更新档案");
+    }
     const selections = [];
     for (let i = 0; i < rows.length; i += 4) {
       const group = await Promise.all(rows.slice(i, i + 4).map(async (row) => {
@@ -590,16 +676,24 @@ async function submit() {
     if (variantsLoading.value || signature !== JSON.stringify([
       sourceIds.value, poolIds.value, storeIds.value, rows.map((row) => [choices[skuKey(row)], powerChoices.value[skuKey(row)]]),
     ])) {
-      ElMessage.warning("选择已变化，请重新加入工作流");
+      ElMessage.warning("选择已变化，请重新采集");
       return;
     }
-    const requestSignature = JSON.stringify([sources, pools, stores, selections]);
+    const requestSignature = JSON.stringify([sources, pools, stores, selections, regenerate]);
     if (retryKey?.signature !== requestSignature) {
       retryKey = { signature: requestSignature, id: crypto.randomUUID() };
     }
-    await DianxiaomiAPI.enqueue(sources, stores, retryKey.id, pools, selections);
+    const { data: { data: result } } = await DianxiaomiAPI.enqueue(
+      sources, stores, retryKey.id, pools, selections, regenerate
+    );
     retryKey = undefined;
-    ElMessage.success("已加入店小秘工作流");
+    if (result.submitted) {
+      if (choices === skuSelections.value) storeIds.value = [];
+      ElMessage.success(`${regenerate ? "原草稿更新" : "店小秘任务"}已入队，共 ${result.submitted} 个批次，首批 ${result.job_id?.slice(0, 8)}`);
+    }
+    if (result.skipped.length) {
+      ElMessage.info(`已跳过 ${result.skipped.length} 项，${result.skipped.slice(0, 3).join("；")}`);
+    }
     await loadQueue();
   } catch {
     // 相同选择重试时复用请求标识，防止超时后重复排队。
@@ -618,6 +712,14 @@ async function changeSwitch(enabled: boolean | string | number) {
   } finally {
     switching.value = false;
   }
+}
+
+function batchRowClass({ row }: { row: ClaimJob }) {
+  return row.state === "succeeded" ? "batch-result-row" : "";
+}
+
+function toggleBatchRow(row: ClaimJob) {
+  if (row.state === "succeeded") void toggleResults(row.job_id);
 }
 
 async function toggleResults(id: string) {
@@ -696,6 +798,7 @@ watch(visible, (open) => {
   window.removeEventListener("focus", loadSession);
   listing.value = undefined;
   if (!open) {
+    storeIds.value = [];
     ++previewRequest;
     ++resultRequest;
     expandedJobId.value = undefined;
@@ -715,7 +818,7 @@ watch(visible, (open) => {
       void loadSession();
       if (loginTab.closed) loginTab = undefined;
     }
-    if (queue.value?.jobs.some((job) => ["queued", "running"].includes(job.state)))
+    if (queue.value?.jobs.some((job) => ["preparing", "queued", "running"].includes(job.state)))
       void loadQueue();
   }, 5000);
 });
@@ -726,6 +829,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.batch-table :deep(.batch-result-row) {
+  cursor: pointer;
+}
+
 .batch-table :deep(.batch-expander .cell) {
   display: none;
 }
@@ -754,6 +861,11 @@ onBeforeUnmount(() => {
 .source-table,
 .listing-sku-actions :deep(.el-button) {
   font-size: 13px;
+}
+
+.selected-stores {
+  margin-block: 8px;
+  overflow-wrap: anywhere;
 }
 
 .claim-shop-groups {

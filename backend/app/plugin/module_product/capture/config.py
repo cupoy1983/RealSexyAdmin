@@ -30,6 +30,7 @@ class _CaptureSettings(BaseSettings):
 
     CAPTURE_SESSION_CREDENTIALS_FILE: str = ""
     DIANXIAOMI_COLLECTOR_CREDENTIALS_FILE: str = ""
+    COLLECTOR_DIANXIAOMI_ERROR_SCREENSHOTS_DIR: str = ""
     CAPTURE_SESSION_NAME: str = "default-1688"
     OPENAI_PROXY_URL: str = ""
     OPENAI_FALLBACK_BASE_URL: str = ""

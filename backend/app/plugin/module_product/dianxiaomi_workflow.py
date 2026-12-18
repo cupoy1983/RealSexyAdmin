@@ -28,9 +28,11 @@ class ListingPackage(BaseModel):
 
 
 class ListingVariant(BaseModel):
+    omit_image: bool = False
+    source_name: str | None = None
     sku_code: str = Field(min_length=1, max_length=50)
-    name: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9 ().-]+$")
-    supply_price_cny: PositiveFloat | None
+    name: str | None = Field(default=None, min_length=1, max_length=20, pattern=r"^[A-Za-z0-9 ().-]+$")
+    supply_price_cny: PositiveFloat | None = None
     package: ListingPackage
     stock: int | None = Field(default=None, ge=1, le=999, strict=True)
     image: str | None = Field(default=None, max_length=2048, pattern=r"^https://")
@@ -39,10 +41,20 @@ class ListingVariant(BaseModel):
 class ListingImage(BaseModel):
     url: str = Field(max_length=2048, pattern=r"^https://")
     white_background: bool = False
+    black_background: bool = False
     translated_jpeg: str | None = Field(default=None, max_length=2_666_668, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
+    previous_image_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    fallback: bool = False
+
+
+class PlatformCategory(BaseModel):
+    path: str = Field(min_length=1, max_length=512)
+    leaf_id: str = Field(default="", max_length=64)
 
 
 class PendingListing(BaseModel):
+    unavailable_urls: list[str] = Field(default_factory=list, max_length=116)
+    category_mapping: PlatformCategory | None = None
     merchant_code: str | None = None
     gallery_urls: list[str] = Field(default_factory=list)
     detail_urls: list[str] = Field(default_factory=list)
@@ -56,6 +68,7 @@ class PendingListing(BaseModel):
     images: list[ListingImage] = Field(max_length=16)
     sku_images: list[ListingImage] = Field(default_factory=list, max_length=100)
     localized_images: bool = False
+    gallery_translation_failed: bool = False
 
 
 class ListingPreparation(BaseModel):
@@ -73,7 +86,7 @@ class ClaimShop:
 class ClaimResult:
     source_url: str
     shop: ClaimShop
-    state: Literal["existing", "claimed", "failed", "check_required", "pending", "pending_existing", "missing_fields"]
+    state: Literal["existing", "claimed", "failed", "check_required", "pending", "pending_existing", "online_existing", "missing_fields"]
     record_id: str | None = None
     issues: tuple[dict, ...] = ()
 

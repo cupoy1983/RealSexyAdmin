@@ -46,6 +46,11 @@ DEFAULT_MANAGE_ROLE_CODES = ["SUPER_ADMIN", "ADMIN"]
 # (名称, 路由名, 路径, 组件, 图标, 顺序, [(按钮名, 权限串)])
 PAGES = [
     (
+        "类目映射", "ProductCategoryMapping", "category-mapping", "module_product/category_mapping/index",
+        "ri:links-line", 3,
+        [("查询", "module_product:category_mapping:query"), ("编辑", "module_product:category_mapping:update")],
+    ),
+    (
         "商品档案",
         "ProductArchive",
         "archive",

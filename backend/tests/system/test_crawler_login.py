@@ -3,7 +3,7 @@ import http.client
 import json
 import threading
 from http.server import ThreadingHTTPServer
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -46,6 +46,21 @@ def test_auth_store_rejects_empty_allowed_state(tmp_path):
 def manager(tmp_path):
     return LoginManager({"shop": {"name": "Fixture", "url": "https://shop.invalid/", "domains": ["shop.invalid"],
                                   "success_hosts": ["shop.invalid"], "success_selectors": ["#signed-in"]}}, tmp_path)
+
+
+@pytest.mark.parametrize("visible", [True, False])
+async def test_dianxiaomi_checks_visible_markers_with_legacy_config(tmp_path, monkeypatch, visible):
+    login = manager(tmp_path)
+    login.sites["dianxiaomi"] = login.sites.pop("shop")
+    page = MagicMock(url="https://shop.invalid/work")
+    marker = page.locator.return_value.filter.return_value.first
+    marker.is_visible = AsyncMock(return_value=visible)
+    monkeypatch.setattr("app.plugin.infra.crawler.login_service.inspect_access",
+                        AsyncMock(return_value={"state": "unknown", "reason": "unrecognized_page"}))
+    result = await login.classify(None, "dianxiaomi", target_page=page)
+    assert result["state"] == ("valid" if visible else "unknown")
+    assert "采集并自动认领" in page.locator.call_args.args[0]
+    page.locator.return_value.filter.assert_called_once_with(visible=True)
 
 
 async def test_confirm_requires_platform_evidence_and_matching_account(tmp_path):

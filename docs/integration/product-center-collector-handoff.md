@@ -64,6 +64,9 @@ Collector 的标签页窗口标识由其入口和登录页面内部维护；商�
 2026-12-09 已将本机登录和商品采集两个容器迁入现有 Ubuntu WSL，由独立 Podman 和 systemd 管理。Windows 商品中心继续访问原本机回环地址 `127.0.0.1:18136`，原有 OA 后端凭据路径继续使用。容器不继承代理，两个镜像均在 WSL 容器网络中实测直连 1688 和扫码回跳域。Docker Desktop 仍运行其他本机服务。
 
 - WSL 私有数据位于 `~/.local/share/realsexy-collector-wsl/`，其中 `config/` 为只读配置源，`data/` 保存授权、浏览器配置和任务。切换前停止旧容器并校验复制内容的摘要，核对两个 SQLite 库。迁入后仅将网关的容器内 DNS 改为 WSL 专用网络的解析地址。
+- Windows 开发环境在 `backend/env/.env.dev` 设置 `COLLECTOR_DIANXIAOMI_ERROR_SCREENSHOTS_DIR`，使用工作区 `.agent/dx-collector-dev/diagnostics` 的 Windows 绝对路径。开发 Quadlet 仅挂载该目录到容器 `/diagnostics`，启动脚本核对路径后传入容器内路径。更换目录时同步调整挂载及校验并重启开发后端和 jobs 服务。未配置或留空时不保存店小秘截图、上传事件及图片坐标诊断。生产环境保持未配置。
+- 批次前 8 位目录下保留失败步骤的操作前和失败截图，`images/` 保存加工坐标，`uploads/` 按每次上传保存选择前后、完成或失败截图和 `events.jsonl`。事件使用 UTC 时间、相对毫秒和请求编号关联签名、上传、回调的请求与响应，记录 HTTP 状态、业务码或网络错误。通过文件 SHA-256 核对加工图，按图片路径摘要关联图库卡片、勾选状态与顺序。未观察到响应不能推断服务器未收到。诊断文件手动清理。
+- 普通采集入队仅核对本机已有批次和关联记录。删除本机批次或单项时，才通过只读接口核实店小秘目标店铺各列表，可重试的网络错误最多重试一次。
 - WSL 服务为 `realsexy-collector-wsl-login.service` 和 `realsexy-collector-wsl-jobs.service`。Windows 会话中使用本地私有目录 `.agent/wsl-collector-migration/start.ps1` 启动专用驻留进程，避免最后一个 WSL 客户端退出后收起扫码窗口。Windows 重启后需要运行该启动脚本。本次迁移不改系统开机任务。
 - 旧 Docker Desktop 的两个停用容器已移除。保留原数据目录、配置、运行镜像，以及一份 `.agent/dx-collector-dev/rollback.override.yaml`。已核对回退 Compose 与旧容器的镜像、绑定目录及应用配置。若要回退，先保全 WSL 迁移后新增的授权和任务记录，暂停 Collector 的 WSL 自启，停止两个 WSL 服务和专用驻留进程，确认回环端口空闲，再用下列命令重建旧容器。该回退会重新使用 Docker Desktop 出网，需重新确认 1688 可达。
 - 验收已确认公网平台直连、本机登录入口、原生浏览器启动以及独立验收会话扫码保存。按业务方确认跳过真实采集，采集执行器通过原地址的已授权能力查询。
@@ -73,6 +76,20 @@ docker compose -f .agent/dx-collector-dev/compose.yaml -f .agent/dx-collector-de
 ```
 
 本机历史资源按「当前 WSL 实例加一套 Docker Desktop 回退材料」保留。已清理 24 个临时测试目录、18 份历史日志、临时登录镜像构建目录、镜像传输归档、两个停用容器及三个重复标签。Docker Desktop 仍依赖的基础镜像及本机原数据保留。清理后回查两个 WSL 服务在运行，验收会话已保存且有效。
+
+### Windows 本机开发环境专用 · WSL 主机网络（2026-12-16）
+
+仅适用于 Windows 本机的 Ubuntu WSL 镜像网络和 Podman。生产 Collector 及其他 Linux 部署保持原网络和监听配置，不套用本节。上节的容器网桥和容器 DNS 是迁入时的历史配置。
+
+本机实测 WSL 网卡地址刷新时，网桥的连接跟踪记录会被清除。重建映射后若外部源端口改变，旧 TCP 连接可能超时。Chromium 曾等待 HTTP/2 PING 约 10 秒才重连。排查时分别记录点击、请求开始、实际发送和首字节时间。
+
+1. 等待任务结束，备份两个 Quadlet、网关配置和任务镜像。先检查 Windows 和 WSL 的端口占用。先构建含 `COLLECTOR_WSL_HOST_NETWORK` 支持的任务镜像，旧镜像会监听所有网卡，禁止直接切换。切换前先停登录再停任务。保留原授权及数据挂载，维持直连。
+2. 在 `/etc/containers/systemd/` 将登录和任务服务的 `.container` 均设为 `Network=host`，移除 `NetworkAlias` 和 `PublishPort`。仅任务服务加 `Environment=COLLECTOR_WSL_HOST_NETWORK=1` 和 `Environment=DISPLAY=:98`，监听 `127.0.0.1:8090`。登录服务保留显示器 `:99`。
+3. 本机挂载的 `nginx.conf` 改用 `listen 127.0.0.1:18136;`。在 `product-api.conf` 两处将任务上游改为 `127.0.0.1:8090`，移除旧网桥解析器。保留鉴权。主机网络共享本机端口，仅限可信开发机。
+4. 应用配置后执行 `systemctl daemon-reload`，先启动任务再启动登录。用 `ss -lnt` 确认 18136、8090、5900、6080、6081 只绑定回环。Windows 直连 `http://127.0.0.1:18136/entry` 应返回 200，未携带凭据访问 `/collector/v1/jobs` 应返回 401。若有异常，停两个服务，同步恢复备份的 Quadlet、网关配置和镜像后重载、启动，不回滚业务数据。
+
+本机复测使用任务容器里的 Chromium 访问店小秘公开资源。空闲 35 秒和 55 秒后均复用同一 HTTP/2 连接，约 48 和 47 毫秒收到响应头，未复现 10 秒等待。此测试不覆盖真实商品写入。
+另测同一公开资源的 HTTP/1.1 连接，Windows、WSL 和任务容器均在空闲约 75 秒后收到连接关闭信号，重连均返回 200。验收长连接时应区分正常关闭与失去响应。
 
 ### 店小秘未填字段分析
 

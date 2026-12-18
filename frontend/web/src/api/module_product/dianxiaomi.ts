@@ -11,6 +11,7 @@ export interface ClaimOptions {
 
 export interface ClaimJob {
   job_id: string;
+  can_delete?: boolean;
   state: string;
   error_code?: string;
   source_urls: string[];
@@ -34,11 +35,12 @@ export interface ClaimItem {
 }
 
 export interface AliexpressListing {
-  title: string;
-  description: string;
+  title: string | null;
+  description: string | null;
+  validation_issues?: Record<string, string>;
   variants: {
     sku_code: string;
-    name: string;
+    name: string | null;
     supply_price_cny: string | null;
     stock: number | null;
     image?: string | null;
@@ -98,13 +100,22 @@ export default {
     store_ids: number[],
     request_key: string,
     pool_ids: number[] = [],
-    sku_selections?: ListingSkuSelection[]
+    sku_selections?: ListingSkuSelection[],
+    regenerate = false
   ) {
-    return request<ApiResponse<ClaimJob>>({
+    return request<ApiResponse<{ job_id?: string; submitted: number; skipped: string[] }>>({
       url: `${workflow}/jobs`,
       method: "post",
-      data: { source_ids, pool_ids, store_ids, request_key, to_pending: true, sku_selections },
+      data: { source_ids, pool_ids, store_ids, request_key, to_pending: true, sku_selections, regenerate },
       timeout: 360000,
+    });
+  },
+  deleteVerified(jobId: string, item?: ClaimItem) {
+    const data = item
+      ? { source_url: item.source_url, platform: item.shop.platform, name: item.shop.shop_id }
+      : { scope: "batch" };
+    return request<ApiResponse<ClaimQueue>>({
+      url: `${workflow}/jobs/${jobId}/delete`, method: "post", data, timeout: 70000,
     });
   },
   queue() {

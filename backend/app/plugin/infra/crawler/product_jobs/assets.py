@@ -172,6 +172,11 @@ def archive_batch(root, request):
         try:
             if not prepared.get("listing"):
                 continue
+            # Partial AI results may update a draft, never replace a complete offline package.
+            if any(issue.get("field", "").startswith((
+                "产品标题", "英文描述", "规格名称", "商品图", "响应", "重试", "英文刊登资料及筛图",
+            )) for issue in prepared.get("issues", [])):
+                continue
             if not root.is_mount() or not (root / ".product-assets").is_file():
                 raise RuntimeError("archive volume missing")
             archive_product(root, url, PendingListing.model_validate(prepared["listing"]))

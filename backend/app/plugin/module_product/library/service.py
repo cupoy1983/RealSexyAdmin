@@ -21,7 +21,7 @@ from app.plugin.module_product.capture.pool_service import (
 )
 from app.plugin.module_product.mapping.model import SourceModel
 
-from .identity import claim_codes
+from .identity import claim_codes, sku_cost
 
 
 class VariantEdit(BaseModel):
@@ -63,13 +63,14 @@ def _weight(record):
     return round(weight / 1000 if unit == "g" else weight, 3)
 
 
-def _variant_view(sku, variant):
+def _variant_view(snapshot, variant):
+    sku = snapshot.get("sku") or {}
     spec = variant.get("spec_key") or ""
 
     return {
         "code": variant["sku_code"],
         "name": variant.get("library_name") or spec or "默认",
-        "cost": _number(variant.get("price")),
+        "cost": _number(sku_cost(variant.get("price"), snapshot)),
         "weight": variant.get("library_weight", _weight(variant)),
         "image": _spec_image(sku, spec),
     }
@@ -128,12 +129,11 @@ async def get_product(db, identifier, *, lock=False):
 
 async def detail(db, identifier):
     row = await get_product(db, identifier)
-    sku = row.snapshot.get("sku") or {}
     return {
         "code": row.code,
         "title": row.title,
         "category_code": row.category_code,
-        "variants": [_variant_view(sku, variant) for variant in _variants(row)],
+        "variants": [_variant_view(row.snapshot, variant) for variant in _variants(row)],
     }
 
 
@@ -211,7 +211,6 @@ async def delete_product(db, identifier):
 def transfer_data(row, selection):
     if row.code_sync_status in ("failed", "pending") or not row.is_active:
         raise CustomException(msg="商品已停用或编码尚未同步")
-    sku = row.snapshot.get("sku") or {}
     variants = _variants(row)
     codes = set(selection.sku_codes)
     if len(codes) != len(selection.sku_codes) or not codes <= {variant["sku_code"] for variant in variants}:
@@ -220,7 +219,7 @@ def transfer_data(row, selection):
     for variant in variants:
         if variant["sku_code"] not in codes:
             continue
-        view = _variant_view(sku, variant)
+        view = _variant_view(row.snapshot, variant)
         selected.append({
             "properties_name": view["name"], "source_sku_id": str(variant.get("source_sku_id") or ""),
             "source_spec_name": variant.get("spec_key") or "默认", "sku_pic_path": view["image"],
