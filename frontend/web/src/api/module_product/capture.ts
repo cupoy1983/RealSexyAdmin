@@ -229,7 +229,8 @@ const CaptureSessionAPI = {
     url: string;
     category_code?: string;
     task_id?: string;
-    retained_skus?: { source_sku_id: string; source_spec_name: string }[];
+    title?: string;
+    retained_skus?: { source_sku_id: string; source_spec_name: string; name?: string; weight?: number | null }[];
   }) {
     return request<ApiResponse<{ id: number; code: string; from_pool: boolean; reused?: boolean }>>({
       url: `${SESSION_API_PATH}/pool/products`,

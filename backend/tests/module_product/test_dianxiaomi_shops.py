@@ -242,12 +242,26 @@ async def test_capture_pool_assigns_stable_codes_without_creating_an_erp_item(mo
             snapshot["sku"]["variants"][0]["price"] = "2"
             if not filter_skus:
                 snapshot["price_tiers"] = [{"price": "3"}]
-            saved = await pool_service.save_product(None, db, url=url, category_code="fixture", retained_skus=retained)
+            from app.plugin.module_product.capture.controller import PoolSaveInput
+            data = PoolSaveInput(url=url, category_code="fixture")
+            if filter_skus:
+                data = PoolSaveInput(url=url, category_code="fixture", title="确认商品", retained_skus=[
+                    {**retained[0], "name": " 黑色 ", "weight": 0.25},
+                ])
+            saved = await pool_service.save_product(None, db, **data.model_dump(exclude_unset=True))
             assert saved["code"] == "SXY-FIXTURE0001"
             repeated = await pool_service.save_product(None, db, url=url + "?tracking=yes", category_code="fixture")
             assert repeated == saved
             product = await db.get(CapturedProduct, saved["id"])
             variants = product.snapshot["sku"]["variants"]
+            if filter_skus:
+                from sqlalchemy import select
+                sku = (await db.scalars(select(CapturedSku))).one()
+                assert product.title == "确认商品" and product.snapshot["title"] == "测试商品"
+                assert sku.sku_name == variants[0]["library_name"] == "黑色"
+                assert sku.weight_kg == variants[0]["library_weight"] == 0.25
+                assert sku.source_sku_id == "100" and sku.source_spec_name == "黑"
+                assert "library_name" not in snapshot["sku"]["variants"][0]
             assert [row["spec_key"] for row in variants] == (["黑"] if filter_skus else ["黑", "白"])
             assert [row["sku_code"] for row in variants] == [
                 f"SXY-FIXTURE0001-{ordinal:02d}" for ordinal in range(1, len(variants) + 1)

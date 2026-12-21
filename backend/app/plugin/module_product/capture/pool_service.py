@@ -90,11 +90,23 @@ def _retain_variants(variants, selections):
         return ("id", str(sku_id)) if sku_id else ("name", name or "默认")
 
     keys = [key(row.get("source_sku_id"), row.get("spec_key")) for row in variants]
-    selected = {key(row["source_sku_id"], row["source_spec_name"]) for row in selections}
+    selected = {key(row.get("source_sku_id"), row["source_spec_name"]): row for row in selections}
     counts = Counter(keys)
     if not selected or len(selected) != len(selections) or any(counts[k] != 1 for k in selected):
         raise CustomException(msg="所选规格已变化或无法唯一匹配，请重新采集后确认")
-    return [row for row, variant_key in zip(variants, keys, strict=True) if variant_key in selected]
+    retained = []
+    for row, variant_key in zip(variants, keys, strict=True):
+        edit = selected.get(variant_key)
+        if edit is None:
+            continue
+        # 原始规格名仍用于来源匹配、规格图和库存刷新。
+        variant = dict(row)
+        if edit.get("name"):
+            variant["library_name"] = edit["name"]
+        if "weight" in edit:
+            variant["library_weight"] = edit["weight"]
+        retained.append(variant)
+    return retained
 
 
 POOL_CODE_PREFIX = "SXY-"
@@ -114,7 +126,7 @@ async def next_pool_code(db, category_code):
     return sequence, code
 
 
-async def save_product(auth, db, *, url, category_code=None, task_id=None, retained_skus=None):
+async def save_product(auth, db, *, url, category_code=None, task_id=None, retained_skus=None, title=None):
     canonical = canonical_offer_url(url)
     source_id = canonical.rsplit("/", 1)[1].removesuffix(".html")
     formal = await formal_product(auth, db, source_id)
@@ -139,7 +151,7 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
         raise CustomException(msg="暂时无法读取 Collector 采集结果") from exc
     if not isinstance(snapshot, dict) or str(snapshot.get("source_id")) != source_id:
         raise CustomException(msg="没有找到对应的 1688 采集结果")
-    title = str(snapshot.get("title") or "").strip()
+    title = title or str(snapshot.get("title") or "").strip()
     if not title:
         raise CustomException(msg="采集结果缺少商品名称")
     snapshot = dict(snapshot)

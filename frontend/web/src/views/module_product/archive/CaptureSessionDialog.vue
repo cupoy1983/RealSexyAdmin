@@ -81,7 +81,7 @@
               重新采集<span v-if="cacheHold > 0">（{{ cacheHold }}）</span>
             </ElButton>
             <span class="hint" style="margin-left: 8px"
-              >单条采集；采完在下面确认信息后发布到快麦。</span
+              >单条采集；采完后请核对商品和规格，再保存。</span
             >
           </ElFormItem>
         </ElForm>
@@ -180,14 +180,14 @@
             <ElEmpty v-if="!claimBusy && !claimVariants.length" description="暂无可选规格" />
           </div>
           <ElDivider v-if="saveDestination === 'kuaimai'" content-position="left">发布到快麦</ElDivider>
-          <ElForm v-if="saveDestination === 'kuaimai'" label-width="76px" size="small">
-            <ElFormItem label="自动映射">
+          <ElForm label-width="76px" size="small" :disabled="saveOptionsLocked">
+            <ElFormItem v-if="saveDestination === 'kuaimai'" label="自动映射">
               <ElSwitch v-model="autoMapping" :disabled="publishBusy" />
               <span style="margin-left: 8px"
                 >自动建立快麦 1688 映射（关闭不影响商品发布及来源关联）</span
               >
             </ElFormItem>
-            <ElFormItem label="末级类目" required>
+            <ElFormItem v-if="saveDestination === 'kuaimai'" label="末级类目" required>
               <ElSelect
                 v-model="publishForm.seller_cat_cid"
                 filterable
@@ -203,17 +203,34 @@
               </ElSelect>
             </ElFormItem>
             <ElFormItem label="商品名称">
-              <ElInput v-model="publishForm.title" maxlength="128" />
+              <ElInput v-model="publishForm.title" :maxlength="saveDestination === 'pool' ? 256 : 128" />
             </ElFormItem>
-            <ElFormItem label="成本价">
+            <ElFormItem v-if="saveDestination === 'kuaimai'" label="成本价">
               <ElInputNumber v-model="publishForm.purchase_price" :min="0" :precision="2" />
             </ElFormItem>
-            <ElFormItem label="重量(Kg)">
+            <ElFormItem v-if="saveDestination === 'kuaimai'" label="重量(Kg)">
               <ElInputNumber v-model="publishForm.weight" :min="0" :precision="3" />
             </ElFormItem>
           </ElForm>
 
+          <p class="hint">
+            {{ selectedCount ? `已勾选 ${selectedCount} 条，只保存勾选的规格` : `未勾选，保存表中全部 ${publishSkus.length} 条规格` }}
+          </p>
           <ElTable :data="publishSkus" size="small" border>
+            <ElTableColumn width="48" align="center" fixed="left">
+              <template #header>
+                <ElCheckbox
+                  aria-label="全选规格"
+                  :model-value="selectedCount > 0 && selectedCount === publishSkus.length"
+                  :indeterminate="selectedCount > 0 && selectedCount < publishSkus.length"
+                  :disabled="saveOptionsLocked"
+                  @change="toggleAllSkus"
+                />
+              </template>
+              <template #default="{ row }">
+                <ElCheckbox v-model="row.checked" :aria-label="row.source_spec_name" :disabled="saveOptionsLocked" />
+              </template>
+            </ElTableColumn>
             <ElTableColumn label="规格图" width="78" align="center">
               <template #default="{ row }">
                 <ElImage
@@ -229,30 +246,33 @@
             <ElTableColumn label="规格名" min-width="120">
               <template #default="{ row }">
                 <ElInput
-                  v-if="saveDestination === 'kuaimai'"
                   v-model="row.properties_name"
+                  maxlength="256"
                   :disabled="saveOptionsLocked"
                   size="small"
                 />
-                <span v-else>{{ row.source_spec_name }}</span>
               </template>
             </ElTableColumn>
-            <ElTableColumn v-if="saveDestination === 'kuaimai'" label="成本价" width="130">
+            <ElTableColumn label="成本价" width="130">
               <template #default="{ row }">
                 <ElInputNumber
+                  v-if="saveDestination === 'kuaimai'"
                   v-model="row.purchase_price"
+                  :disabled="saveOptionsLocked"
                   :min="0"
                   :precision="2"
                   size="small"
                   controls-position="right"
                   style="width: 100%"
                 />
+                <span v-else>{{ row.sourcePrice ?? "缺价" }}</span>
               </template>
             </ElTableColumn>
-            <ElTableColumn v-if="saveDestination === 'kuaimai'" label="重量Kg" width="120">
+            <ElTableColumn label="重量Kg" width="120">
               <template #default="{ row }">
                 <ElInputNumber
                   v-model="row.weight"
+                  :disabled="saveOptionsLocked"
                   :min="0"
                   :precision="3"
                   size="small"
@@ -331,6 +351,7 @@
 import ListingPowerSelect from "./ListingPowerSelect.vue";
 import ArchiveAPI, { type ItemCreateForm } from "@/api/module_product/archive";
 import DianxiaomiAPI, { type AliexpressListing, type ClaimOptions } from "@/api/module_product/dianxiaomi";
+import { retainedRows } from "./capture-selection";
 import { captureSpecImage } from "./capture-images";
 import CaptureSessionAPI, {
   type CaptureCapabilities,
@@ -412,6 +433,9 @@ const publishForm = reactive<{
 }>({ seller_cat_cid: undefined, title: "", purchase_price: undefined, weight: undefined });
 const publishSkus = ref<
   {
+    checked: boolean;
+    sourceWeight?: number;
+    sourcePrice?: number;
     properties_name: string;
     source_sku_id: string;
     source_spec_name: string;
@@ -420,6 +444,12 @@ const publishSkus = ref<
     weight?: number;
   }[]
 >([]);
+const retained = computed(() => retainedRows(publishSkus.value));
+const selectedCount = computed(() => publishSkus.value.filter((row) => row.checked).length);
+function toggleAllSkus(value: boolean | string | number) {
+  for (const row of publishSkus.value) row.checked = value === true;
+}
+
 // 复用上次结果时的 3 秒宽限期：倒计时结束才认定「采集完成」，期间点「重新采集」立刻重采
 const CACHE_HOLD_SECONDS = 3;
 const cacheHold = ref(0);
@@ -470,7 +500,9 @@ const JOB_STATE_TEXT: Record<string, string> = {
 };
 const priceError = computed(() => {
   if (!jobResult.value) return "";
-  const missing = publishSkus.value.filter((sku) => !(Number(sku.purchase_price) > 0));
+  const missing = retained.value.filter((sku) =>
+    !(Number(saveDestination.value === "pool" ? sku.sourcePrice : sku.purchase_price) > 0)
+  );
   if (!missing.length) return "";
   const names = missing.slice(0, 5).map((sku) => sku.source_spec_name).join("、");
   return `1688 采集缺价：${names}（共 ${missing.length} 个规格）没有有效 SKU 价格或可用阶梯价，请重新采集或移除缺价规格。`;
@@ -503,21 +535,29 @@ function fillPublish(result: CaptureJobResult) {
   const variants = result.sku?.variants ?? [];
   const rows = variants.map((variant) => {
     const price = Number(variant.price);
+    const sourcePrice = Number.isFinite(price) && price > 0 ? price : maxTier;
+    const sourceWeight = toKg(variant.weight_raw, variant.weight_unit);
     return {
+      checked: false,
       properties_name: variant.spec_key || "默认",
       source_sku_id: String(variant.source_sku_id || ""),
       source_spec_name: variant.spec_key || "默认",
       sku_pic_path: captureSpecImage(result.sku, variant.spec_key || ""),
-      purchase_price: Number.isFinite(price) && price > 0 ? price : maxTier,
-      weight: toKg(variant.weight_raw, variant.weight_unit),
+      sourcePrice,
+      purchase_price: sourcePrice,
+      sourceWeight,
+      weight: sourceWeight,
     };
   });
   if (!rows.length) {
     rows.push({
+      checked: false,
       properties_name: "默认",
       source_sku_id: "",
       source_spec_name: "默认",
       sku_pic_path: undefined,
+      sourcePrice: maxTier,
+      sourceWeight: undefined,
       purchase_price: maxTier,
       weight: undefined,
     });
@@ -1071,9 +1111,16 @@ async function startClaim(id: number | undefined, pool: boolean) {
 async function handleSavePool() {
   if (jobBusy.value || priceError.value) return;
   if (saveDestination.value !== "pool" || saveOptionsLocked.value || !canSaveWithClaim()) return;
-  const retainedSkus = publishSkus.value.map(({ source_sku_id, source_spec_name }) => ({
-    source_sku_id,
-    source_spec_name,
+  const title = publishForm.title.trim();
+  if (!title || retained.value.some((row) => !row.properties_name.trim())) {
+    ElMessage.warning("商品名称和保留的规格名称不能为空");
+    return;
+  }
+  const retainedSkus = retained.value.map((row) => ({
+    source_sku_id: row.source_sku_id,
+    source_spec_name: row.source_spec_name,
+    name: row.properties_name.trim(),
+    weight: row.weight === row.sourceWeight ? undefined : row.weight ?? null,
   }));
   if (!retainedSkus.length) {
     ElMessage.warning("至少保留一条规格");
@@ -1087,6 +1134,7 @@ async function handleSavePool() {
         url: resultUrl.value || jobUrl.value,
         category_code: poolCategory.value || undefined,
         task_id: job.value?.job_id || undefined,
+        title,
         retained_skus: retainedSkus,
       })
     ).data.data;
@@ -1107,7 +1155,7 @@ async function handleSavePool() {
 async function handlePublish() {
   if (jobBusy.value || priceError.value) return;
   if (saveDestination.value !== "kuaimai" || !canPublishToKuaimai.value || saveOptionsLocked.value || !canSaveWithClaim()) return;
-  const kept = publishSkus.value;
+  const kept = retained.value;
   if (!publishForm.seller_cat_cid) {
     ElMessage.warning("请选择末级类目");
     return;

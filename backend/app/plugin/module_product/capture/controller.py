@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Security
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.response import ResponseSchema, SuccessResponse
@@ -24,12 +24,18 @@ Auth = Annotated[AuthSchema, Security(AuthPermission(["module_product:capture:se
 Database = Annotated[AsyncSession, Depends(db_getter)]
 
 
+EditedName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+
+
 class RetainedSku(BaseModel):
+    name: EditedName | None = None
+    weight: float | None = Field(default=None, ge=0, lt=100_000_000, allow_inf_nan=False)
     source_sku_id: str = Field(default="", max_length=64)
     source_spec_name: str = Field(min_length=1, max_length=500)
 
 
 class PoolSaveInput(BaseModel):
+    title: EditedName | None = None
     url: str = Field(min_length=10, max_length=2048)
     category_code: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
     task_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -43,7 +49,7 @@ async def pool_categories_controller(auth: Auth, db: Database):
 
 @SessionRouter.post("/pool/products", response_model=ResponseSchema[dict])
 async def pool_save_controller(auth: Auth, db: Database, data: PoolSaveInput):
-    return SuccessResponse(data=await pool_service.save_product(auth, db, **data.model_dump()))
+    return SuccessResponse(data=await pool_service.save_product(auth, db, **data.model_dump(exclude_unset=True)))
 
 
 def _scope(platform: str, session_name: str) -> SessionScopeSchema:
