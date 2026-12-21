@@ -3,7 +3,7 @@ import asyncio
 import logging
 
 from app.plugin.module_product.dianxiaomi_workflow import (
-    ClaimResult, ListingIssue, PageOperationFailed, PageResultUnknown, _save_and_verify,
+    ClaimResult, ListingIssue, PageOperationFailed, PageResultUnknown, _save_new_pending,
 )
 
 
@@ -24,11 +24,7 @@ async def _capture_batch(pages, urls, shops):
         return str(exc)[:180] or "未提交采集"
     except (PageResultUnknown, TimeoutError) as exc:
         await pages.screenshots.failed(page, stage, before)
-        # The click may have succeeded. Read back each pair without resubmitting.
-        for url in urls:
-            for shop in shops:
-                pages.errors.setdefault((url, shop), {})[stage] = str(exc)[:180] or "批量认领超时"
-    pages.submitted.update((url, shop) for url in urls for shop in shops)
+        return str(exc)[:180] or "未确认采集提交成功"
     return None
 
 
@@ -49,10 +45,10 @@ async def process_grouped(pages, listings, shops):
             try:
                 record = await pages.find_claim(url, shop)
             except (PageOperationFailed, PageResultUnknown) as exc:
-                pages.errors.setdefault((url, shop), {})["目标采集箱回查"] = str(exc)[:180]
+                pages.errors.setdefault((url, shop), {})["定位目标采集箱商品"] = str(exc)[:180]
                 record = None
             if not record:
-                results.append(ClaimResult(url, shop, "check_required"))
+                results.append(ClaimResult(url, shop, "failed"))
                 continue
             if prepared.listing is None:
                 issues = prepared.issues or [ListingIssue(field="刊登资料")]
@@ -60,9 +56,9 @@ async def process_grouped(pages, listings, shops):
             else:
                 claim = ClaimResult(url, shop, "existing", record)
                 try:
-                    result = await _save_and_verify(pages, claim, prepared.listing, prepared.issues, reuse=True)
+                    result = await _save_new_pending(pages, claim, prepared.listing, prepared.issues)
                 except (TimeoutError, PageOperationFailed, PageResultUnknown) as exc:
-                    pages.errors.setdefault((url, shop), {})["保存回查"] = str(exc)[:180] or "保存回查超时"
-                    result = ClaimResult(url, shop, "check_required", record)
+                    pages.errors.setdefault((url, shop), {})["保存待发布"] = str(exc)[:180] or "保存待发布超时"
+                    result = ClaimResult(url, shop, "failed", record)
             results.append(result)
     return results

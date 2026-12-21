@@ -30,7 +30,6 @@ from .dianxiaomi_page import DOMAINS, MAIN_ROWS, DianxiaomiPages, watch_notices
 from .jit_warehouse import choose_jit_warehouse
 from .upload_diagnostics import UploadTrace, image_id
 
-PENDING_PATH = "/web/smtChoice/offline"
 EDIT_PATH = "/web/smtChoice/edit"
 SAVE_PATH = "/api/choiceProduct/add.json"
 PENDING_BUTTON = "保存并移入待发布"
@@ -43,10 +42,6 @@ COMMON_ATTRIBUTES = (
 COMPLIANCE = ("欧盟责任人", "土耳其责任人", "品牌制造商")
 GALLERY_MODULE = ".productMainImgModule:visible"
 GALLERY_CARDS = ".img-list .single-image.img-item"
-EDITOR_LOADING = (
-    ".ant-spin-spinning:visible, .vxe-loading.is--visible:visible, "
-    ".d-loading:visible, img[src*='loading' i]:visible, [aria-busy='true']:visible"
-)
 
 
 def image_key(url: str) -> str:
@@ -249,8 +244,6 @@ async def next_editor(page):
 class AliexpressPendingPages(DianxiaomiPages):
     def __init__(self, page, draft_names):
         super().__init__(page, draft_names)
-        self.pending_fields = {}
-        self.confirmed_skus = {}
         self.categories = {}
         self.editor_stage = ""
         self.editor_progress = lambda stage: None
@@ -258,92 +251,6 @@ class AliexpressPendingPages(DianxiaomiPages):
     def mark_editor_stage(self, stage):
         self.editor_stage = stage
         self.editor_progress(stage)
-
-    async def find_pending(self, source_url, shop):
-        expected = self.pending_fields.pop((source_url, shop), None)
-        # Retry the read only. A second list hit alone is never proof that the editor saved the changes.
-        for delay in ((0, 2, 5) if expected is not None else (0, 2)):
-            if delay:
-                await asyncio.sleep(delay)
-            try:
-                return await self._read_pending(source_url, shop, expected)
-            except PageResultUnknown as exc:
-                if expected is None:
-                    # Retry a stalled preflight once. A valid empty list is already definitive.
-                    if delay or not isinstance(exc.__cause__, (TimeoutError, BrowserTimeout)):
-                        raise
-                elif delay == 5:
-                    raise
-
-    async def _read_pending(self, source_url, shop, expected):
-        stage = "待发布列表"
-        try:
-            record = await self._find_claim(source_url, shop, PENDING_PATH)
-            if expected is None:
-                return record
-            if not record:
-                raise PageResultUnknown("保存后尚未查到待发布记录")
-            listing, category, compliance, warehouses, saved_images = expected
-            if saved_images.get("record_id", record) != record:
-                raise PageResultUnknown("待发布记录已变更")
-            stage = "待发布编辑页"
-            editor = await self.open_editor(source_url, shop, record)
-            screenshots = getattr(self, "failure_screenshots", None)
-            before = await screenshots.before(editor) if screenshots else None
-            try:
-                form = ListingForm(editor, getattr(self, "failure_screenshots", None))
-                await form.verify_identity(self.draft_names[shop], source_url)
-                recheck_gallery = saved_images.pop("gallery_recheck", False)
-                if saved_images.get("gallery_guard"):
-                    form.saved_images.update(gallery_guard=True, verified_gallery=saved_images.get("verified_gallery"))
-                    try:
-                        await form.check_gallery_before_save(readback=True)
-                    except ListingIncomplete:
-                        if screenshots:
-                            await screenshots.failed(editor, "待发布主图库首次回查", before)
-                        recheck_gallery = True
-                if recheck_gallery:
-                    stage = "图片替换回查"
-                    if await form.reconcile_saved_gallery(listing, saved_images):
-                        await editor.close()
-                        if await self._find_claim(source_url, shop, PENDING_PATH) != record:
-                            raise PageResultUnknown("替换主图后待发布记录已变更")
-                        editor = await self.open_editor(source_url, shop, record)
-                        before = await screenshots.before(editor) if screenshots else None
-                        form = ListingForm(editor, getattr(self, "failure_screenshots", None))
-                        await form.verify_identity(self.draft_names[shop], source_url)
-                if saved_images.get("gallery_guard"):
-                    form.saved_images.update(gallery_guard=True, verified_gallery=saved_images.get("verified_gallery"))
-                    await form.check_gallery_before_save(readback=True)
-                # Consume the write permission before attempting repair. Read retries cannot save twice.
-                if saved_images.pop("repair_allowed", False):
-                    stage = "规格图补传"
-                    if await form.repair_missing_images(listing, saved_images):
-                        await editor.close()
-                        if await self._find_claim(source_url, shop, PENDING_PATH) != record:
-                            raise PageResultUnknown("补图后待发布记录已变更")
-                        editor = await self.open_editor(source_url, shop, record)
-                        before = await screenshots.before(editor) if screenshots else None
-                        form = ListingForm(editor, getattr(self, "failure_screenshots", None))
-                        await form.verify_identity(self.draft_names[shop], source_url)
-                stage = "待发布字段"
-                await form.verify_saved(listing, compliance, warehouses, saved_images)
-                self.confirmed_skus[source_url, shop] = saved_images.get("confirmed_skus", set())
-                if category:
-                    try:
-                        await expect(form.category_selection()).to_have_text(category_pattern(category), timeout=10000)
-                    except AssertionError as exc:
-                        raise ListingIncomplete(ListingIssue(field="产品分类", message="待发布中未确认保存的类目")) from exc
-            except Exception:
-                if screenshots:
-                    await screenshots.failed(editor, stage, before)
-                raise
-            finally:
-                with suppress(BrowserError):
-                    await editor.close()
-            return record
-        except BrowserError as exc:
-            raise PageResultUnknown(f"{stage}回查未就绪（{type(exc).__name__}）") from exc
 
     async def open_editor(self, source_url, shop, record, listing=None, *, retry_empty_category=True):
         row = self._source_rows(source_url).and_(self.page.locator(MAIN_ROWS)).filter(
@@ -407,46 +314,21 @@ class AliexpressPendingPages(DianxiaomiPages):
                 await editor.close()
             raise
 
-    async def save_pending(self, source_url, shop, listing: PendingListing):
-        self.mark_editor_stage("定位采集箱记录")
-        record = await self.find_claim(source_url, shop)
-        if not record:
-            raise PageResultUnknown("采集箱记录已变化")
-        return await self._save_editor(source_url, shop, listing, record, PENDING_BUTTON)
-
-    async def save_existing_pending(self, source_url, shop, listing: PendingListing, record_id: str):
-        return await self._save_editor(source_url, shop, listing, record_id, "保存")
-
     async def save_existing_claim(self, source_url, shop, listing: PendingListing, record_id: str):
-        return await self._save_editor(source_url, shop, listing, record_id, PENDING_BUTTON)
+        return await self._save_editor(source_url, shop, listing, record_id)
 
-    async def _save_editor(self, source_url, shop, listing, record, button):
+    async def _save_editor(self, source_url, shop, listing, record):
         editor = None
         try:
             self.mark_editor_stage("打开编辑页")
-            editor = await self.open_editor(source_url, shop, record, listing if button == PENDING_BUTTON else None)
+            editor = await self.open_editor(source_url, shop, record, listing)
             form = ListingForm(editor, getattr(self, "failure_screenshots", None))
             form.report_stage = self.mark_editor_stage
             self.mark_editor_stage("核对编辑页身份")
-            try:
-                await form.verify_identity(self.draft_names[shop], source_url)
-            except PageResultUnknown as exc:
-                if button != "保存" or "TimeoutError" not in str(exc):
-                    raise
-                await editor.close()
-                self.mark_editor_stage("重新打开编辑页")
-                editor = await self.open_editor(source_url, shop, record)
-                form = ListingForm(editor, getattr(self, "failure_screenshots", None))
-                form.report_stage = self.mark_editor_stage
-                self.mark_editor_stage("重新核对编辑页身份")
-                await form.verify_identity(self.draft_names[shop], source_url)
+            await form.verify_identity(self.draft_names[shop], source_url)
             if getattr(editor, "mapped_leaf", None):
                 form.keep_category = True
                 form.native_mapping = True
-            if button == "保存":
-                form.existing_pending = True
-                # A populated title may appear before the saved category. Never replace it with a recommendation.
-                form.keep_category = True
             _, compliance = await form.fill(listing)
             self.mark_editor_stage("保存前核对英文主图")
             before_gallery_check = await form.before_action(gallery=True)
@@ -462,12 +344,9 @@ class AliexpressPendingPages(DianxiaomiPages):
                     category = (await selection.inner_text(timeout=2000)).strip()
             if category:
                 self.categories[source_url, shop] = category
-            self.pending_fields[source_url, shop] = (listing, category, compliance, form.stock_warehouses, form.saved_images)
             try:
                 self.mark_editor_stage("提交保存并等待响应")
-                await form.save_with_dimensions(button)
-                if listing.localized_images and listing.variants:
-                    form.saved_images.update(record_id=record, repair_allowed=True)
+                await form.save_with_dimensions(PENDING_BUTTON)
             except ListingIncomplete as exc:
                 raise ListingIncomplete(*form.issues, *exc.issues) from exc
             except (PageResultUnknown, BrowserError) as exc:
@@ -475,9 +354,6 @@ class AliexpressPendingPages(DianxiaomiPages):
                     issue.model_dump() for issue in form.issues
                 )) from exc
             return tuple(issue.model_dump() for issue in form.issues)
-        except ListingIncomplete:
-            self.pending_fields.pop((source_url, shop), None)
-            raise
         except BrowserError as exc:
             raise PageResultUnknown("编辑页响应异常，须回查待发布") from exc
         finally:
@@ -604,7 +480,6 @@ class ListingForm:
         self.report_stage = lambda stage: None
         self.keep_category = False
         self.native_mapping = False
-        self.existing_pending = False
         self.identity = None
         self.reload_error = None
         self.issues = []
@@ -961,7 +836,7 @@ class ListingForm:
         if listing.variants:
             self.report_stage("填写规格及库存")
             await self.attempt("自定义属性", self.clear_custom_attributes)
-            if self.native_mapping or self.existing_pending:
+            if self.native_mapping:
                 await self.fill_variants(listing.variants, listing.shipping_origin, sku_images)
             else:
                 await self.attempt("规格", self.fill_variants, listing.variants, listing.shipping_origin, sku_images)
@@ -1195,14 +1070,14 @@ class ListingForm:
 
     async def fill_variants(self, variants, shipping_origin, sku_images=None):
         swatches = self.page.locator(".sku-checkbox:visible")
-        if len(variants) > 1 and not (self.native_mapping or self.existing_pending):
+        if len(variants) > 1 and not self.native_mapping:
             await self.wait_variant_rows(len(variants), {"可选规格": swatches}, choosing=True)
         headings = self.page.get_by_text("供货价(CNY)", exact=True)
         if not await headings.count():
             raise ListingIncomplete(ListingIssue(field="供货价币种", message="需提供店铺币种的核算规则"))
         table = headings.first.locator("xpath=ancestor::table[1]")
         goods = self.page.get_by_text("重量（kg）", exact=True).first.locator("xpath=ancestor::table[1]")
-        if not (self.native_mapping or self.existing_pending) and await swatches.count():
+        if not self.native_mapping and await swatches.count():
             if await swatches.count() < len(variants):
                 raise ListingIncomplete(ListingIssue(field="变种", message="店小秘可选规格不足，请人工对应"))
             # 颜色作为规格显示槽。自定义英文规格名是实际买家区分项。
@@ -1243,7 +1118,7 @@ class ListingForm:
             ordered = [image_key(url) for url in keys]
             if len(set(ordered)) == len(variants) and set(ordered) == set(by_image) and "" not in ordered:
                 variants = [by_image[key] for key in ordered]
-            elif self.native_mapping or self.existing_pending:
+            elif self.native_mapping:
                 values = [name_rows[i][1] for i in positions]
                 original = {v.source_name: v for v in variants if v.source_name}
                 if len(set(values)) != len(variants) or set(values) != set(original):
@@ -1459,58 +1334,6 @@ class ListingForm:
                 self.page.remove_listener("response", observe)
         raise ListingIncomplete(issue.model_copy(update={"message": "；".join(failures)[:240]}))
 
-    async def repair_missing_images(self, listing, saved_images):
-        images = {img.url: img for img in (*listing.images, *listing.sku_images)}
-        if not any(v.image in images for v in listing.variants):
-            return False
-        rows, codes, _ = await self.ready_stock_grid(listing.variants)
-        names = self.page.locator("tr input[maxlength='20']:visible")
-        values = await names.evaluate_all("ns => ns.map(n => n.value)")
-        saved = saved_images.setdefault("variants", {})
-        repaired = False
-        problems = []
-        for v in listing.variants:
-            if not v.image or v.image not in images:
-                continue
-            name = v.name.replace(" ", "-") if v.name else None
-            issue = ListingIssue(field="规格图", sku=v.sku_code, message="无法唯一匹配规格，未补图")
-            if (not name or codes.count(v.sku_code) != 1 or values.count(name) != 1
-                    or sum(x.name.replace(" ", "-") == name for x in listing.variants if x.name) != 1):
-                problems.append(issue)
-                continue
-            scope = names.nth(values.index(name)).locator("xpath=ancestor::tr[1]")
-            try:
-                if len(codes) > 1:
-                    color = (await scope.locator("td").first.inner_text()).strip()
-                    label = (await rows.nth(codes.index(v.sku_code)).locator("td").nth(1).inner_text()).strip()
-                    if label not in (color, f"({name})", f"{color} ({name})"):
-                        problems.append(issue)
-                        continue
-                await scope.scroll_into_view_if_needed()
-                if await self.image_previews(scope):
-                    continue
-                await asyncio.sleep(1)
-                if await self.image_previews(scope):
-                    continue
-                if await names.nth(values.index(name)).input_value() != name:
-                    problems.append(issue)
-                    continue
-                saved[v.sku_code] = await self.upload_sku_image(scope, images[v.image], issue)
-                repaired = True
-            except ListingIncomplete as exc:
-                problems.extend(exc.issues)
-            except BrowserError:
-                problems.append(issue.model_copy(update={"message": "补图时规格控件未就绪"}))
-        if problems:
-            saved_images["repair_issues"] = problems
-        if repaired:
-            try:
-                await self.save("保存")
-            except (BrowserError, PageResultUnknown):
-                # Reopen once to check the actual persisted previews. Never repeat a save on timeout.
-                logging.getLogger(__name__).warning("规格图补传保存响应不确定，回查原记录")
-        return repaired
-
     async def upload_image(self, scope, image, issue):
         if issue.field == "主图库" and getattr(self, "_gallery_trace", None):
             return await self._upload_file(scope, image, issue, self._gallery_trace)
@@ -1657,27 +1480,6 @@ class ListingForm:
         except BrowserError as exc:
             raise ListingIncomplete(issue) from exc
         return module.locator(GALLERY_CARDS)
-
-    async def wait_for_gallery_readback(self):
-        """Wait for a stable, expanded gallery before comparing or repairing saved images."""
-        module = self.page.locator(GALLERY_MODULE)
-        loading = self.page.locator(EDITOR_LOADING)
-        previous = None
-        try:
-            async with asyncio.timeout(15):
-                while True:
-                    await module.locator(GALLERY_CARDS).first.locator("img").wait_for(timeout=12000)
-                    await loading.first.wait_for(state="hidden", timeout=12000)
-                    cards = await self.expand_gallery(module)
-                    current = await cards.evaluate_all("els => els.map(e => e.querySelector('img')?.src || '')")
-                    if current and current == previous and not await loading.count():
-                        return cards
-                    previous = current if current and all(
-                        urlsplit(url).scheme in ("http", "https") and image_key(url) for url in current
-                    ) else None
-                    await asyncio.sleep(.3)
-        except (BrowserTimeout, TimeoutError) as exc:
-            raise PageResultUnknown("已找到待发布记录，编辑页图库仍在加载，暂未核实主图") from exc
 
     async def gallery_match(self, url, image, cache):
         """Cache successful downloads only. Missing bytes do not establish a mismatch."""
@@ -1840,29 +1642,12 @@ class ListingForm:
         self.saved_images["gallery_guard"] = True
         await self.check_gallery_before_save()
 
-    async def check_gallery_before_save(self, *, readback=False):
+    async def check_gallery_before_save(self):
         rejected = self.saved_images.get("gallery_rejected", ())
         guard = self.saved_images.get("gallery_guard")
-        if not guard and (readback or not rejected):
+        if not guard and not rejected:
             return
         expected = self.saved_images.get("verified_gallery")
-        if readback:
-            cards = await self.wait_for_gallery_readback()
-            expected_keys = list(map(image_key, expected or ()))
-            for attempt in range(10):
-                actual = await self.selected_gallery(cards)
-                if expected and (actual == expected or (
-                    all(expected_keys) and len(set(expected_keys)) == len(expected_keys)
-                    and list(map(image_key, actual)) == expected_keys
-                )):
-                    await UploadTrace(self.failure_screenshots, self.page, self.page.locator(GALLERY_MODULE),
-                                      "保存后图库").gallery(cards, expected)
-                    return
-                if attempt < 9:
-                    await asyncio.sleep(.3)
-            raise ListingIncomplete(ListingIssue(
-                field="主图库", message=f"已找到待发布记录，主图回查与保存计划不一致（预期 {len(expected or [])} 张，回查 {len(actual)} 张）",
-            ))
         cards = await self.expand_gallery()
         await self.drop_unavailable_gallery(cards, rejected)
         if not guard:
@@ -1883,61 +1668,6 @@ class ListingForm:
         if differences:
             detail += "，差异位置：" + "、".join(differences)
         return detail[:190]
-
-    async def reconcile_saved_gallery(self, listing, saved_images):
-        """Recover files that only became visible after saving, without submitting another upload."""
-        cards = await self.wait_for_gallery_readback()
-        urls = list(dict.fromkeys(await cards.evaluate_all(
-            "els => els.map(e => e.querySelector('img')?.src || '')"
-        )))
-        cache = {}
-        translated = {image.url: image for image in listing.images
-                      if image.translated_jpeg and image.url in listing.gallery_urls}
-        if not translated:
-            return False
-        for original, image in translated.items():
-            if not any([await self.gallery_match(url, image, cache) for url in urls]):
-                return False
-        self.existing_pending = True
-        for key in ("ordered_gallery", "gallery_original_copies"):
-            if key in saved_images:
-                self.saved_images[key] = saved_images[key]
-        first, white = await self.sync_gallery(listing, allow_upload=False, cache=cache)
-        if self.issues or not first or not self.saved_images.get("verified_gallery"):
-            raise ListingIncomplete(*self.issues, ListingIssue(field="主图库", message="回查未确认正确的英文主图顺序"))
-        self.saved_images["gallery_guard"] = True
-        await self.fill_marketing(white)
-        saved_images.update(self.saved_images)
-        saved_images.pop("gallery_unconfirmed", None)
-        try:
-            await self.save("保存")
-        except (BrowserError, PageResultUnknown):
-            logging.getLogger(__name__).warning("主图替换保存响应不确定，回查原记录")
-        return True
-
-    async def identify_broken_gallery_source(self, listing, current, *, cache):
-        """Infer one dead slot only when every other card proves the same saved order."""
-        originals = listing.gallery_urls
-        if len(current) < 2 or len(current) != len(originals) or len(set(current)) != len(current):
-            return {}
-        images = {image.url: image for image in listing.images}
-        broken = {}
-        for original, url in zip(originals, current, strict=True):
-            image = images.get(original)
-            if not image or not image.translated_jpeg:
-                if image_key(original) != image_key(url):
-                    return {}
-                continue
-            if await self.gallery_match(url, image, cache):
-                continue
-            previous = getattr(image, "previous_image_sha256", None)
-            if previous and url in cache and sha256(cache[url]).hexdigest() == previous:
-                continue
-            status = self.gallery_read_failures.get(url, (None, 0))[0]
-            if status not in (404, 410) or broken:
-                return {}
-            broken[original] = url
-        return broken
 
     async def sync_gallery(self, listing, *, allow_upload=True, cache=None):
         module = self.page.locator(GALLERY_MODULE)
@@ -1964,29 +1694,10 @@ class ListingForm:
 
         await self.drop_unavailable_gallery(cards, rejected)
 
-        if allow_upload and self.existing_pending:
-            current = list(dict.fromkeys(await sources()))
-            keys = {image_key(url) for url in current}
-            replaceable = {img.previous_image_sha256: img for img in images.values()
-                           if getattr(img, "previous_image_sha256", None) and img.translated_jpeg
-                           and image_key(img.url) in keys}
-            if replaceable and len(await self.selected_gallery(cards)) >= 6:
-                sample = next(iter(replaceable.values()))
-                for url in current:
-                    await self.gallery_match(url, sample, cache)
-                for url in current:
-                    if url in cache and sha256(cache[url]).hexdigest() in replaceable:
-                        await select(url, False)
-
-        if allow_upload and self.existing_pending:
-            broken = await self.identify_broken_gallery_source(listing, await sources(), cache=cache)
-        else:
-            broken = {}
-
         # 新采集箱有选用开关。混排时原图留在前面会挤掉英文首图的顺位。
         originals = listing.gallery_urls
         ordered = self.saved_images.get("ordered_gallery", False)
-        if (allow_upload and not self.existing_pending and 1 < len(originals) <= 6
+        if (allow_upload and 1 < len(originals) <= 6
                 and any(getattr(images.get(u), "translated_jpeg", None) for u in originals)
                 and not self.saved_images.get("gallery_uploads")):
             current = await sources()
@@ -2006,7 +1717,7 @@ class ListingForm:
         for number, original in enumerate(listing.gallery_urls, 1):
             self.report_stage(f"核对第 {number}/{len(listing.gallery_urls)} 张主图")
             urls = await sources()
-            source = next((u for u in urls if image_key(u) == image_key(original)), None) or broken.get(original)
+            source = next((u for u in urls if image_key(u) == image_key(original)), None)
             img = images.get(original)
             issue = ListingIssue(field="主图库", message=f"第 {number} 张主图未确认")
             before = await self.before_action(gallery=True)
@@ -2035,20 +1746,8 @@ class ListingForm:
                     match = await self.gallery_match(url, img, cache)
                     if match:
                         matches.append(url)
-                    elif match is None and url not in broken.values():
+                    elif match is None:
                         uncertain = True
-                previous_digest = getattr(img, "previous_image_sha256", None) if self.existing_pending else None
-                previous = [url for url in dict.fromkeys(urls) if url in cache
-                            and previous_digest and sha256(cache[url]).hexdigest() == previous_digest]
-                # Only withdraw verified stale copies when the original can still be identified.
-                if source and not matches and previous and allow_upload:
-                    for old in previous:
-                        await select(old, False)
-                    previous = []
-                if previous_digest and not source and not matches and len(previous) != 1:
-                    raise ListingIncomplete(ListingIssue(field="主图库", message="无法唯一核实待替换的旧加工图"))
-                if not source and len(previous) == 1:
-                    source = previous[0]
                 if matches:
                     uploaded = matches[0]
                     for duplicate in reversed(matches[1:]):
@@ -2062,7 +1761,7 @@ class ListingForm:
                     ))
                 elif source and allow_upload:
                     if original in self.saved_images.get("gallery_uploads", ()):
-                        raise ListingIncomplete(ListingIssue(field="主图库", message="已提交上传，等待回查，不重复上传"))
+                        raise ListingIncomplete(ListingIssue(field="主图库", message="已提交上传，等待图库预览"))
                     # Dianxiaomi limits selected images. Pending editors without a checkbox
                     # require removing the card locally. The save guard preserves the saved record
                     # if the replacement fails.
@@ -2077,9 +1776,6 @@ class ListingForm:
                     raise ListingIncomplete(issue)
                 if source and source != uploaded and source in await sources():
                     await select(source, False)
-                for old in previous:
-                    if old not in (source, uploaded):
-                        await select(old, False)
                 await select(uploaded, True)
                 used.add(uploaded)
                 replacements[original] = uploaded
@@ -2159,11 +1855,8 @@ class ListingForm:
             self.saved_images.pop("gallery_unconfirmed", None)
         if not unconfirmed and urls == planned and len(planned) == len(listing.gallery_urls):
             self.saved_images["verified_gallery"] = urls
-            self.saved_images.pop("gallery_recheck", None)
         else:
             self.saved_images.pop("verified_gallery", None)
-            if allow_upload:
-                self.saved_images["gallery_recheck"] = True
         self.saved_images.pop("translated_primary", None)
         if (urls and self.saved_images.get("verified_gallery")
                 and urls[0] == replacements.get(listing.gallery_urls[0])):
@@ -2469,134 +2162,6 @@ class ListingForm:
         self.issues.extend(issues)
         return chosen
 
-    async def ready_stock_grid(self, variants):
-        """The editor renders a single-SKU placeholder before mounting the variation grid."""
-        table = self.page.get_by_text("供货价(CNY)", exact=True).first.locator("xpath=ancestor::table[1]")
-        rows = table.locator("tbody tr").filter(has=self.page.locator("input[name=variationSku]"))
-        expected = {v.sku_code for v in variants}
-        previous = None
-        for _ in range(60):
-            codes = await rows.locator("input[name=variationSku]").evaluate_all("ns => ns.map(n => n.value)")
-            current = None
-            if len(codes) == len(variants) and set(codes) == expected and len(expected) == len(variants):
-                try:
-                    column = await self.stock_column(table)
-                    current = (codes, column)
-                except ListingIncomplete:
-                    pass
-                if current and current == previous:
-                    return rows, codes, column
-            previous = current
-            await asyncio.sleep(0.25)
-        raise PageResultUnknown("待发布规格编码或库存列未稳定，无法逐项确认")
-
-    async def verify_saved(self, listing, compliance, warehouses=None, saved_images=None):
-        issues = list((saved_images or {}).get("repair_issues", []))
-        if saved_images is not None:
-            saved_images["confirmed_skus"] = set()
-        if listing.title is not None:
-            try:
-                await expect(self.field("产品标题").locator("input[type=text]")).to_have_value(listing.title, timeout=8000)
-            except AssertionError:
-                issues.append(ListingIssue(field="产品标题", message="重新打开待发布后与生成标题不一致"))
-        body = self.description()
-        if listing.description is not None or listing.localized_images:
-            await body.wait_for()
-            if (await body.inner_text()).strip():
-                issues.append(ListingIssue(field="PC端描述", message="重新打开待发布后仍有介绍文字"))
-        if saved_images and "description" in saved_images:
-            urls = await body.locator("img").evaluate_all("images => images.map(img => img.getAttribute('src'))")
-            if not all(map(detail_link, urls)) or urls != saved_images.get("description"):
-                issues.append(ListingIssue(field="详情图", message="待发布内的详情图与提交内容不一致"))
-        if saved_images and saved_images.get("gallery_unconfirmed"):
-            positions = "、".join(map(str, saved_images["gallery_unconfirmed"]))
-            issues.append(ListingIssue(field="主图库", message=f"待发布未确认第 {positions} 张英文图替换"))
-        if saved_images and "gallery" in saved_images:
-            expected = list(map(image_key, saved_images["gallery"]))
-            gallery = await self.wait_for_gallery_readback()
-            for _ in range(10):
-                actual = list(map(image_key, await self.selected_gallery(gallery)))
-                if actual == expected:
-                    break
-                await asyncio.sleep(.3)
-            else:
-                positions = [str(n+1) for n in range(max(len(expected), len(actual)))
-                             if expected[n:n+1] != actual[n:n+1]]
-                issues.append(ListingIssue(field="主图库", message=(
-                    f"保存前选用 {len(expected)} 张，回查 {len(actual)} 张，差异位置 {','.join(positions)}"
-                )[:240]))
-        if saved_images and "primary" in saved_images:
-            if "gallery" not in saved_images and not await self.wait_image(self.field("产品图片"), saved_images["primary"], first=True):
-                issues.append(ListingIssue(field="主图", message="待发布内的首图与提交内容不一致"))
-        rows, codes, column = await self.ready_stock_grid(listing.variants)
-        expected_codes = {variant.sku_code for variant in listing.variants}
-        cells = {code: rows.nth(index).locator("td").nth(column) for index, code in enumerate(codes)}
-        for variant in listing.variants:
-            if variant.omit_image and variant.name:
-                names = self.page.locator("tr input[maxlength='20']:visible")
-                values = await names.evaluate_all("ns => ns.map(n => n.value)")
-                expected_name = variant.name.replace(" ", "-")
-                if values.count(expected_name) != 1 or await names.nth(values.index(expected_name)).locator(
-                    "xpath=ancestor::tr[1]"
-                ).locator(".image-box .single-image .icon_delete").count():
-                    issues.append(ListingIssue(field="规格图", sku=variant.sku_code, message="未确认失效图片已清空"))
-            expected_image = (saved_images or {}).get("variants", {}).get(variant.sku_code)
-            unresolved = variant.sku_code in (saved_images or {}).get("unconfirmed", ())
-            if (expected_image or unresolved) and variant.sku_code in codes:
-                name = variant.name.replace(" ", "-") if variant.name else None
-                parameters = self.page.locator("tr input[maxlength='20']:visible")
-                indexes = await parameters.evaluate_all(
-                    "ns => ns.map(n => n.value)"
-                )
-                scope = rows.nth(codes.index(variant.sku_code))
-                if indexes.count(name) == 1:
-                    scope = parameters.nth(indexes.index(name)).locator("xpath=ancestor::tr[1]")
-                if unresolved and indexes.count(name) == 1 and codes.count(variant.sku_code) == 1:
-                    image = next((i for i in (*listing.images, *listing.sku_images) if i.url == variant.image), None)
-                    if await self.matching_sku_preview(await self.image_previews(scope), image):
-                        saved_images["confirmed_skus"].add(variant.sku_code)
-                if (expected_image and variant.sku_code not in saved_images["confirmed_skus"]
-                        and not await self.wait_image(scope, expected_image)):
-                    issues.append(ListingIssue(field="规格图", sku=variant.sku_code, message="待发布内的规格图与提交内容不一致"))
-            cell = cells.get(variant.sku_code)
-            if cell is None or await self.stock_value(cell) != variant.stock:
-                issues.append(ListingIssue(field="库存", sku=variant.sku_code, message="重新打开待发布后库存与预期不一致"))
-                continue
-            if warehouses and (warehouse := warehouses.get(variant.sku_code)):
-                try:
-                    dialog = await self.stock_dialog(cell)
-                    try:
-                        value = await self.warehouse_input(dialog, warehouse).input_value()
-                    finally:
-                        await dialog.get_by_role("button", name=re.compile(r"取\s*消")).click()
-                        await dialog.wait_for(state="hidden")
-                except BrowserError as exc:
-                    raise PageResultUnknown(f"仓库库存弹窗未就绪（{variant.sku_code}）") from exc
-                if value != str(variant.stock):
-                    issues.append(ListingIssue(field="仓库库存", sku=variant.sku_code,
-                                               message=f"重新打开待发布后，{warehouse}库存与预期不一致"))
-        if len(codes) != len(expected_codes) or set(codes) != expected_codes:
-            issues.append(ListingIssue(field="变种", message="待发布的规格与有库存的规格不一致"))
-        for name in ("白底图", "场景图"):
-            image = self.marketing_slot(name).locator("img:visible").first
-            with suppress(BrowserError):
-                await image.scroll_into_view_if_needed(timeout=2200)
-            if not await self.marketing_image(name):
-                issues.append(ListingIssue(field=f"营销{name}", message="待发布中未查到图片"))
-            elif name == "场景图" and (saved_images or {}).get("scene_key"):
-                for _ in range(12):
-                    if await self.scene_key() == saved_images["scene_key"]:
-                        break
-                    await asyncio.sleep(.25)
-                else:
-                    issues.append(ListingIssue(field="营销场景图", message="待发布场景图与本次生成的图片不一致"))
-        for name, value in compliance.items():
-            selected = self.field(name).locator(".ant-select-selection-item:visible")
-            if await selected.count() != 1 or (await selected.inner_text()).strip() != value:
-                issues.append(ListingIssue(field=name, message="待发布中未确认保存的合规资料"))
-        if issues:
-            raise ListingIncomplete(*issues)
-
     async def save_with_dimensions(self, button):
         try:
             return await self.save(button)
@@ -2647,7 +2212,7 @@ class ListingForm:
             await self.check_gallery_before_save()
             await page.get_by_role("button", name=button, exact=True).first.click()
             for _ in range(40):
-                if responses and await success.first.is_visible():
+                if responses and responses[0].ok and await success.first.is_visible():
                     return
                 issues = await self.validation_issues(errors)
                 if issues:

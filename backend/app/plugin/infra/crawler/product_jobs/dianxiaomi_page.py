@@ -12,7 +12,6 @@ from uuid import uuid4
 
 from app.plugin.module_product.dianxiaomi_workflow import (
     ClaimShop, ListingIncomplete, ListingPreparation, PageOperationFailed, PageResultUnknown, process_claim_batch,
-    process_pending_batch,
 )
 
 from ..auth_session import AuthSessionStore
@@ -89,8 +88,8 @@ def _safe_hint(text):
 
 
 FILTER_SECONDS = 15
-READBACK_SECONDS = 60
-WRITE_STEPS = {"填写并保存", "补写采集箱", "补写待发布"}
+LOOKUP_SECONDS = 60
+WRITE_STEPS = {"填写并保存", "补写采集箱"}
 
 
 class FailureScreenshots:
@@ -134,125 +133,80 @@ class FailureScreenshots:
 class TracedPages:
     """每个批次独享。写操作只提交一次，重试只针对只读查询。"""
 
-    def __init__(self, pages, job_id, *, reuse_only=False):
+    def __init__(self, pages, job_id):
         self.pages = pages
         self.job_id = job_id
-        self.reuse_only = reuse_only
-        self.submitted = set()
-        self.saved = set()
         self.errors = {}
         self.report = lambda message: None
         self.position = ""
-        self.unverified = set()
         self.screenshots = FailureScreenshots(job_id)
 
     def _budget(self, label, key):
-        return 360 if label in WRITE_STEPS else READBACK_SECONDS
+        return 360 if label in WRITE_STEPS else LOOKUP_SECONDS
 
-    async def _step(self, label, url, shop, action, *, readback=False):
+    async def _step(self, label, url, shop, action):
         self.report(f"{label}中 {self.position}")
         key = (url, shop)
-        for attempt, delay in enumerate((0, 2, 5) if readback else (0,), 1):
-            if delay:
-                await asyncio.sleep(delay)
-            page = getattr(self.pages, "page", None)
-            before = await self.screenshots.before(page)
-            start = monotonic()
-            status = "异常"
+        page = getattr(self.pages, "page", None)
+        before = await self.screenshots.before(page)
+        start = monotonic()
+        status = "异常"
+        try:
             try:
                 budget = self._budget(label, key)
-                try:
-                    if budget is not None and budget <= 0:
-                        raise TimeoutError
-                    async with asyncio.timeout(budget):
-                        result = await action()
-                except TimeoutError as exc:
-                    if label in WRITE_STEPS and key not in getattr(self.pages, "pending_fields", {}):
-                        self.unverified.add(key)
-                    elapsed = monotonic() - start
-                    stage = getattr(self.pages, "editor_stage", "") if label in WRITE_STEPS else ""
-                    detail = f"，最后执行步骤为{stage}" if isinstance(stage, str) and stage else ""
-                    raise PageResultUnknown(f"{label}超时（{elapsed:.1f} 秒）{detail}，需核对原记录") from exc
-                if readback and not result:
-                    raise PageResultUnknown("查询尚未找到匹配记录")
-                status = "完成" if result is not None else "返回空值"
-                self.errors.get(key, {}).pop(label, None)
-                return result
-            except (PageOperationFailed, PageResultUnknown) as exc:
-                await self.screenshots.failed(page, f"{label}-{attempt}", before)
-                if label in WRITE_STEPS and key not in getattr(self.pages, "pending_fields", {}):
-                    self.unverified.add(key)
-                status = _safe_hint(str(exc)) or type(exc).__name__
-                if not isinstance(exc, ListingIncomplete) or not exc.issues:
-                    self.errors.setdefault(key, {})[label] = status
-                if not readback or attempt == 3 or isinstance(exc, PageOperationFailed):
-                    raise
-            except Exception as exc:
-                await self.screenshots.failed(page, f"{label}-{attempt}", before)
-                status = type(exc).__name__
-                raise
-            finally:
-                logging.getLogger(__name__).warning(
-                    "dx job=%s offer=%s platform=%s step=%s attempt=%d elapsed_ms=%d result=%s",
-                    self.job_id, urlsplit(url).path.split("/")[-1], shop.platform if shop else "-",
-                    label, attempt, (monotonic() - start) * 1000, status,
-                )
+                if budget is not None and budget <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(budget):
+                    result = await action()
+            except TimeoutError as exc:
+                stage = getattr(self.pages, "editor_stage", "") if label in WRITE_STEPS else ""
+                detail = f"，最后执行步骤为{stage}" if isinstance(stage, str) and stage else ""
+                raise PageResultUnknown(f"{label}超时（{monotonic() - start:.1f} 秒）{detail}") from exc
+            status = "完成" if result is not None else "返回空值"
+            self.errors.get(key, {}).pop(label, None)
+            return result
+        except (PageOperationFailed, PageResultUnknown) as exc:
+            await self.screenshots.failed(page, label, before)
+            status = _safe_hint(str(exc)) or type(exc).__name__
+            if not isinstance(exc, ListingIncomplete) or not exc.issues:
+                self.errors.setdefault(key, {})[label] = status
+            raise
+        except Exception as exc:
+            await self.screenshots.failed(page, label, before)
+            status = type(exc).__name__
+            raise
+        finally:
+            logging.getLogger(__name__).warning(
+                "dx job=%s offer=%s platform=%s step=%s elapsed_ms=%d result=%s",
+                self.job_id, urlsplit(url).path.split("/")[-1], shop.platform if shop else "-",
+                label, (monotonic() - start) * 1000, status,
+            )
 
     async def find_capture(self, url):
-        return await self._step("通用采集箱查询", url, None, lambda: self.pages.find_capture(url),
-                                readback=self.reuse_only)
+        return await self._step("定位通用采集箱商品", url, None, lambda: self.pages.find_capture(url))
 
     async def capture(self, url):
-        if self.reuse_only:
-            raise PageResultUnknown("仅复用原采集记录")
-        try:
-            await self._step("提交采集", url, None, lambda: self.pages.capture(url))
-        except PageResultUnknown:
-            pass  # 提交结果未知也只能读，绝不重发。
-        return await self._step("采集后回查", url, None, lambda: self.pages.find_capture(url), readback=True)
+        await self._step("提交采集", url, None, lambda: self.pages.capture(url))
+        return url
 
     async def claim(self, url, shop):
-        self.submitted.add((url, shop))
         return await self._step("认领提交", url, shop, lambda: self.pages.claim(url, shop))
 
     async def find_claim(self, url, shop):
-        after = (url, shop) in self.submitted
-        return await self._step("认领后回查" if after else "目标采集箱查询", url, shop,
-                                lambda: self.pages.find_claim(url, shop), readback=after)
-
-    async def find_pending(self, url, shop):
-        if (url, shop) in self.unverified:
-            # An old draft still present in the list cannot prove a timed-out edit was saved.
-            raise PageResultUnknown("未完成填写，不能仅凭列表确认保存")
-        label = "保存后回查" if (url, shop) in self.saved else "待发布查询"
-        return await self._step(label, url, shop, lambda: self.pages.find_pending(url, shop))
-
-    async def save_pending(self, url, shop, listing):
-        self.saved.add((url, shop))
-        return await self._step("填写并保存", url, shop, lambda: self.pages.save_pending(url, shop, listing))
+        return await self._step("定位目标采集箱商品", url, shop, lambda: self.pages.find_claim(url, shop))
 
     async def save_existing_claim(self, url, shop, listing, record):
-        self.saved.add((url, shop))
         return await self._step("补写采集箱", url, shop,
                                 lambda: self.pages.save_existing_claim(url, shop, listing, record))
 
-    async def save_existing_pending(self, url, shop, listing, record):
-        self.saved.add((url, shop))
-        return await self._step("补写待发布", url, shop,
-                                lambda: self.pages.save_existing_pending(url, shop, listing, record))
-
     def output(self, row):
         item = asdict(row)
-        key = (row.source_url, row.shop)
-        if row.state == "pending" and isinstance(confirmed := getattr(self.pages, "confirmed_skus", None), dict):
-            item["issues"] = tuple(issue for issue in row.issues if not (
-                issue.get("field") == "规格图" and issue.get("sku") in confirmed.get(key, ())
-            ))
-        if row.state in ("failed", "check_required"):
-            error = self.errors.get(key) or self.errors.get((row.source_url, None))
-            if error or not row.issues:
-                details = error or {"记录核对": "未确认唯一匹配的店小秘记录"}
-                item["issues"] = (*row.issues, *({"field": k, "message": v} for k, v in details.items()))
+        if row.state == "failed":
+            error = self.errors.get((row.source_url, row.shop)) or self.errors.get((row.source_url, None))
+            if error and not row.issues:
+                item["issues"] = tuple({"field": k, "message": v} for k, v in error.items())
+            elif not row.issues:
+                item["issues"] = ({"field": "定位商品", "message": "采集箱未找到唯一匹配的商品"},)
         return item
 
 
@@ -676,7 +630,9 @@ class DianxiaomiPages:
         raise PageResultUnknown("采集箱超过本次回查页数上限")
 
 
-async def collect_and_claim(request, _job_id, *, auth_dir, executable, reuse_only=False, report=None):
+async def collect_and_claim(request, _job_id, *, auth_dir, executable, report=None):
+    if request.get("refresh_record_id"):
+        raise ValueError("已停用更新待发布档案")
     state = session_store(auth_dir).load(discard_expired=False)
     if not state:
         raise CollectionFailure("needs_login", "session_missing")
@@ -690,11 +646,8 @@ async def collect_and_claim(request, _job_id, *, auth_dir, executable, reuse_onl
             from .aliexpress_pending import AliexpressPendingPages
 
             listings = {url: ListingPreparation.model_validate(request["listings"][url]) for url in request["source_urls"]}
-            refresh = {
-                (next(iter(listings)), next(iter(draft_names))): request["refresh_record_id"]
-            } if request.get("refresh_record_id") else None
             adapter = AliexpressPendingPages(page, draft_names)
-            pages = TracedPages(adapter, _job_id, reuse_only=reuse_only)
+            pages = TracedPages(adapter, _job_id)
             adapter.failure_screenshots = pages.screenshots
             if report:
                 pages.report = lambda message: report(_job_id, message)
@@ -710,19 +663,14 @@ async def collect_and_claim(request, _job_id, *, auth_dir, executable, reuse_onl
                 previous_stage, stage_started = stage, now
                 pages.report(f"{stage}中 {pages.position}")
             adapter.editor_progress = editor_progress
-            if not refresh and not reuse_only:
-                page.set_default_navigation_timeout(45000)
-                results = await process_grouped(pages, listings, list(draft_names))
-            else:
-                results = await process_pending_batch(
-                    pages, listings, list(draft_names), refresh_records=refresh,
-                )
+            page.set_default_navigation_timeout(45000)
+            results = await process_grouped(pages, listings, list(draft_names))
             return {"items": [
                 {**pages.output(row), "category": adapter.categories.get((row.source_url, row.shop))}
                 for row in results
             ]}
         else:
-            pages = TracedPages(DianxiaomiPages(page, draft_names), _job_id, reuse_only=reuse_only)
+            pages = TracedPages(DianxiaomiPages(page, draft_names), _job_id)
             pages.pages.failure_screenshots = pages.screenshots
         results = await process_claim_batch(pages, request["source_urls"], list(draft_names))
         return {"items": [pages.output(row) for row in results]}

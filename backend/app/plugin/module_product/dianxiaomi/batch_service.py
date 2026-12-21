@@ -140,7 +140,7 @@ async def eligible_shops(auth, db):
     return [shop for shop in await shop_options(auth, db) if not shop["disabled"]]
 
 
-async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=(), *, sku_selections=None, redis=None, regenerate=False, background=False):
+async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=(), *, sku_selections=None, redis=None, background=False):
     source_ids = list(dict.fromkeys(source_ids))
     pool_ids = list(dict.fromkeys(pool_ids))
     if not 1 <= len(source_ids) + len(pool_ids) <= 30:
@@ -181,8 +181,6 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
     source_refs.update({by_source[id_]: (id_, False) for id_ in source_ids})
     if len(source_refs) != len(source_ids) + len(pool_ids):
         raise CustomException(msg="同一来源链接请只选择一次")
-    if regenerate and (len(source_refs) != 1 or len(targets) != 1):
-        raise CustomException(msg="重新生成并更新时请选择一件商品和一家店铺")
     async with AsyncExitStack() as stack:
         locks = []
         if redis is not None:
@@ -196,7 +194,7 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
         check = await _collector_call("核对待发布记录", lambda client: client.request(
             "POST", "dianxiaomi/preflight", json=payload
         ))
-        groups, record, skipped = _plan(payload, check["matches"], regenerate)
+        groups, skipped = _plan(payload, check["matches"])
         if not groups:
             return {"skipped": skipped, "submitted": 0}
         all_refs = source_refs
@@ -218,7 +216,7 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
                     if skipped:
                         identity = json.dumps([urls, part["shops"]]).encode()
                         key += ":" + hashlib.sha256(identity).hexdigest()[:16]
-                    job = await _stage(part, key, "reserve", record=record)
+                    job = await _stage(part, key, "reserve")
                     results.append(job)
                     if not job.get("replayed"):
                         reserved.append((part, key, job["job_id"]))
@@ -226,19 +224,17 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
                 await _abandon(reserved)
                 raise
             if reserved:
-                task = asyncio.create_task(_generate(reserved, source_refs, snapshot, sku_selections, record, redis))
+                task = asyncio.create_task(_generate(reserved, source_refs, snapshot, sku_selections, redis))
                 _tasks.add(task)
                 task.add_done_callback(_tasks.discard)
             return {**results[0], "submitted": len(results), "skipped": skipped}
         args = () if selected is None else (selected,)
         prepared = await listing.prepare_batch(auth, db, source_refs, *args, redis=redis)
-        _apply_choices(prepared, source_refs, sku_selections, record)
+        _apply_choices(prepared, source_refs, sku_selections)
         jobs = []
         for indices, urls in groups.items():
             part = {"source_urls": urls, "shops": [targets[i] for i in indices],
                     "listings": {url: prepared[url] for url in urls}}
-            if record:
-                part["refresh_record_id"] = record
             if len(json.dumps(part, ensure_ascii=False).encode()) > LISTING_BATCH_BYTES:
                 raise CustomException(msg="本批数据超过 Collector 限额，请分批加入")
             jobs.append(part)
@@ -262,21 +258,15 @@ async def _release_owned(lock):
         await lock.release()
 
 
-def _plan(payload, matches, regenerate):
+def _plan(payload, matches):
     known = {(row["url"], row["platform"], row["name"]): row for row in matches}
-    groups, record, skipped = {}, None, []
+    groups, skipped = {}, []
     for url in payload["source_urls"]:
         indices = []
         for i, shop in enumerate(payload["shops"]):
             match = known.get((url, shop["platform"], shop["name"]))
             if match and match["busy"]:
                 reason = "排队或执行中"
-            elif regenerate:
-                if not match or not match["record"]:
-                    raise CustomException(msg="未找到已确认的待发布记录，请先加入工作流")
-                record = match["record"]
-                indices.append(i)
-                continue
             elif match:
                 identifier = match.get("batch_id")
                 reason = f"本机已有批次 {identifier[:8]}" if identifier else "本机已有待发布关联记录"
@@ -286,7 +276,7 @@ def _plan(payload, matches, regenerate):
             skipped.append(f"{url.split('/')[-1].split('.')[0]} · {shop['name']} · {reason}")
         if indices:
             groups.setdefault(tuple(indices), []).append(url)
-    return groups, record, skipped
+    return groups, skipped
 
 
 async def delete_job(job_id, selection):
@@ -339,7 +329,7 @@ async def login_entry(operation_id):
 _tasks = set()
 
 
-def _apply_choices(prepared, source_refs, sku_selections, record):
+def _apply_choices(prepared, source_refs, sku_selections):
     # The operator's choice belongs to this submission, never to cached AI output.
     power_by_ref = {(row.id, row.from_pool): (row.power_supply or "").strip() for row in sku_selections or ()}
     for url, ref in source_refs.items():
@@ -351,13 +341,11 @@ def _apply_choices(prepared, source_refs, sku_selections, record):
                 data["power_supply"] = supply
             for variant in data.get("variants", []):
                 variant.setdefault("supply_price_cny", None)
-        if record and (not data or not data.get("title")):
-            raise CustomException(msg="未生成有效刊登资料，已保留原待发布记录")
 
 
-async def _stage(part, key, action, identifier="", record=None):
+async def _stage(part, key, action, identifier=""):
     headers = {"Idempotency-Key": key}
-    part = {"preparation": action, "batch": part, "job_id": identifier, "refresh": record}
+    part = {"preparation": action, "batch": part, "job_id": identifier}
     return await _collector_call("登记店小秘任务", lambda client: client.request(
         "POST", "dianxiaomi/jobs", json=part, headers=headers
     ))
@@ -368,7 +356,7 @@ async def _abandon(jobs):
                          return_exceptions=True)
 
 
-async def _generate(jobs, sources, snapshot, selections, record, redis):
+async def _generate(jobs, sources, snapshot, selections, redis):
     async def heartbeat():
         while True:
             await asyncio.sleep(30)
@@ -379,12 +367,10 @@ async def _generate(jobs, sources, snapshot, selections, record, redis):
     try:
         batch_ids = {url: identifier for part, _, identifier in jobs for url in part["source_urls"]}
         prepared = await listing.render_batch(sources, snapshot, redis=redis, batch_ids=batch_ids)
-        _apply_choices(prepared, sources, selections, record)
+        _apply_choices(prepared, sources, selections)
         for job in list(jobs):
             part, key, identifier = job
             body = {**part, "listings": {url: prepared[url] for url in part["source_urls"]}}
-            if record:
-                body["refresh_record_id"] = record
             try:
                 if len(json.dumps(body, ensure_ascii=False).encode()) > LISTING_BATCH_BYTES:
                     raise ValueError("listing_batch_too_large")

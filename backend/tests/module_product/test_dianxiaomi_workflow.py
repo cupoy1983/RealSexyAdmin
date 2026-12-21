@@ -18,7 +18,6 @@ from app.plugin.module_product.dianxiaomi_workflow import (
     PageResultUnknown,
     PendingListing,
     process_claim_batch,
-    process_pending_batch,
 )
 
 FIRST = "https://detail.1688.com/offer/1.html"
@@ -71,23 +70,6 @@ async def test_reuses_existing_claim_and_captures_once_for_remaining_shops():
     ]
 
 
-@pytest.mark.asyncio
-async def test_recovers_ambiguous_claim_by_readback_and_continues_after_failure():
-    pages = AsyncMock()
-    pages.find_claim.side_effect = [None, None, "found-after-timeout", None, None, "next-ali", None]
-    pages.find_capture.side_effect = ["capture-1", "capture-2"]
-    pages.claim.side_effect = [PageResultUnknown(), PageOperationFailed(), None, PageResultUnknown()]
-
-    results = await process_claim_batch(pages, [FIRST, SECOND], [ALI, COUPANG])
-
-    pages.capture.assert_not_awaited()
-    assert pages.claim.await_args_list == [
-        call("capture-1", ALI),
-        call("capture-1", COUPANG),
-        call("capture-2", ALI),
-        call("capture-2", COUPANG),
-    ]
-    assert [row.state for row in results] == ["claimed", "failed", "claimed", "check_required"]
 
 
 @pytest.mark.asyncio
@@ -100,7 +82,7 @@ async def test_failed_precheck_leaves_that_shop_for_manual_reconciliation():
 
     pages.capture.assert_not_awaited()
     pages.claim.assert_awaited_once_with("already-collected", COUPANG)
-    assert [row.state for row in results] == ["check_required", "claimed"]
+    assert [row.state for row in results] == ["failed", "claimed"]
 
 
 def pending_listing():
@@ -251,48 +233,10 @@ async def test_preparation_continues_without_inventing_stock(monkeypatch, raw_st
     render.assert_awaited_once()
 
 
-async def test_pending_reuses_existing_record_without_opening_editor():
-    pages = AsyncMock()
-    pages.find_pending.return_value = "already-there"
-    results = await process_pending_batch(pages, {FIRST: ListingPreparation()}, [ALI])
-    assert (results[0].state, results[0].record_id) == ("pending_existing", "already-there")
-    pages.find_claim.assert_not_awaited()
-    pages.save_pending.assert_not_awaited()
 
 
-async def test_pending_refresh_requires_the_expected_record_and_never_reclaims():
-    pages = AsyncMock()
-    pages.find_pending.side_effect = ["draft-1", "draft-1", "different-draft"]
-    prepared = ListingPreparation(listing=pending_listing())
-
-    updated = await process_pending_batch(
-        pages, {FIRST: prepared}, [ALI], refresh_records={(FIRST, ALI): "draft-1"}
-    )
-    mismatched = await process_pending_batch(
-        pages, {FIRST: prepared}, [ALI], refresh_records={(FIRST, ALI): "draft-1"}
-    )
-
-    assert (updated[0].state, updated[0].record_id) == ("pending", "draft-1")
-    assert mismatched[0].state == "check_required"
-    pages.save_existing_pending.assert_awaited_once_with(FIRST, ALI, prepared.listing, "draft-1")
-    pages.find_claim.assert_not_awaited()
-    pages.capture.assert_not_awaited()
 
 
-async def test_refresh_updates_exact_claim_and_keeps_field_issues_after_save():
-    pages = AsyncMock()
-    pages.find_pending.side_effect = [None, "original"]
-    pages.find_claim.return_value = "original"
-    issue = ListingIssue(field="材质", message="没有匹配选项")
-    pages.save_existing_claim.return_value = (issue.model_dump(),)
-    listing = pending_listing()
-    result = await process_pending_batch(
-        pages, {FIRST: ListingPreparation(listing=listing)}, [ALI],
-        refresh_records={(FIRST, ALI): "original"},
-    )
-    assert (result[0].state, result[0].record_id, result[0].issues) == ("pending", "original", (issue.model_dump(),))
-    pages.save_existing_claim.assert_awaited_once_with(FIRST, ALI, listing, "original")
-    pages.capture.assert_not_awaited()
 
 
 async def test_form_keeps_filling_after_title_and_specs_fail():
@@ -453,56 +397,12 @@ async def test_listing_retries_network_failures_and_uses_backup_for_network_or_q
         group.assert_not_awaited()
 
 
-async def test_old_queue_snapshot_reports_missing_stock_and_still_attempts_save():
-    pages = AsyncMock()
-    pages.find_pending.side_effect = [None, "pending-id"]
-    pages.find_claim.return_value = "claim-id"
-    pages.save_pending.return_value = ()
-    payload = pending_listing().model_dump(mode="json")
-    del payload["variants"][0]["stock"]
-    result = await process_pending_batch(pages, {FIRST: ListingPreparation(listing=PendingListing.model_validate(payload))}, [ALI])
-    assert result[0].state == "pending"
-    assert [(issue["field"], issue["sku"]) for issue in result[0].issues] == [("1688 库存", "TEST-01")]
-    pages.save_pending.assert_awaited_once()
 
 
-async def test_pending_does_not_report_success_when_saved_fields_differ():
-    pages = AsyncMock()
-    pages.find_pending.side_effect = [None, ListingIncomplete(ListingIssue(field="PC端描述"))]
-    pages.find_claim.return_value = "claim-id"
-    results = await process_pending_batch(pages, {FIRST: ListingPreparation(listing=pending_listing())}, [ALI])
-    assert results[0].state == "check_required"
-    assert results[0].issues[0]["field"] == "PC端描述"
 
 
-async def test_pending_missing_fields_are_reported_per_sku_and_next_product_continues():
-    pages = AsyncMock()
-    pages.find_pending.side_effect = [None, None, None]
-    pages.find_claim.side_effect = ["claimed-1", "claimed-2"]
-    listing = pending_listing()
-    pages.save_pending.side_effect = ListingIncomplete(
-        ListingIssue(field="材质", message="店小秘没有来源材质的对应选项")
-    )
-    results = await process_pending_batch(pages, {
-        FIRST: ListingPreparation(issues=[ListingIssue(field="包装长（cm）", sku="TEST-01")]),
-        SECOND: ListingPreparation(listing=listing),
-    }, [ALI])
-    assert [result.state for result in results] == ["missing_fields", "missing_fields"]
-    assert results[0].issues[0]["sku"] == "TEST-01"
-    assert results[1].issues[0]["field"] == "材质"
-    pages.save_pending.assert_awaited_once_with(SECOND, ALI, listing)
 
 
-@pytest.mark.parametrize("pending_id,expected", [("verified", "pending"), (None, "check_required")])
-async def test_pending_rechecks_ambiguous_save_without_retrying(pending_id, expected):
-    pages = AsyncMock()
-    pages.find_pending.side_effect = [None, pending_id]
-    pages.find_claim.return_value = "claimed"
-    pages.save_pending.side_effect = PageResultUnknown()
-    results = await process_pending_batch(pages, {FIRST: ListingPreparation(listing=pending_listing())}, [ALI])
-    assert results[0].state == expected
-    pages.save_pending.assert_awaited_once()
-    assert pages.find_pending.await_count == 2
 
 
 def test_retry_preserves_first_prepared_snapshot(tmp_path):
@@ -677,7 +577,7 @@ async def test_dimensions_do_not_retry_unknown_save():
 
 
 @pytest.mark.asyncio
-async def test_delayed_capture_and_claim_readbacks_never_repeat_writes(monkeypatch, caplog):
+async def test_uncertain_claim_ends_without_another_lookup(monkeypatch, caplog):
     from app.plugin.infra.crawler.product_jobs import dianxiaomi_page as dx
 
     monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
@@ -687,10 +587,12 @@ async def test_delayed_capture_and_claim_readbacks_never_repeat_writes(monkeypat
     page.claim.side_effect = PageResultUnknown("确认超时")
     traced = dx.TracedPages(page, "test")
     row, = await process_claim_batch(traced, [FIRST], [ALI])
-    assert row.record_id == "found" and row.state == "claimed"
+    assert row.record_id is None and row.state == "failed"
+    assert page.find_claim.await_count == 1
+    page.find_capture.assert_awaited_once()
     page.claim.assert_awaited_once_with(FIRST, ALI)
     page.capture.assert_awaited_once_with(FIRST)
-    assert "step=采集后回查 attempt=3" in caplog.text and "elapsed_ms=" in caplog.text
+    assert "step=认领提交" in caplog.text and "elapsed_ms=" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -705,24 +607,12 @@ async def test_claim_exhaustion_keeps_notice_and_stage(monkeypatch):
     traced = dx.TracedPages(page, "test")
     row, = await process_claim_batch(traced, [FIRST], [ALI])
     issues = traced.output(row)["issues"]
-    assert row.state == "check_required" and page.find_claim.await_count == 4
-    assert [issue["field"] for issue in issues] == ["认领提交", "认领后回查"]
+    assert row.state == "failed" and page.find_claim.await_count == 1
+    assert [issue["field"] for issue in issues] == ["认领提交"]
     assert "secret" not in str(issues)
     page.claim.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_reuse_only_never_creates_capture(monkeypatch):
-    from app.plugin.infra.crawler.product_jobs import dianxiaomi_page as dx
-
-    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
-    page = AsyncMock()
-    page.find_claim.return_value = page.find_capture.return_value = None
-    traced = dx.TracedPages(page, "test", reuse_only=True)
-    row, = await process_claim_batch(traced, [FIRST], [ALI])
-    assert traced.output(row)["issues"][0]["field"] == "通用采集箱查询"
-    page.capture.assert_not_awaited()
-    page.claim.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -830,62 +720,10 @@ async def test_image_only_validation_ignores_inferred_variants_but_checks_number
         assert "产品标题" in partial.failures and "英文描述" in partial.failures
 
 
-@pytest.mark.asyncio
-async def test_stock_grid_waits_for_codes_and_stable_header(monkeypatch):
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
-    form = dx.ListingForm(MagicMock())
-    table = form.page.get_by_text.return_value.first.locator.return_value
-    rows = table.locator.return_value.filter.return_value
-    rows.locator.return_value.evaluate_all = AsyncMock(side_effect=[[""], ["A", "B"], ["A", "B"], ["A", "B"]])
-    form.stock_column = AsyncMock(side_effect=[4, 6, 6])
-    variants = [SimpleNamespace(sku_code=x) for x in ("A", "B")]
-    assert await form.ready_stock_grid(variants) == (rows, ["A", "B"], 6)
-    rows.locator.return_value.evaluate_all = AsyncMock(return_value=["A", "C"])
-    with pytest.raises(PageResultUnknown, match="未稳定"):
-        await form.ready_stock_grid(variants)
 
 
-@pytest.mark.asyncio
-async def test_readback_retries_with_original_expectations_only(monkeypatch):
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
-    page = dx.AliexpressPendingPages(MagicMock(), {})
-    expected = object()
-    page.pending_fields[FIRST, ALI] = expected
-    page._read_pending = AsyncMock(side_effect=[PageResultUnknown(), PageResultUnknown(), "original"])
-    assert await page.find_pending(FIRST, ALI) == "original"
-    assert page._read_pending.await_args_list == [call(FIRST, ALI, expected)] * 3
-    page.pending_fields[FIRST, ALI] = expected
-    page._read_pending = AsyncMock(side_effect=ListingIncomplete(ListingIssue(field="库存")))
-    with pytest.raises(ListingIncomplete):
-        await page.find_pending(FIRST, ALI)
-    page._read_pending.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_recheck_preserves_failure_history_and_requires_same_record(tmp_path):
-    queue = ClaimQueue(tmp_path / "recheck.db")
-    request = {"source_urls": [FIRST], "shops": [{"platform": ALI.platform, "name": ALI.shop_id}],
-               "listings": {FIRST: {"listing": pending_listing().model_dump()}}}
-    meta, _ = queue.submit("office", "recheck-task", request)
-    job = meta["job_id"]
-    queue.set_enabled(True)
-    queue.claim()
-    result = {"items": [{"source_url": FIRST, "shop": vars(ALI), "record_id": "original",
-                         "state": "check_required", "issues": [{"field": "保存后回查", "message": "超时"}]}]}
-    queue.finish(job, "succeeded", result=result)
-    with pytest.raises(ValueError):
-        await queue.recheck_pending("office", job, AsyncMock(return_value="wrong"))
-    assert queue.get("office", job, result=True) == result
-    await queue.recheck_pending("office", job, AsyncMock(return_value="original"))
-    assert queue.get("office", job, result=True)["items"][0]["state"] == "pending"
-    with queue.connection() as db:
-        assert db.execute("SELECT reason FROM listing_field_issues").fetchone()[0] == "超时"
-    with pytest.raises(ValueError):
-        await queue.recheck_pending("office", job, AsyncMock(return_value="original"))
 
 
 async def test_brand_sync_retry_once():
@@ -1088,31 +926,6 @@ async def test_upload_failure_records_both_stages(monkeypatch):
     assert "第1次：提交文件" in message and "第2次：提交文件" in message and "private" not in message
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("existing,matched", [(True, True), (False, True), (False, False)])
-async def test_repair_empty_slot_only(monkeypatch, existing, matched):
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
-    form = dx.ListingForm(MagicMock())
-    names = form.page.locator.return_value
-    names.evaluate_all = AsyncMock(return_value=["M" if matched else "L"])
-    names.nth.return_value.input_value = AsyncMock(return_value="M")
-    names.nth.return_value.locator.return_value.scroll_into_view_if_needed = AsyncMock()
-    form.image_previews = AsyncMock(return_value=["https://keep"] if existing else [])
-    form.ready_stock_grid = AsyncMock(return_value=(None, ["SKU-1"], 0))
-    form.save = AsyncMock()
-    form.upload_sku_image = AsyncMock(return_value="https://uploaded")
-    listing = SimpleNamespace(images=[], sku_images=[SimpleNamespace(url="https://img")],
-                              variants=[SimpleNamespace(image="https://img", name="M", sku_code="SKU-1")])
-    saved = {}
-    assert await form.repair_missing_images(listing, saved) == (matched and not existing)
-    if matched and not existing:
-        form.save.assert_awaited_once_with("保存")
-        assert saved["variants"]["SKU-1"] == "https://uploaded"
-    else:
-        form.upload_sku_image.assert_not_awaited()
-        form.save.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1139,29 +952,6 @@ async def test_failed_sku_request_reports_http_stage_without_url(monkeypatch):
     assert form.page.remove_listener.call_count == 2
 
 
-@pytest.mark.asyncio
-async def test_after_repair_read_timeout_does_not_repeat_write(monkeypatch):
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
-    pages = dx.AliexpressPendingPages(MagicMock(), {ALI: "shop"})
-    pages._find_claim = AsyncMock(return_value="original")
-    pages.open_editor = AsyncMock(side_effect=[AsyncMock(), AsyncMock(), AsyncMock()])
-    form = MagicMock()
-    form.verify_identity = AsyncMock()
-    form.repair_missing_images = AsyncMock(return_value=True)
-    form.verify_saved = AsyncMock(side_effect=[PageResultUnknown(), None])
-    monkeypatch.setattr(dx, "ListingForm", MagicMock(return_value=form))
-    saved = {"record_id": "original", "repair_allowed": True}
-    pages.pending_fields[FIRST, ALI] = (MagicMock(), "", {}, {}, saved)
-    assert await pages.find_pending(FIRST, ALI) == "original"
-    form.repair_missing_images.assert_awaited_once()
-    assert form.verify_saved.await_count == 2 and pages.open_editor.await_count == 3
-    pages.pending_fields[FIRST, ALI] = (MagicMock(), "", {}, {}, dict(saved, repair_allowed=True))
-    pages._find_claim.return_value = "different"
-    with pytest.raises(PageResultUnknown):
-        await pages.find_pending(FIRST, ALI)
-    form.repair_missing_images.assert_awaited_once()
 
 
 @pytest.mark.parametrize("vertical", [False, True])
@@ -1666,43 +1456,6 @@ def test_bad_box_does_not_discard_other_translations():
     assert [(i, str(e)) for i, e in errors] == [(1, "mixed text region")]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stall", ["write", "read"])
-async def test_slow_shop_keeps_next_shop_and_never_repeats_save(monkeypatch, stall):
-    from app.plugin.infra.crawler.product_jobs import dianxiaomi_page as dx
-
-    second = dx.ClaimShop(ALI.platform, "second")
-    page = AsyncMock()
-    page.pending_fields = {}
-    page.find_claim.return_value = "claimed"
-    traced = dx.TracedPages(page, "test")
-    assert traced._budget("填写并保存", None) == 360
-    original = traced._budget
-
-    def budget(label, key):
-        if key[1] == ALI and label == ("填写并保存" if stall == "write" else "保存后回查"):
-            return .01
-        return original(label, key)
-
-    monkeypatch.setattr(traced, "_budget", budget)
-
-    async def find(url, shop):
-        if (url, shop) not in traced.saved:
-            return None
-        if shop == ALI and stall == "read":
-            await dx.asyncio.Event().wait()
-        return "verified"
-
-    async def save(url, shop, listing):
-        if shop == ALI and stall == "write":
-            await dx.asyncio.Event().wait()
-
-    page.find_pending.side_effect = find
-    page.save_pending.side_effect = save
-    rows = await process_pending_batch(traced, {FIRST: ListingPreparation(listing=pending_listing())}, [ALI, second])
-    assert [row.state for row in rows] == ["check_required", "pending"]
-    assert "超时" in str(traced.output(rows[0])["issues"])
-    assert page.save_pending.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -1746,14 +1499,6 @@ async def test_sku_same_bytes_skip_upload_even_with_unchanged_url(monkeypatch):
     assert await form.matching_sku_preview(["https://other.example/sku.jpg"], image) is None
 
 
-def test_sku_readback_resolves_only_confirmed_upload_warnings():
-    from app.plugin.infra.crawler.product_jobs import dianxiaomi_page as dx
-    from app.plugin.module_product.dianxiaomi_workflow import ClaimResult
-
-    traced = dx.TracedPages(SimpleNamespace(confirmed_skus={(FIRST, ALI): {"A"}}), "test")
-    issues = ({"field": "规格图", "sku": "A"}, {"field": "规格图", "sku": "B"}, {"field": "库存", "sku": "A"})
-    assert traced.output(ClaimResult(FIRST, ALI, "pending", issues=issues))["issues"] == issues[1:]
-    assert traced.output(ClaimResult(FIRST, ALI, "check_required", issues=issues))["issues"] == issues
 
 
 def deletion_job(queue, key, state="succeeded"):
@@ -1916,23 +1661,6 @@ def test_region_accepts_only_unambiguous_chinese_source(field):
     assert listing_service._review(raw, 4)[0].text_regions[0].source == ""
 
 
-@pytest.mark.asyncio
-async def test_pending_preflight_retries_timeout_once_only(monkeypatch):
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
-    page = dx.AliexpressPendingPages(MagicMock(), {})
-    failure = PageResultUnknown("筛选超时")
-    failure.__cause__ = TimeoutError()
-    page._read_pending = AsyncMock(side_effect=[failure, "existing"])
-    assert await page.find_pending(FIRST, ALI) == "existing"
-    page._read_pending = AsyncMock(side_effect=[failure, failure, "unexpected"])
-    with pytest.raises(PageResultUnknown):
-        await page.find_pending(FIRST, ALI)
-    assert page._read_pending.await_count == 2
-    page._read_pending = AsyncMock(return_value=None)
-    assert await page.find_pending(FIRST, ALI) is None
-    page._read_pending.assert_awaited_once()
 
 
 @pytest.mark.parametrize("size,hint,vertical", [
@@ -1978,7 +1706,7 @@ def test_pending_preflight_and_missing_price(tmp_path):
     payload = batch.model_dump(exclude_none=True)
     assert ClaimBatch.model_validate(payload).listings[FIRST].listing.variants[0].supply_price_cny is None
     job, _ = queue.submit("office", "test-queue", payload)
-    assert not _plan(payload, queue.preflight("office", batch)["matches"], False)[0]
+    assert not _plan(payload, queue.preflight("office", batch)["matches"])[0]
     queue.set_enabled(True)
     queue.claim()
     assert all(row["busy"] for row in queue.preflight("office", batch)["matches"])
@@ -1987,7 +1715,7 @@ def test_pending_preflight_and_missing_price(tmp_path):
         for url, state in zip(urls, ("pending_existing", "check_required", "failed"))
     ]})
     matches = queue.preflight("office", batch)["matches"]
-    assert not _plan(payload, matches, False)[0]
+    assert not _plan(payload, matches)[0]
     assert not queue.preflight("other", batch)["matches"]
     with queue.connection() as db:
         db.execute("DELETE FROM jobs")
@@ -2025,11 +1753,12 @@ async def test_batch_collect_once_then_edit_by_shop(monkeypatch):
             expected.append((shop, url))
     assert events == expected
     assert len(result) == 27 and all(row.state == "pending" for row in result)
+    adapter.find_pending.assert_not_awaited()
 
 
 
 @pytest.mark.asyncio
-async def test_batch_checks_after_uncertain_submit_without_repeating_capture(monkeypatch):
+async def test_batch_stops_after_uncertain_submit_without_remote_lookup(monkeypatch):
     from app.plugin.infra.crawler.product_jobs import dianxiaomi_batch as batch
     from app.plugin.infra.crawler.product_jobs.dianxiaomi_page import TracedPages
 
@@ -2043,7 +1772,10 @@ async def test_batch_checks_after_uncertain_submit_without_repeating_capture(mon
     items = {url: ListingPreparation(listing=pending_listing()) for url in (FIRST, SECOND)}
     result = await batch.process_grouped(TracedPages(adapter, "test"), items, [ALI])
     adapter.capture_many.assert_awaited_once_with([FIRST, SECOND], (ALI,))
-    assert [item.state for item in result] == ["pending", "pending"]
+    assert [item.state for item in result] == ["failed", "failed"]
+    adapter.find_claim.assert_not_awaited()
+    adapter.find_pending.assert_not_awaited()
+    adapter.save_existing_claim.assert_not_awaited()
 
 
 def test_local_history_blocks_duplicate_until_verified_deletion(tmp_path):
@@ -2063,7 +1795,7 @@ def test_local_history_blocks_duplicate_until_verified_deletion(tmp_path):
     with pytest.raises(JobError, match="claim_already_exists"):
         submit("second", original)
     matches = queue.preflight("owner", ClaimBatch.model_validate(mixed))["matches"]
-    assert _plan(mixed, matches, False)[0] == {(1,): [FIRST], (0, 1): [SECOND]}
+    assert _plan(mixed, matches)[0] == {(1,): [FIRST], (0, 1): [SECOND]}
     key = FIRST, "aliexpress_full", "A"
     with pytest.raises(ValueError, match="采集箱"):
         queue.delete_verified("owner", first["job_id"], None, lambda targets: {key: "采集箱"})
@@ -2145,8 +1877,8 @@ def test_preparation_is_not_executable_until_ready(tmp_path):
     queue.update_preparation("office", "test-reserve", job["job_id"], ready, "ready")
     assert queue.claim()["job_id"] == job["job_id"]
     assert queue.claim() is None
-    queue.report(job["job_id"], "保存后回查中")
-    assert queue.overview("office")["jobs"][0]["progress"] == "保存后回查中"
+    queue.report(job["job_id"], "保存待发布中")
+    assert queue.overview("office")["jobs"][0]["progress"] == "保存待发布中"
     stale, _ = queue.submit("office", "test-stale", request)
     now = queue.clock()
     queue.clock = lambda: now + 181
@@ -2452,21 +2184,6 @@ async def test_missing_sku_image_keeps_all_skus():
     assert sum(bool(v["image"]) for v in data["variants"]) == 8
 
 
-@pytest.mark.asyncio
-async def test_early_edit_timeout_cannot_confirm_existing_pending():
-    pytest.importorskip("playwright.async_api")
-    from app.plugin.infra.crawler.product_jobs.dianxiaomi_page import TracedPages
-
-    adapter = SimpleNamespace(pending_fields={}, save_existing_pending=AsyncMock(
-        side_effect=PageResultUnknown("编辑页加载失败")
-    ), find_pending=AsyncMock(return_value="old"))
-    traced = TracedPages(adapter, "test")
-    shop = ClaimShop("aliexpress_full", "fixture")
-    with pytest.raises(PageResultUnknown):
-        await traced.save_existing_pending("https://example.org/item", shop, pending_listing(), "old")
-    with pytest.raises(PageResultUnknown):
-        await traced.find_pending("https://example.org/item", shop)
-    adapter.find_pending.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2619,9 +2336,8 @@ def test_round_badge_erases_strokes_outside_the_model_text_box_and_preserves_rim
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("button", ["保存", "保存并移入待发布"])
 @pytest.mark.parametrize("condition", ["generation_failed", "fallback", "missing", "late", "changed", "ready"])
-async def test_editor_never_saves_with_unreplaced_main_images(monkeypatch, button, condition):
+async def test_editor_never_saves_with_unreplaced_main_images(monkeypatch, condition):
     from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
 
     original = "https://example.org/chinese.jpg"
@@ -2666,11 +2382,11 @@ async def test_editor_never_saves_with_unreplaced_main_images(monkeypatch, butto
     pages.open_editor = AsyncMock(return_value=page)
 
     if condition in ("ready", "late"):
-        await pages._save_editor(FIRST, ALI, listing, "draft-1", button)
-        form.save_with_dimensions.assert_awaited_once_with(button)
+        await pages._save_editor(FIRST, ALI, listing, "draft-1")
+        form.save_with_dimensions.assert_awaited_once_with(dx.PENDING_BUTTON)
     else:
         with pytest.raises(dx.ListingIncomplete) as failure:
-            await pages._save_editor(FIRST, ALI, listing, "draft-1", button)
+            await pages._save_editor(FIRST, ALI, listing, "draft-1")
         assert any("未保存" in issue.message for issue in failure.value.issues)
         if condition == "missing":
             assert any("额外等待 20 秒" in issue.message for issue in failure.value.issues)
@@ -2701,60 +2417,10 @@ async def test_wait_for_late_gallery_previews_checks_bytes_until_new_card_appear
     form.upload_image.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_saved_gallery_waits_for_cards_and_reports_readback_failure(monkeypatch):
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    form = dx.ListingForm(MagicMock())
-    old = ["https://img.dianxiaomi.com/main.jpg"]
-    current = ["https://img.dianxiaomi.com/main.jpg?preview=1"]
-    form.saved_images.update(gallery_guard=True, verified_gallery=old)
-    cards = form.page.locator.return_value.locator.return_value
-    cards.first.locator.return_value.wait_for = AsyncMock()
-    form.wait_for_gallery_readback = AsyncMock(return_value=cards)
-    form.selected_gallery = AsyncMock(side_effect=[[], current])
-    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
-    await form.check_gallery_before_save(readback=True)
-    assert form.selected_gallery.await_count == 2
-
-    form.selected_gallery = AsyncMock(return_value=[])
-    with pytest.raises(ListingIncomplete) as error:
-        await form.check_gallery_before_save(readback=True)
-    assert "已找到待发布记录" in error.value.issues[0].message
 
 
-@pytest.mark.asyncio
-async def test_gallery_readback_waits_for_stable_image_urls(monkeypatch):
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    form = dx.ListingForm(MagicMock())
-    locator = form.page.locator.return_value
-    locator.first.wait_for = AsyncMock()
-    locator.count = AsyncMock(return_value=0)
-    cards = locator.locator.return_value
-    cards.first.locator.return_value.wait_for = AsyncMock()
-    preview = "https://img.dianxiaomi.com/chosen.jpg"
-    cards.evaluate_all = AsyncMock(side_effect=[[""], [preview], [preview]])
-    form.expand_gallery = AsyncMock(return_value=cards)
-    monkeypatch.setattr(dx.asyncio, "sleep", AsyncMock())
-
-    assert await form.wait_for_gallery_readback() is cards
-    assert cards.evaluate_all.await_count == 3
-    assert locator.first.wait_for.await_count == 3
 
 
-@pytest.mark.asyncio
-async def test_pending_gallery_repair_does_not_compare_while_editor_is_loading():
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    form = dx.ListingForm(MagicMock())
-    form.wait_for_gallery_readback = AsyncMock(side_effect=PageResultUnknown("图库仍在加载"))
-    form.gallery_match = AsyncMock()
-    form.sync_gallery = AsyncMock()
-    with pytest.raises(PageResultUnknown, match="图库仍在加载"):
-        await form.reconcile_saved_gallery(pending_listing(), {})
-    form.gallery_match.assert_not_awaited()
-    form.sync_gallery.assert_not_awaited()
 
 
 def test_gallery_mismatch_reports_extra_card_and_wrong_positions():
@@ -2801,25 +2467,6 @@ async def test_customs_values_reads_existing_rate_code_outside_nested_form():
     assert await form.customs_values(field) == {"税率代码": ["1234567890"]}
 
 
-@pytest.mark.asyncio
-async def test_gallery_requests_back_off_repeated_404_and_preserve_broken_slot_identity():
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    form = dx.ListingForm(MagicMock())
-    source = "https://cbu01.alicdn.com/source.jpg"
-    white = "https://cbu01.alicdn.com/white.jpg"
-    dead = "https://album.dianxiaomi.com/dead.jpg"
-    image = SimpleNamespace(url=source, translated_jpeg="YQ==")
-    listing = SimpleNamespace(gallery_urls=[source, white], images=[image])
-    form.page.request.get = AsyncMock(return_value=SimpleNamespace(
-        ok=False, status=404, dispose=AsyncMock(),
-    ))
-    assert await form.identify_broken_gallery_source(listing, [dead, white], cache={}) == {source: dead}
-    assert await form.gallery_match(dead, image, {}) is None
-    form.page.request.get.assert_awaited_once()
-    assert await form.identify_broken_gallery_source(
-        listing, [dead, "https://cbu01.alicdn.com/other.jpg"], cache={}
-    ) == {}
 
 
 @pytest.mark.asyncio
@@ -2835,62 +2482,9 @@ async def test_pending_write_timeout_reports_last_editor_stage():
     pages = TracedPages(adapter, "timeout-test")
     pages._budget = lambda *_: 0.01
     with pytest.raises(PageResultUnknown, match="最后执行步骤为核对第 2/4 张主图"):
-        await pages._step("补写待发布", FIRST, ALI, stalled)
+        await pages._step("补写采集箱", FIRST, ALI, stalled)
 
 
-@pytest.mark.asyncio
-async def test_existing_gallery_replaces_sole_proven_404_card(monkeypatch):
-    from app.plugin.infra.crawler.product_jobs import aliexpress_pending as dx
-
-    form = dx.ListingForm(MagicMock())
-    form.existing_pending = True
-    original = "https://cbu01.alicdn.com/original.jpg"
-    other = "https://cbu01.alicdn.com/other-source.jpg"
-    white = "https://cbu01.alicdn.com/white.jpg"
-    lost = "https://fixture.dianxiaomi.com/lost.jpg"
-    healthy = "https://fixture.dianxiaomi.com/healthy.jpg"
-    restored = "https://fixture.dianxiaomi.com/restored.jpg"
-    sources = [lost, healthy, white]
-    module = form.page.locator.return_value
-    module.count = AsyncMock(return_value=1)
-    cards = module.locator.return_value
-    module.get_by_text.return_value.filter.return_value.count = AsyncMock(return_value=0)
-    form.page.locator.side_effect = lambda selector: cards if " .img-list" in selector else module
-    cards.evaluate_all = AsyncMock(side_effect=lambda _: list(sources))
-    monkeypatch.setattr(dx, "expect", lambda _: SimpleNamespace(to_have_count=AsyncMock()))
-
-    def nth(index):
-        card = MagicMock()
-        card.index = index
-        card.locator.return_value.count = AsyncMock(return_value=0)
-        card.locator.return_value.click = AsyncMock(side_effect=lambda **kw: sources.pop(index))
-        card.drag_to = AsyncMock(side_effect=lambda target, **kw: sources.insert(target.index, sources.pop(index)))
-        return card
-
-    cards.nth.side_effect = nth
-
-    async def download(url, **kwargs):
-        body = {healthy: b"b", restored: b"a"}.get(url)
-        return SimpleNamespace(ok=body is not None, status=200 if body is not None else 404,
-                               body=AsyncMock(return_value=body), dispose=AsyncMock())
-
-    form.page.request.get = AsyncMock(side_effect=download)
-
-    async def upload(scope, cards, image, issue, cache):
-        assert image.url == original and lost not in sources
-        sources.append(restored)
-        assert await form.gallery_match(restored, image, cache)
-        return restored
-
-    form.upload_gallery_once = AsyncMock(side_effect=upload)
-    listing = dx.PendingListing(gallery_urls=[original, other, white], localized_images=True, variants=[],
-        images=[{"url": original, "translated_jpeg": "YQ=="},
-                {"url": other, "translated_jpeg": "Yg=="}])
-    assert await form.sync_gallery(listing) == (restored, None)
-    await form.require_gallery_replacement(listing)
-    assert sources == [restored, healthy, white]
-    assert sum(call.args[0] == lost for call in form.page.request.get.await_args_list) == 1
-    form.upload_gallery_once.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -3271,3 +2865,17 @@ async def test_ordered_mixed_gallery_uploads_and_rechecks_without_drag():
     assert form.saved_images["verified_gallery"] == list(copies.values())
     assert form.upload_gallery_once.await_count == 5
     cards.nth.return_value.drag_to.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_save_timeout_records_issue_without_looking_up_pending():
+    from app.plugin.module_product.dianxiaomi_workflow import ClaimResult, _save_new_pending
+
+    pages = AsyncMock()
+    pages.save_existing_claim.side_effect = PageResultUnknown("保存响应未能确认")
+    result = await _save_new_pending(pages, ClaimResult(FIRST, ALI, "existing", "capture-1"), pending_listing())
+    assert result.state == "failed"
+    assert result.record_id == "capture-1"
+    assert any(i["message"] == "保存响应未能确认" for i in result.issues)
+    pages.save_existing_claim.assert_awaited_once()
+    pages.find_pending.assert_not_awaited()

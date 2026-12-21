@@ -202,9 +202,6 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             result = await batch_service.submit_batch(ordinary_user, db, [1], [5], "repeat")
             assert not result["submitted"] and result["skipped"]
             prepare_batch.assert_not_awaited()
-            prepared[url]["listing"]["title"] = "Updated"
-            await batch_service.submit_batch(ordinary_user, db, [1], [5], "update", regenerate=True)
-            assert request.await_args.kwargs["json"]["refresh_record_id"] == "draft"
             request.return_value = {"items": [{"source_url": url, "state": "existing"}]}
             assert (await batch_service.batch_result(db, "fixture"))["items"][0]["image"] == (
                 "https://cbu01.alicdn.com/img/ibank/test.jpg"
