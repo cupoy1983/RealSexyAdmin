@@ -68,14 +68,22 @@ async def _sync(db, p, client, bindings):
         links.append({**link, "product_sku_id": target.id, "sys_sku_id": str(key), "sku_outer_id": target.sku_code})
     require(targets and len(set(targets.values())) == len(targets), "规格关联不唯一")
     for alias, sku_id in aliases.items():
-        owner = await db.get(CodeOwner, alias)
+        owner = await db.get(CodeOwner, ("library", alias))
         if owner is None:
-            db.add(CodeOwner(code=alias, product_id=p.id, sku_id=sku_id))
+            db.add(CodeOwner(owner_type="library", code=alias, product_id=p.id, sku_id=sku_id))
         else:
             require((owner.product_id, owner.sku_id) == (p.id, sku_id), "快麦旧码已属于其他商品或规格")
     await db.flush()
     expected = {key: targets.get(key, v["sku_outer_id"]) for key, v in current.items()}
     require(len(set(expected.values())) == len(expected), "目标规格编码已被占用")
+    from ..archive.code_ownership import register_kuaimai_codes
+
+    archive_codes = [(code, item.sys_item_id, None) for code in (item.outer_id, remote["outerId"], p.code)]
+    archive_codes.extend(
+        (code, item.sys_item_id, key)
+        for key in targets for code in (local_by_id[key].sku_outer_id, current[key]["sku_outer_id"], targets[key])
+    )
+    await register_kuaimai_codes(db, archive_codes)
     # 远端可能成功而回读超时，保留写入前确认的稳定 ID，使下次只需凭 ID 核验。
     bindings.extend((local_by_id[k].id, k) for k in targets)
     if remote["outerId"] != p.code or any(current[k]["sku_outer_id"] != v for k, v in targets.items()):

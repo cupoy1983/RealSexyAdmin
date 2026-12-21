@@ -89,8 +89,13 @@ saved_by_sku_id = await library.batch_fill_source_spec_ids(db, [entry])
 
 | 字段 | 类型与约束 |
 |---|---|
-| code | VARCHAR(100) 主键，当前和历史商品、规格编码共享同一唯一空间 |
-| product_id | INT 商品外键及索引 |
-| sku_id | BIGINT 规格外键及索引，可空，空值代表主编码 |
+| owner_type | VARCHAR(16)，`library` 表示采集产品库，`kuaimai` 表示快麦档案 |
+| code | VARCHAR(100)，与 `owner_type` 组成主键。同一归属类型内，商品和 SKU 的新旧码共享唯一空间 |
+| product_id | BIGINT。产品库使用 `epc_captured_product.id`，快麦使用 `epc_item.sys_item_id` |
+| sku_id | BIGINT，可空。产品库使用 `epc_captured_product_sku.id`，快麦使用 `epc_item_sku.sys_sku_id`，空值表示商品主编码 |
 
 改码通常只追加归属，停用和软删除不释放。2026-12-21 按 ADR-0046 决策 22 对产品库 COLLECT- 旧前缀执行一次性清理。当前值从商品表和规格表读取。epc_1688_source.sku_links 保存 product_sku_id、source_sku_id、spec_id、sku_outer_id 和可用的 sys_sku_id，epc_1688_mapping.payload 继续保存快麦映射副本。订单中心无需直接更新这些表。
+
+快麦档案同步按系统商品和规格 ID 识别改码，保留旧码并登记新码。快麦档案是本地镜像，删除后重新同步可能产生新的本地主键，历史归属仍沿用快麦系统 ID。规格缺少系统 ID 时，等后续同步拿到该 ID 再登记；发现旧码属于其他快麦商品或规格时，同步停止并保留此前归属。
+
+订单来源为快麦时，可调用 `get_kuaimai_by_product_code` 或 `get_kuaimai_by_sku_code`。接口读快麦归属和当前档案，返回快麦系统 ID、本地档案 ID、当前编码和 `historical_match`；无对应档案时返回 `None`。原产品库查询和 `require_purchase_sku` 继续使用 `library` 归属。历史编码查询命中后，采购仍须检查对应的货源和采购状态。

@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func, text
+from sqlalchemy import JSON, BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -51,9 +51,11 @@ class CapturedSku(MappedBase):
 
 
 class CodeOwner(MappedBase):
-    """主编码和规格编码共用唯一空间。改码、停用、删除均不释放。"""
+    """库内归属存本地主键，快麦归属存快麦系统 ID。"""
 
     __tablename__ = "epc_product_code_owner"
+    __table_args__ = (CheckConstraint("owner_type IN ('library','kuaimai')", name="ck_epc_product_code_owner_type"),)
+    owner_type: Mapped[str] = mapped_column(String(16), primary_key=True, default="library", server_default="library")
     code: Mapped[str] = mapped_column(String(100), primary_key=True)
-    product_id: Mapped[int] = mapped_column(ForeignKey("epc_captured_product.id"), index=True)
-    sku_id: Mapped[int | None] = mapped_column(ForeignKey("epc_captured_product_sku.id"), index=True)
+    product_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    sku_id: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), index=True)

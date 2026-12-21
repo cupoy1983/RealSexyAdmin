@@ -467,6 +467,7 @@ async def _rebuild(
     existing_by_code = {row.outer_id: row for row in existing_items}
     matched_ids: set[int] = set()
     renamed_codes: dict[int, str] = {}
+    code_bindings = []
 
     entries: list[tuple[ItemModel, list[list[str]], dict[str, Any]]] = []
     for raw, outer_id, sys_item_id, paths in incoming:
@@ -480,6 +481,10 @@ async def _rebuild(
             matched_ids.add(item.id)
         if item is not None and item.pub_state in ("pending", "committed"):
             continue  # 正在写回快麦，本地是唯一真相：整行跳过，连 SKU／路径都不碰
+
+        if item is not None:
+            code_bindings.append((item.outer_id, item.sys_item_id, None))
+        code_bindings.append((outer_id, sys_item_id, None))
 
         extend = _json_load(raw.get("extendPics"))
         if isinstance(extend, str):
@@ -604,6 +609,9 @@ async def _rebuild(
                 if sku_id in sku_codes:
                     raise CustomException(msg=f"快麦规格 ID {sku_id} 对应多个商家编码，请核对 {item.outer_id}")
                 sku_codes[sku_id] = code
+                if row is not None and row.sys_sku_id:
+                    code_bindings.append((row.sku_outer_id, item.sys_item_id, row.sys_sku_id))
+                code_bindings.append((code, item.sys_item_id, sku_id))
             if row is None:
                 db.add(ItemSkuModel(item_id=item.id, ordinal=ordinal, **fields))
             else:
@@ -623,7 +631,10 @@ async def _rebuild(
 
     await _sync_source_sku_codes(db, current_sku_codes, previous_sku_ids)
     if entries:
+        from .code_ownership import register_kuaimai_codes
         from ..library.identity import detect_archive_drift
+
+        await register_kuaimai_codes(db, code_bindings)
         await detect_archive_drift(db, {item.sys_item_id: item.outer_id for item, _, _ in entries},
                                    current_sku_codes)
     if stale_sku_ids:

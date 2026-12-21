@@ -176,6 +176,10 @@ def test_manual_sync_is_incremental_and_keeps_item_id(
 
     from app.core.database import async_db_session
     from app.plugin.module_product.archive import kuaimai_sync
+    from app.plugin.module_product.library.query_service import (
+        get_by_product_code, get_kuaimai_by_product_code, get_kuaimai_by_sku_code,
+    )
+    from app.plugin.module_product.capture.pool_model import CodeOwner
     from app.plugin.module_product.archive.model import (
         ItemModel,
         ItemSellerCatModel,
@@ -236,6 +240,9 @@ def test_manual_sync_is_incremental_and_keeps_item_id(
         auth = SimpleNamespace(user=SimpleNamespace(id=1))
         async with async_db_session() as db:
             # 清干净上一轮残留，测试可重复跑
+            await db.execute(sa_delete(CodeOwner).where(
+                CodeOwner.owner_type == "kuaimai", CodeOwner.product_id.in_([930001, 930002, 930003]),
+            ))
             await db.execute(sa_delete(SourceModel).where(SourceModel.sys_item_id == 930001))
             await db.execute(sa_delete(MirrorModel).where(MirrorModel.id == "fixture-recode-104"))
             stale_items = list(
@@ -291,6 +298,17 @@ def test_manual_sync_is_incremental_and_keeps_item_id(
                 for row in (await db.scalars(select(ItemModel))).all()
                 if row.root_cid == root_cid
             }
+            old_product = await get_kuaimai_by_product_code(db, "INC001")
+            new_product = await get_kuaimai_by_product_code(db, new_code)
+            assert old_product["sys_item_id"] == new_product["sys_item_id"] == "930001"
+            assert old_product["product_code"] == new_code
+            old_sku = await get_kuaimai_by_sku_code(db, "INC001-01")
+            new_sku = await get_kuaimai_by_sku_code(db, new_sku_code)
+            assert old_sku["sys_sku_id"] == new_sku["sys_sku_id"] == "940001"
+            assert old_sku["item_sku_id"] == new_sku["item_sku_id"] == original_sku_id
+            assert old_sku["sku_code"] == new_sku_code
+            assert await get_by_product_code(db, "INC001") is None
+            assert await get_kuaimai_by_sku_code(db, "INC001-02") is None  # 快麦未返回稳定规格 ID
             linked_source = await db.get(SourceModel, source_id)
             assert linked_source is not None
             assert linked_source.outer_id == new_code

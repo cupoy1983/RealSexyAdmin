@@ -77,7 +77,9 @@ async def claim_codes(db, product, targets):
     from ..archive.model import ItemModel, ItemSkuModel
 
     codes = [code for code, _ in targets]
-    existing = {o.code: o for o in await db.scalars(select(CodeOwner).where(CodeOwner.code.in_(codes)))}
+    existing = {o.code: o for o in await db.scalars(select(CodeOwner).where(
+        CodeOwner.owner_type == "library", CodeOwner.code.in_(codes),
+    ))}
     new = set(codes) - existing.keys()
     if new and (await db.scalar(select(ItemModel.id).where(ItemModel.outer_id.in_(new))) or await db.scalar(select(ItemSkuModel.id).where(ItemSkuModel.sku_outer_id.in_(new)))):
         raise CustomException(msg="编码已由快麦档案使用")
@@ -86,7 +88,7 @@ async def claim_codes(db, product, targets):
         if owner is None:
             if not code or len(code) > (50 if sku_id else 64):
                 raise CustomException(msg="商品编码限 64 字符，规格编码限 50 字符")
-            db.add(CodeOwner(code=code, product_id=product.id, sku_id=sku_id))
+            db.add(CodeOwner(owner_type="library", code=code, product_id=product.id, sku_id=sku_id))
         elif (owner.product_id, owner.sku_id) != (product.id, sku_id):
             raise CustomException(msg="编码已被其他商品或规格使用，包括历史编码")
     await db.flush()

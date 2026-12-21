@@ -16,7 +16,10 @@ async def _lookup(db, codes, *, by_sku, lock):
     result = dict.fromkeys(codes)
     if not result:
         return result
-    stmt = select(CodeOwner).where(CodeOwner.code.in_(list(result)), CodeOwner.sku_id.is_not(None) if by_sku else CodeOwner.sku_id.is_(None))
+    stmt = select(CodeOwner).where(
+        CodeOwner.owner_type == "library", CodeOwner.code.in_(list(result)),
+        CodeOwner.sku_id.is_not(None) if by_sku else CodeOwner.sku_id.is_(None),
+    )
     owners = {o.code: o for o in (await db.scalars(stmt)).all()}
     if not owners:
         return result
@@ -91,6 +94,16 @@ async def get_by_product_code(db, product_code, *, lock=False):
 
 async def get_by_sku_code(db, sku_code, *, lock=False):
     return (await get_by_sku_codes(db, [sku_code], lock=lock))[sku_code]
+
+
+async def get_kuaimai_by_product_code(db, product_code, *, lock=False):
+    from ..archive.code_ownership import lookup_kuaimai_code
+    return await lookup_kuaimai_code(db, product_code, by_sku=False, lock=lock)
+
+
+async def get_kuaimai_by_sku_code(db, sku_code, *, lock=False):
+    from ..archive.code_ownership import lookup_kuaimai_code
+    return await lookup_kuaimai_code(db, sku_code, by_sku=True, lock=lock)
 
 
 async def batch_fill_source_spec_ids(db, items):
