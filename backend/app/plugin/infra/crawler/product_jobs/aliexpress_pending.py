@@ -468,6 +468,41 @@ class ForecastTrace:
             self.page.remove_listener(event, callback)
 
 
+SIZE_LABEL = "规格(Size)"
+SIZE_HAN = re.compile(r"[\u3400-\u9fff\U00020000-\U000323af]")
+SIZE_TERMS = {
+    "均码": "One Size", "通码": "One Size", "标准款": "Standard", "默认": "Default",
+    "小号": "Small", "中号": "Medium", "大号": "Large", "加大号": "XL",
+    "小码": "Small", "中码": "Medium", "大码": "Large",
+    "厘米": "cm", "毫米": "mm", "英寸": "in", "米": "m",
+    "直径": "Diameter", "长度": "Length", "宽度": "Width", "高度": "Height",
+}
+SIZE_TERM = re.compile("|".join(sorted(SIZE_TERMS, key=len, reverse=True)))
+
+
+def english_size(value, variants):
+    """Use the source name, not SKU order, to match the listing's English translations."""
+    names = {}
+    for variant in variants:
+        if variant.source_name and variant.name:
+            names.setdefault(variant.source_name.strip(), set()).add(variant.name.strip())
+    result = []
+    for part in re.split(r"[,，、;；\n]+", value):
+        part = part.strip()
+        if not part:
+            continue
+        if SIZE_HAN.search(part):
+            translations = names.get(part, set())
+            if len(translations) == 1:
+                part = next(iter(translations))
+            else:
+                part = " ".join(SIZE_TERM.sub(lambda m: f" {SIZE_TERMS[m[0]]} ", part).split())
+            if SIZE_HAN.search(part) or not part:
+                raise ListingIncomplete(ListingIssue(field=SIZE_LABEL, message="必填规格缺少唯一英文译文，保留原值，请核对"))
+        result.append(part)
+    return ", ".join(result)
+
+
 class ListingForm:
     def __init__(self, page, failure_screenshots=None):
         self.package_codes = []
@@ -840,6 +875,7 @@ class ListingForm:
                 await self.fill_variants(listing.variants, listing.shipping_origin, sku_images)
             else:
                 await self.attempt("规格", self.fill_variants, listing.variants, listing.shipping_origin, sku_images)
+        await self.attempt(SIZE_LABEL, self.fill_size, listing.variants)
         self.report_stage("填写物流与详情图")
         await self.attempt("物流属性", self.bulk_logistics)
         if listing.description is not None or listing.localized_images:
@@ -856,6 +892,28 @@ class ListingForm:
         await self.attempt("营销图片", self.fill_marketing, white_url)
         self.report_stage("填写海关监管属性及合规信息")
         return await self.attempt("海关监管属性及合规信息", self.dependent_forms, listing.material) or ({}, {})
+
+    async def fill_size(self, variants):
+        field = self.field(SIZE_LABEL)
+        if not await field.count():
+            return
+        control = field.locator('input[type="text"]:visible, input:not([type]):visible, textarea:visible')
+        if await control.count() != 1:
+            return
+        current = await control.input_value()
+        if not SIZE_HAN.search(current):
+            return
+        required = await field.evaluate(r"""el => {
+            const marker = '[required],[aria-required="true"],.ant-form-item-required,.is-required,.d-form-item-required';
+            if (el.matches(marker) || el.querySelector(marker) || /^\s*[*＊]/.test(el.innerText)) return true;
+            return [...el.querySelectorAll('label,.ant-form-item-label,.d-form-item-label')].some(label =>
+                ['::before', '::after'].some(side => /[*＊]/.test(getComputedStyle(label, side).content)));
+        }""")
+        target = english_size(current, variants) if required else ""
+        await control.fill(target)
+        await control.blur()
+        if (await control.input_value()).strip() != target:
+            raise ListingIncomplete(ListingIssue(field=SIZE_LABEL, message="必填规格英文回显不一致" if required else "选填规格中文未能清空"))
 
     async def choose_material(self, label, source, hint):
         values = dict.fromkeys(filter(None, (source, MATERIAL_ALIASES.get(source), hint)))

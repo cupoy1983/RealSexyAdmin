@@ -2934,3 +2934,43 @@ def test_tiny_strip_expands_and_wraps_full_translation():
     assert trace["draw_box_px"][0] < 165
     assert "\n" in trace["label"]
     assert trace["label"].replace("\n", " ") == text
+
+
+
+@pytest.mark.parametrize("current,required,expected", [
+    ("红色L,红色M", False, ""),
+    ("红色L，红色M, XL 20", True, "Red L, Red M, XL 20"),
+    ("均码、直径20毫米", True, "One Size, Diameter 20 mm"),
+    ("XL, 10.5 cm", True, None),
+    ("S M L", False, None),
+    ("", True, None),
+])
+async def test_size_attribute_text(current, required, expected):
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+
+    form = ListingForm(MagicMock())
+    field = MagicMock(count=AsyncMock(return_value=1), evaluate=AsyncMock(return_value=required))
+    form.field = MagicMock(return_value=field)
+    control = field.locator.return_value
+    control.count = AsyncMock(return_value=1)
+    control.input_value = AsyncMock(side_effect=[current, expected])
+    control.fill, control.blur = AsyncMock(), AsyncMock()
+    await form.fill_size([SimpleNamespace(source_name="红色M", name="Red M"),
+                          SimpleNamespace(source_name="红色L", name="Red L")])
+    form.field.assert_called_once_with("规格(Size)")
+    if expected is None:
+        control.fill.assert_not_awaited()
+    else:
+        control.fill.assert_awaited_once_with(expected)
+        control.blur.assert_awaited_once()
+
+
+async def test_required_size_does_not_guess_or_partially_replace():
+    pytest.importorskip("playwright.async_api")
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import english_size, ListingIncomplete
+
+    with pytest.raises(ListingIncomplete):
+        english_size("均码,未知规格", [])
+    with pytest.raises(ListingIncomplete):
+        english_size("同名", [SimpleNamespace(source_name="同名", name=name) for name in ("A", "B")])
