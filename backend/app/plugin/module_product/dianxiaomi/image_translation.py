@@ -47,9 +47,13 @@ class TextRegion(BaseModel):
         if isinstance(data, dict) and "short_english" in data:
             short = data["short_english"]
             short = short.strip() if isinstance(short, str) else ""
-            if (not re.search("[a-zA-Z]", short) or HAN.search(short) or len(short.split()) > 3
-                    or len(short) >= len(str(data.get("english") or "").strip())
-                    or re.search(r"\d", short + str(data.get("english")) + str(data.get("source")))):
+            full = str(data.get("english") or "")
+            if (str(data.get("source") or "").strip() in UNITS
+                    or re.search(rf"\b(?:{ENGLISH_UNITS}|width|length|height|diameter|size|quantity|weight|warning)\b",
+                                 full, re.I)
+                    or not re.search("[a-zA-Z]", short) or HAN.search(short) or len(short.split()) > 3
+                    or len(short) >= len(full.strip())
+                    or re.search(r"\d", short + full + str(data.get("source")))):
                 short = None
             data = {**data, "short_english": short}
         if not isinstance(data, dict) or str(data.get("source") or "").strip():
@@ -296,14 +300,15 @@ def _erase_and_check(image, box, erase, background, occupied):
         image.putpixel(point, background)
 
 
-def _cover_strokes(image, box, background, occupied):
+def _cover_strokes(image, box, background, occupied, *, both_axes=False):
     """Include connected side strokes and antialiasing without crossing a gap."""
     from PIL import Image, ImageChops
 
     l, t, r, b = box
     pad = max(2, round(min(r-l, b-t)*.25))
     a, z = max(0, l-pad), min(image.width, r+pad)
-    top, bottom = max(0, t-2), min(image.height, b+2)
+    margin = pad if both_axes else 2
+    top, bottom = max(0, t-margin), min(image.height, b+margin)
     for x, y, right, end in occupied:
         if y < b and end > t:
             if right <= l:
@@ -322,6 +327,15 @@ def _cover_strokes(image, box, background, occupied):
         l -= 1
     while r < z and cols[r-a-1] and cols[r-a]:
         r += 1
+    if both_axes:
+        strip = image.crop((l, top, r, bottom))
+        diff = ImageChops.difference(strip, Image.new("RGB", strip.size, background)).convert("L")
+        rows = diff.point(lambda v: 255 if v >= 65 else 0).getprojection()[1]
+        while t > top and rows[t-top] and rows[t-top-1]:
+            t -= 1
+        while b < bottom and rows[b-top-1] and rows[b-top]:
+            b += 1
+        top, bottom = max(top, t-2), min(bottom, b+2)
     return max(a, l-1), top, min(z, r+1), bottom
 
 
@@ -389,20 +403,33 @@ def _complete_label(image, box, background, vertical, count, occupied):
     return left, top, right, end
 
 
-def _panel_fit(draw, text, vertical, w, h):
+def _panel_fit(draw, text, w, h, *, minimum=14):
+    """Try balanced line breaks in reading coordinates, including rotated strips."""
     from PIL import ImageFont
+    from textwrap import wrap
 
     words = text.split()
-    options = [text] + [" ".join(words[:k]) + "\n" + " ".join(words[k:]) for k in range(1, len(words))]
-    if vertical:
-        options = [text]
-    for size in range(min(h, 320), 13, -2):
+    options = [text]
+    splits = sorted(range(1, len(words)), key=lambda k: abs(2 * len(" ".join(words[:k])) - len(text)))
+    options.extend(" ".join(words[:k]) + "\n" + " ".join(words[k:]) for k in splits[:4])
+    for lines in (3, 4):
+        if len(words) >= lines:
+            options.append("\n".join(wrap(text, -(-len(text)//lines), break_long_words=False,
+                                           break_on_hyphens=False)))
+    low, high = minimum, min(h * 2, 320)
+    best = None
+    while low <= high:
+        size = (low + high) // 2
         font = ImageFont.load_default(size=size)
-        for label in options:
+        for label in dict.fromkeys(options):
             x0, y0, x1, y1 = draw.multiline_textbbox((0, 0), label, font, align="center")
-            if x1 - x0 <= w * .88 and y1 - y0 <= h * .8:
-                return size, label, font, (x0, y0, x1, y1)
-    return None
+            if x1 - x0 <= w and y1 - y0 <= h:
+                best = size, label, font, (x0, y0, x1, y1)
+                low = size + 1
+                break
+        else:
+            high = size - 1
+    return best
 
 
 def _round_badge(image, artwork, badge, text, occupied, short_text=None, trace=None):
@@ -451,9 +478,9 @@ def _round_badge(image, artwork, badge, text, occupied, short_text=None, trace=N
 
     draw = ImageDraw.Draw(patch)
     layout_w, layout_h = round(w * .79), round(h * .58)
-    fit = _panel_fit(draw, text, False, layout_w, layout_h)
+    fit = _panel_fit(draw, text, layout_w, layout_h)
     if short_text and (not fit or fit[0] < layout_h * .45):
-        short_fit = _panel_fit(draw, short_text, False, layout_w, layout_h)
+        short_fit = _panel_fit(draw, short_text, layout_w, layout_h)
         if short_fit and (not fit or short_fit[0] > fit[0]):
             fit = short_fit
     if not fit:
@@ -672,14 +699,18 @@ def _record_text(trace, label, area, size, bounds, vertical):
                  text_box_px=[left+x*sx, top+y*sy, left+r*sx, top+b*sy])
 
 
-def _render_caption(image, artwork, box, occupied, text, vertical, short_text=None, *, frame=None, trace=None):
+def _render_caption(image, artwork, box, occupied, text, vertical, short_text=None, *, frame=None, trace=None, expanded=False):
     """Keep an existing frame intact or place a new panel over unframed lettering."""
+    from math import ceil
     from PIL import Image, ImageDraw
 
     x, y, r, b = box
     short_side = min(r-x, b-y)
     pad = max(4, min(32, round(short_side * .25)))
     end_pad = max(pad, min(56, round(short_side * .46)))
+    if expanded:
+        pad = max(pad, min(48, max(14, short_side // 2)))
+        end_pad = max(end_pad, min(120, max(40, short_side)))
     left, top, right, bottom = frame or (
         max(0, x-(pad if vertical else end_pad)), max(0, y-(end_pad if vertical else pad)),
         min(image.width, r+(pad if vertical else end_pad)), min(image.height, b+(end_pad if vertical else pad))
@@ -696,8 +727,8 @@ def _render_caption(image, artwork, box, occupied, text, vertical, short_text=No
             if a >= r:
                 right = min(right, a)
     area = (left, top, right, bottom)
-    if not (left <= x < r <= right and top <= y < b <= bottom):
-        raise ValueError("caption does not fit inside its original frame")
+    if frame and not (left <= x < r <= right and top <= y < b <= bottom):
+        return _render_caption(image, artwork, box, occupied, text, vertical, short_text, trace=trace)
     width, height = right-left, bottom-top
     light = False
     narrow_frame = frame is not None and not vertical and width >= height * 3
@@ -727,7 +758,12 @@ def _render_caption(image, artwork, box, occupied, text, vertical, short_text=No
                 restored.paste(Image.blend(above, below, (row+1)/(repair_height+1)), (0, row))
             ink_mask = None
         else:
-            restored, ink_mask = _restore_caption_background(interior, ink, ink, [])
+            try:
+                restored, ink_mask = _restore_caption_background(interior, ink, ink, [])
+                if not ink_mask.getbbox():
+                    return _render_caption(image, artwork, box, occupied, text, vertical, short_text, trace=trace)
+            except ValueError:
+                return _render_caption(image, artwork, box, occupied, text, vertical, short_text, trace=trace)
         histogram = interior.convert("L").histogram()
         light = sum(histogram[155:]) > interior.width * interior.height / 2
     if vertical:
@@ -737,11 +773,22 @@ def _render_caption(image, artwork, box, occupied, text, vertical, short_text=No
     patch = Image.new("RGBA", (w, h))
     draw = ImageDraw.Draw(patch)
     fit_width = (width - 2 * side_guard) * scale if narrow_frame else w
-    fit = _panel_fit(draw, text, vertical or narrow_frame, fit_width, h)
-    if short_text and (not fit or fit[0] < h * .45):
-        compact = _panel_fit(draw, short_text, vertical or narrow_frame, fit_width, h)
+    # Only compress the glyphs, never the panel or its ornaments.
+    target = max(24, round(h * .45))
+    fit = _panel_fit(draw, text, fit_width, h, minimum=24)
+    if not fit or fit[0] < target:
+        squeezed = _panel_fit(draw, text, fit_width * 1.25, h, minimum=24)
+        if squeezed and (not fit or squeezed[0] > fit[0]):
+            fit = squeezed
+    if short_text and (not fit or fit[0] < target):
+        compact = _panel_fit(draw, short_text, fit_width * 1.25, h, minimum=24)
         if compact and (not fit or compact[0] > fit[0]):
             fit = compact
+    if not fit and not expanded:
+        return _render_caption(image, artwork, box, occupied, text, vertical, short_text,
+                               trace=trace, expanded=True)
+    if not fit:
+        fit = _panel_fit(draw, short_text or text, fit_width * 1.25, h, minimum=8)
     if not fit:
         raise ValueError("translation does not fit the text region")
     _, label, font, (x0, y0, x1, y1) = fit
@@ -750,8 +797,11 @@ def _render_caption(image, artwork, box, occupied, text, vertical, short_text=No
         stroke = max(1, min(2, round(min(width, height) * .015))) * scale
         draw.rounded_rectangle((0, 0, w-1, h-1), radius=radius, fill="#35191d",
                                outline="#efd0a0", width=stroke)
-    draw.multiline_text(((w-x0-x1)//2, (h-y0-y1)//2), label, font=font,
-                        fill="#201a17" if light else "#fff0d9", align="center")
+    glyph_w = max(fit_width, ceil(x1-x0))
+    glyphs = Image.new("RGBA", (glyph_w, h))
+    ImageDraw.Draw(glyphs).multiline_text(((glyph_w-x0-x1)//2, (h-y0-y1)//2), label, font=font,
+                                         fill="#201a17" if light else "#fff0d9", align="center")
+    patch.alpha_composite(glyphs.resize((fit_width, h), Image.Resampling.LANCZOS), ((w-fit_width)//2, 0))
     patch = patch.resize((width, height), Image.Resampling.LANCZOS)
     if vertical:
         patch = patch.transpose(Image.Transpose.ROTATE_270)
@@ -762,11 +812,13 @@ def _render_caption(image, artwork, box, occupied, text, vertical, short_text=No
         # expose the ends of the Chinese strokes even when the rectangle fits.
         corners = ((x-left, y-top), (r-left-1, y-top), (x-left, b-top-1), (r-left-1, b-top-1))
         if any(patch.getpixel(point)[3] < 255 for point in corners):
-            restored, ink_mask = _restore_caption_background(artwork, area, box, occupied)
-            image.paste(restored, (left, top), ink_mask)
+            image.paste("#35191d", box)
     image.paste(patch, (left, top), patch)
     if trace is not None:
-        _record_text(trace, label, area, (w, h), (x0, y0, x1, y1), vertical)
+        inset = (w-fit_width)//(2*scale)
+        _record_text(trace, label, (left+inset, top, right-inset, bottom), (glyph_w, h),
+                     (x0, y0, x1, y1), vertical)
+        trace["draw_box_px"] = area
     occupied.append((left, top, right, bottom))
     return
 
@@ -823,13 +875,16 @@ def _place_region(image, artwork, region, box, occupied, labels, trace=None):
     vertical = _reading_direction(artwork, box, background, region.orientation, count)
     if region.frame_box:
         x, y, r, b = region.frame_box
-        if not (0 <= x < r <= 1000 and 0 <= y < b <= 1000):
-            raise ValueError("invalid original caption frame")
-        outer = (x * width // 1000, y * height // 1000, r * width // 1000, b * height // 1000)
-        inset = max(1, min(8, round(min(outer[2]-outer[0], outer[3]-outer[1]) * .09)))
-        frame = (outer[0]+inset, outer[1]+inset, outer[2]-inset, outer[3]-inset)
-        if outer[0] <= left < right <= outer[2] and outer[1] <= top < bottom <= outer[3]:
-            frame = (min(frame[0], left), min(frame[1], top), max(frame[2], right), max(frame[3], bottom))
+        frame = None
+        # Include connected outlines before deciding whether the old frame is reusable.
+        box = _cover_strokes(artwork, box, background, occupied, both_axes=True)
+        left, top, right, bottom = box
+        if 0 <= x < r <= 1000 and 0 <= y < b <= 1000:
+            outer = (x * width // 1000, y * height // 1000, r * width // 1000, b * height // 1000)
+            if outer[0] <= left < right <= outer[2] and outer[1] <= top < bottom <= outer[3]:
+                inset = max(1, min(8, round(min(outer[2]-outer[0], outer[3]-outer[1]) * .09)))
+                frame = (min(outer[0]+inset, left), min(outer[1]+inset, top),
+                         max(outer[2]-inset, right), max(outer[3]-inset, bottom))
         _render_caption(image, artwork, box, occupied, text, vertical, region.short_english, frame=frame, trace=trace)
         return True
     contrast = sum(max(abs(a-b) for a, b in zip(pixel, background)) > 38 for pixel in colors)
@@ -867,16 +922,34 @@ def _place_region(image, artwork, region, box, occupied, labels, trace=None):
     if protect_numbers:
         before = max(0, before - 4)
         after = max(0, after - 4)
-    for size in range(max(8, min(round(h * 1.2), 180)), 7, -1):
-        font = ImageFont.load_default(size=size)
-        x, y, far_x, far_y = font.getbbox(text)
-        # Total overlap is bounded across both sides, not per side.
-        extra = max(0, far_x - x - w)
-        allowance = 0 if protect_numbers else 10
-        if extra <= min(max_before + max_after, before + after + allowance) and far_y - y <= h:
-            break
+    allowance = 0 if protect_numbers else 10
+    available = w + min(max_before + max_after, before + after + allowance)
+    minimum = max(12, round(h * .55))
+    for candidate, squeeze in [(text, 1), (text, .8), (region.short_english, .8)]:
+        if not candidate:
+            continue
+        for size in range(min(round(h * 1.2), 180), minimum - 1, -1):
+            font = ImageFont.load_default(size=size)
+            x, y, far_x, far_y = font.getbbox(candidate)
+            if (far_x-x)*squeeze <= available and far_y-y <= h:
+                extra = max(0, min(available, far_x-x) - w)
+                text = candidate
+                break
+        else:
+            continue
+        break
     else:
-        raise ValueError("translation does not fit the text region")
+        # Keep unmarked adjacent measurements outside even an expanded fallback panel.
+        reserved = occupied.copy()
+        if vertical:
+            reserved.extend([(0, 0, width, max(0, erase[1]-before)),
+                             (0, min(height, erase[3]+after), width, height)])
+        else:
+            reserved.extend([(0, 0, max(0, erase[0]-before), height),
+                             (min(width, erase[2]+after), 0, width, height)])
+        _render_caption(image, artwork, erase, reserved, text, vertical, region.short_english, trace=trace)
+        occupied.append(reserved[-1])
+        return True
     fill = "black" if sum(background) > 384 else "white"
     shift = _expansion_shift(extra, before, after, max_before, max_after, vertical, region.expand_toward)
     w += extra
@@ -977,15 +1050,18 @@ def _render_text(raw, regions, failures, report=None):
         common = min(value for value in sizes if value >= max(sizes) * .65)
         font = ImageFont.load_default(size=min(size, common))
         x, y, far_x, far_y = font.getbbox(text)
-        patch = Image.new("RGBA", (w, h))
-        position = ((w - far_x - x) // 2, (h - far_y - y) // 2)
+        glyph_w = max(w, far_x-x)
+        patch = Image.new("RGBA", (glyph_w, h))
+        position = ((glyph_w - far_x - x) // 2, (h - far_y - y) // 2)
         ImageDraw.Draw(patch).text(position, text, font=font, fill=fill)
+        if glyph_w > w:
+            patch = patch.resize((w, h), Image.Resampling.LANCZOS)
         if vertical:
             patch = patch.transpose(Image.Transpose.ROTATE_270)
         image.paste(patch, (left, top), patch)
         if report is not None:
             area = (left, top, left+patch.width, top+patch.height)
-            _record_text(label_traces[n], text, area, (w, h), (x, y, far_x, far_y), vertical)
+            _record_text(label_traces[n], text, area, (glyph_w, h), (x, y, far_x, far_y), vertical)
 
     output = BytesIO()
     image.save(output, format="JPEG", quality=88, optimize=True)

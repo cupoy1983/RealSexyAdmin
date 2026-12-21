@@ -2310,9 +2310,10 @@ def test_panel_short_translation_only_when_it_improves_small_type(monkeypatch):
     monkeypatch.setattr(ImageDraw.ImageDraw, "multiline_text", record)
     image = Image.new("RGB", (900, 900))
     full = "You are so naughty"
-    for height, short in [(220, None), (220, "So naughty!"), (800, "So naughty!")]:
+    for height, short in [(125, None), (125, "So naughty!"), (800, "So naughty!")]:
         _render_caption(image, image, (50, 50, 150, 50 + height), [], full, True, short)
-    assert [entry[0] for entry in labels] == [full, "So naughty!", full]
+    assert "\n" in labels[0][0]
+    assert [entry[0].replace("\n", " ") for entry in labels] == [full, "So naughty!", full]
     assert labels[1][1] > labels[0][1]
     for invalid in ["中文", [], "too many words here", "Go 2"]:
         assert TextRegion(box=(0, 0, 100, 100), english=full, short_english=invalid).short_english is None
@@ -2592,7 +2593,7 @@ def test_unframed_caption_adds_panel_and_leaves_protected_artwork():
     _render_caption(image, source, box, [box, protected], "OK", False)
     assert image.getpixel((25, 55)) == source.getpixel((25, 55))
     assert image.getpixel((84, 55))[0] > 180
-    assert image.getpixel((60, 67)) == (53, 25, 29)
+    assert max(image.getpixel((60, 67))) < 65  # Dark fill even near antialiased glyphs.
     assert image.crop(protected).tobytes() == source.crop(protected).tobytes()
     assert image.getpixel((61, 117)) != source.getpixel((61, 117))
 
@@ -2879,3 +2880,57 @@ async def test_save_timeout_records_issue_without_looking_up_pending():
     assert any(i["message"] == "保存响应未能确认" for i in result.issues)
     pages.save_existing_claim.assert_awaited_once()
     pages.find_pending.assert_not_awaited()
+
+
+@pytest.mark.parametrize("frame", [(200, 250, 500, 600), (500, 300, 200, 500)])
+def test_caption_falls_back_to_opaque_panel_for_overflowing_strokes(frame):
+    from PIL import Image, ImageDraw
+    from app.plugin.module_product.dianxiaomi.image_translation import TextRegion, _place_region
+
+    original = Image.new("RGB", (400, 200), "white")
+    ImageDraw.Draw(original).rectangle((90, 60, 227, 108), fill="red")
+    box = (90, 60, 220, 109)
+    region = TextRegion(box=(225, 300, 550, 545), frame_box=frame, source="标题", english="Title")
+    image, trace = original.copy(), {}
+    assert _place_region(image, original, region, box, [box], [], trace)
+    assert trace["draw_box_px"][2] >= 228
+    assert not any(
+        color == (255, 0, 0) for _, color in image.crop((90, 60, 228, 109)).getcolors(10000)
+    )
+
+
+def test_plain_caption_uses_short_translation_but_preserves_measurements():
+    from PIL import Image
+    from app.plugin.module_product.dianxiaomi.image_translation import TextRegion, _place_region
+
+    source = Image.new("RGB", (200, 180), "white")
+    box = (65, 60, 135, 90)
+    labels = []
+    region = TextRegion(box=(325, 333, 675, 500), backdrop="plain", english="Comfortable and convenient to use",
+                        short_english="Easy")
+    guards = [(0, 0, 64, 180), (136, 0, 200, 180)]
+    assert _place_region(source.copy(), source, region, box, [box, *guards], labels)
+    assert labels[0][0] == "Easy"
+    for description in ("Length in cm", "Length 120 mm", "Quantity in pairs"):
+        measurement = TextRegion(box=region.box, english=description, short_english="Fit", backdrop="plain")
+        assert measurement.short_english is None
+        trace = {}
+        image = source.copy()
+        assert _place_region(image, source, measurement, box, [box, *guards], [], trace)
+        assert trace["label"].replace("\n", " ") == description
+        for guard in guards:
+            assert image.crop(guard).tobytes() == source.crop(guard).tobytes()
+
+
+def test_tiny_strip_expands_and_wraps_full_translation():
+    from PIL import Image
+    from app.plugin.module_product.dianxiaomi.image_translation import _render_caption
+
+    image = Image.new("RGB", (400, 200))
+    trace = {}
+    text = "Width 12 cm Height 20 cm"
+    _render_caption(image, image.copy(), (170, 95, 230, 105), [], text, False,
+                    frame=(165, 94, 235, 106), trace=trace)
+    assert trace["draw_box_px"][0] < 165
+    assert "\n" in trace["label"]
+    assert trace["label"].replace("\n", " ") == text

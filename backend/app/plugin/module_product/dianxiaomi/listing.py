@@ -710,8 +710,6 @@ def _image_failure_reason(error):
         "text region has no background": "文字区域周围没有可采样的背景",
         "mixed text region": "未能单独定位中文，避免覆盖英文或尺寸",
         "caption texture has no reference area": "文字周围没有足够的原图背景可用于修补纹理",
-        "invalid original caption frame": "原文字框坐标无效",
-        "caption does not fit inside its original frame": "中文位置超出原文字框的安全内边距",
         "translation does not fit the text region": "周围可用空间放不下英文译文",
         "invalid circular badge": "圆形徽章外框无效或形状比例不符",
         "text lies outside the circular badge": "文字框超出圆形徽章外框",
