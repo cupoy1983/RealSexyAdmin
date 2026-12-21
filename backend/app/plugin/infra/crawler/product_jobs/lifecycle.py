@@ -73,8 +73,7 @@ def publish(db, row, result):
         db.execute('INSERT OR REPLACE INTO superseded_results VALUES (?,?)', (row['id'], previous['id']))
         enqueue(db, row)
         return None
-    result = merge_result(json.loads(previous['result']) if previous and previous['result'] else {}, result,
-                          result.get('collected_at', row['updated']))
+    result = merge_result({}, result, result.get('collected_at', row['updated']))
     # Scope checks are in Python to support pre-existing JSON request records.
     older = db.execute('SELECT rowid AS sequence,* FROM jobs WHERE rowid < ? AND state NOT IN (\'queued\',\'running\')', (row['sequence'],)).fetchall()
     for item in older:

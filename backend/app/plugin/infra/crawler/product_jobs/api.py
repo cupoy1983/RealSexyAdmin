@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from app.plugin.module_product.dianxiaomi_workflow import LISTING_BATCH_BYTES
+from .capture_batches import BatchSettings, BatchSubmit
 from .schema import JobError, JobRequest, ProductReference, ProductTitleRequest
 from .dianxiaomi_queue import ClaimBatch, ClaimSwitch, CoverageQuery, Preparation
 
@@ -23,7 +24,7 @@ def authenticate(path, header):
         raise JobError(401, "unauthorized") from None
 
 
-def handler(store, registry, claim_queue=None, claim_shops=None, category_sync=None, verify_delete=None):
+def handler(store, registry, claim_queue=None, claim_shops=None, category_sync=None, verify_delete=None, *, batches=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -44,6 +45,8 @@ def handler(store, registry, claim_queue=None, claim_shops=None, category_sync=N
                 target = urlsplit(self.path)
                 if target.query:
                     raise JobError(422, "invalid_request")
+                if batches is not None and target.path.startswith("/v1/capture-batch/"):
+                    return self.dispatch_capture_batch(owner, target.path.removeprefix("/v1/capture-batch/"))
                 if claim_queue is not None and target.path.startswith("/v1/dianxiaomi/"):
                     return self.dispatch_claim(owner, target.path)
                 if self.command == "GET" and target.path == "/v1/products/collection-times":
@@ -90,6 +93,62 @@ def handler(store, registry, claim_queue=None, claim_shops=None, category_sync=N
                 return self.reply(422, reason="invalid_request")
             except Exception:
                 return self.reply(503, reason="service_unavailable")
+
+        def dispatch_capture_batch(self, owner, action):
+            if self.command == "GET" and action == "overview":
+                return self.reply(200, batches.overview(owner))
+            size = int(self.headers.get("Content-Length", "0"))
+            if self.command != "POST" or not 0 < size <= 1_500_000:
+                raise JobError(422, "invalid_request")
+            body = self.rfile.read(size)
+            if action == "submit":
+                return self.reply(202, batches.submit(owner, BatchSubmit.model_validate_json(body)))
+            if action == "settings":
+                return self.reply(200, batches.settings(owner, BatchSettings.model_validate_json(body)))
+            payload = json.loads(body)
+            if action == "inspect":
+                links = payload["links"]
+                if not isinstance(links,list) or len(links) > 5000:
+                    raise JobError(422,"invalid_request")
+                return self.reply(200,batches.inspect(owner,links))
+            if action == "discovery-status":
+                return self.reply(200,batches.discovery_status(owner,payload["job_id"]))
+            if action == "discover":
+                return self.reply(202, batches.discover(owner, payload["url"], payload["session_name"], payload["request_id"]))
+            if action == "review":
+                return self.reply(200,batches.review(owner,int(payload["id"])))
+            if action == "reviews":
+                page, size = int(payload.get("page",1)), int(payload.get("size",20))
+                if not 1 <= page <= 100000 or not 1 <= size <= 500:
+                    raise JobError(422,"invalid_page")
+                return self.reply(200,batches.reviews(owner,payload["state"],payload.get("batch_id"),payload.get("keyword",""),page,size))
+            if action == "edit":
+                return self.reply(200,batches.change_review(owner,int(payload["id"]),int(payload["version"]),
+                    int(payload["actor_id"]),patch=payload.get("patch"),action=payload.get("action")))
+            if action == "import":
+                batches.enqueue_import(owner,str(payload["import_id"]),int(payload["actor_id"]),payload["items"])
+                return self.reply(202,{})
+            if action == "imports":
+                return self.reply(200,batches.imports(owner))
+            if action == "claim-import":
+                return self.reply(200,batches.claim_import(owner))
+            if action == "claim-notice":
+                return self.reply(200,batches.claim_notice(owner))
+            if action == "ack-notice":
+                batches.acknowledge_notice(owner,payload["id"])
+                return self.reply(200,{})
+            if action == "import-result":
+                batches.import_result(owner,payload)
+                return self.reply(200, {})
+            if action == "control":
+                batches.control(owner, payload["action"], payload.get("batch_id"), payload.get("item_id"))
+                return self.reply(200, batches.overview(owner))
+            if action == "items":
+                page, size = int(payload.get("page", 1)), int(payload.get("size", 20))
+                if not 1 <= page <= 100000 or not 1 <= size <= 100:
+                    raise JobError(422, "invalid_page")
+                return self.reply(200, batches.items(owner, payload["batch_id"], page, size))
+            raise JobError(404, "not_found")
 
         def dispatch_claim(self, owner, path):
             prefix = "/v1/dianxiaomi/"

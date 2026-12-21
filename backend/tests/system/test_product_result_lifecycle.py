@@ -30,8 +30,8 @@ def test_overwrite_replaces_payload_keeps_idempotency_and_cleans_files(tmp_path)
     new = task(store, 'new-task')
     store.finish(new, 'succeeded', result={'title': 'new', 'images': [], 'missing_fields': ['images'], 'collected_at': 123})
     result = store.get('product', new, result=True)
-    assert result['title'] == 'new' and result['images'] == ['https://fixture.invalid/image']
-    assert result['missing_fields'] == [] and result['field_collected_at']['title'] == 123
+    assert result['title'] == 'new' and result['images'] == []
+    assert result['missing_fields'] == ['images'] and result['field_collected_at']['title'] == 123
     with pytest.raises(JobError) as error:
         store.get('product', old, result=True)
     assert error.value.status == 410 and error.value.data['superseded_by'] == new
@@ -147,8 +147,8 @@ def test_overwrite_and_current_product_are_shared_across_sessions(tmp_path):
     current = store.current_product('product', {'platform': '1688', 'url': REQUEST['url']})
     assert current['job']['job_id'] == second
     assert current['job']['session_name'] == 'second'
-    assert current['result']['images'] == ['fixture']
-    assert current['result']['field_collected_at']['images'] == 10
+    assert current['result']['images'] == []
+    assert 'images' not in current['result']['field_collected_at']
     assert store.get('product', first)['superseded_by'] == second
     with pytest.raises(JobError) as error:
         store.get('product', first, result=True)
@@ -199,8 +199,8 @@ def test_legacy_account_indices_migrate_atomically_and_once(tmp_path, monkeypatc
     store = JobStore(path)
     current = store.current_product('product', {'platform': '1688', 'url': REQUEST['url']})
     assert current['job']['job_id'] == '2' * 32
-    assert current['result']['images'] == ['first-image']
-    assert current['result']['field_collected_at']['images'] == 7
+    assert current['result']['images'] == []
+    assert 'images' not in current['result']['field_collected_at']
     assert store.get('product', '1' * 32)['superseded_by'] == '2' * 32
     with monkeypatch.context() as patch:
         patch.setattr(module, 'publish', lambda *args: pytest.fail('migration repeated'))

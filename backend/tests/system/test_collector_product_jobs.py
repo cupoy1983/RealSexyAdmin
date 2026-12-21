@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.plugin.infra.crawler.product_jobs.api import handler
+from app.plugin.infra.crawler.product_jobs.capture_batches import CaptureBatches
 from app.plugin.infra.crawler.product_jobs.ali1688 import CollectionFailure, normalize
 from app.plugin.infra.crawler.product_jobs.client import ProductJobsClient
 from app.plugin.infra.crawler.product_jobs.schema import JobError, JobRequest
@@ -31,7 +32,7 @@ def api(store,tmp_path):
     registry=tmp_path/'clients.json'
     registry.write_text(json.dumps({'clients':[{'id':name,'enabled':True,'token_sha256':hashlib.sha256(key.encode()).hexdigest()}
         for name,key in [('product',KEY_A),('other',KEY_B)]]}))
-    server=ThreadingHTTPServer(('127.0.0.1',0),handler(store,registry))
+    server=ThreadingHTTPServer(('127.0.0.1',0),handler(store,registry,batches=CaptureBatches(store)))
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     def call(method,path,body=None,*,key=KEY_A,idem='fixture-unique-001',include_result=False):
         conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
@@ -263,3 +264,14 @@ async def test_session_health_reasons_remain_valid_product_job_results(tmp_path,
         await ali1688.collect(REQUEST, 'fixture', auth_dir=auth, config_path=config,
                               diagnostics_dir=tmp_path/'diagnostics', executable='/fixture', gate=None)
     assert failure.value.reason == expected and expected in REASONS
+
+
+def test_capture_batch_http_submits_and_hides_other_owner(api, store):
+    request = {"links": [REQUEST["url"]], "request_id": "1f6d217c-6f96-49c3-9ec5-45e09eb98233",
+               "session_name": "fixture", "actor_id": 1}
+    status, result = api("POST","capture-batch/submit",request)
+    assert status == 202
+    batch = result["data"]["batches"][0]
+    assert api("POST","capture-batch/inspect",{"links":request["links"]})[1]["data"][REQUEST["url"]] == "queued"
+    assert api("GET","capture-batch/overview",key=KEY_B)[1]["data"]["batches"] == []
+    assert api("POST","capture-batch/items",{"batch_id":batch})[1]["data"]["total"] == 1

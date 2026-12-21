@@ -38,7 +38,7 @@ class JobStore:
                 db.execute('DELETE FROM current_products')
                 rows = db.execute("SELECT rowid AS sequence,* FROM jobs WHERE state='succeeded' AND result IS NOT NULL ORDER BY rowid").fetchall()
                 for row in rows:
-                    if json.loads(row['request']).get('save_mode', 'overwrite') == 'overwrite':
+                    if json.loads(row['request']).get('save_mode', 'overwrite') == 'overwrite' and not json.loads(row['request']).get('shop_discovery'):
                         result = publish(db, row, json.loads(row['result']))
                         db.execute('UPDATE jobs SET result=? WHERE id=?', (json.dumps(result, ensure_ascii=False) if result is not None else None, row['id']))
                 db.execute('INSERT OR REPLACE INTO product_result_schema VALUES (1,2)')
@@ -158,16 +158,16 @@ class JobStore:
                 raise JobError(410, 'result_superseded', {'superseded_by': replacement['replacement']})
             return json.loads(row["result"])
 
-    def claim(self):
+    def claim(self, batches=None):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
+            row = db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY COALESCE(json_extract(request,'$.shop_discovery'),0),created,id LIMIT 1").fetchone()
             if row is None:
-                return None
+                return batches.claim(db) if batches else None
             db.execute("UPDATE jobs SET state='running',updated=? WHERE id=?", (self.clock(), row["id"]))
             return {"job_id": row["id"], "owner": row['owner'], "request": json.loads(row["request"])}
 
-    def finish(self, identifier, state, *, result=None, reason=None, diagnostic=None):
+    def finish(self, identifier, state, *, result=None, reason=None, diagnostic=None, batches=None):
         if state not in TERMINAL or (reason is not None and reason not in REASONS):
             raise ValueError("任务结束状态无效")
         if state == "succeeded" and not isinstance(result, dict):
@@ -180,7 +180,7 @@ class JobStore:
             row = db.execute('SELECT rowid AS sequence,* FROM jobs WHERE id=?', (identifier,)).fetchone()
             if not row or row['state'] != 'running':
                 raise ValueError('任务已结束或不在执行中')
-            if state == 'succeeded' and self.index_results:
+            if state == 'succeeded' and self.index_results and not json.loads(row['request']).get('shop_discovery'):
                 result = publish(db, row, result)
                 data = json.dumps(result, ensure_ascii=False, allow_nan=False) if result is not None else None
                 if data and len(data.encode()) > 1024*1024:
@@ -189,6 +189,8 @@ class JobStore:
                                  (state, self.clock(), reason, diagnostic, data, identifier)).rowcount
             if changed != 1:
                 raise ValueError("任务已结束或不在执行中")
+            if batches:
+                batches.finish(db, identifier, state, reason)
 
     def maintain(self):
         with self.connection() as db:

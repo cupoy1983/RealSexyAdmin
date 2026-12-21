@@ -136,6 +136,73 @@ async def read_product_data(page):
     return raw
 
 
+async def discover_shop(page, request, site):
+    """Read the listing exposed by the store and report an incomplete traversal."""
+    initial_host = urlsplit(request["url"]).hostname
+    if urlsplit(page.url).hostname != initial_host:
+        raise CollectionFailure("failed", "unsupported_page")
+    catalogs = page.get_by_text(re.compile(r"^(全部商品|全部产品|供应产品|产品列表)$"))
+    if await catalogs.count() and await catalogs.first.is_visible():
+        await catalogs.first.click(timeout=10000)
+    products = {}
+    complete = False
+    for pages in range(1, 501):
+        if urlsplit(page.url).hostname != initial_host:
+            break
+        access = await inspect_access(page, site=site, include_password=True)
+        if access["state"] == "login_required":
+            raise CollectionFailure("needs_login","login_required")
+        if access["state"] in {"verification_required","access_denied"}:
+            raise CollectionFailure("needs_verification","challenge")
+        try:
+            await page.locator('a[href*="/offer/"]').first.wait_for(state="attached", timeout=10000)
+        except Exception:
+            break
+        rows = await page.locator('a[href*="/offer/"]').evaluate_all(r"""links => links.map(link => {
+            const card = link.closest('[data-offer-id], [data-offerid], li, article');
+            const priceText = card?.querySelector('[class*="price"]')?.innerText || '';
+            const numeric = priceText.replace(/,/g, '').match(/\d+(?:\.\d+)?/);
+            return {
+                href: link.href, title: link.getAttribute('title') ||
+                    link.querySelector('img')?.alt || link.innerText.trim(),
+                image: link.querySelector('img')?.currentSrc || '',
+                price: numeric ? Number(numeric[0]) : null,
+                category: card?.getAttribute('data-category') || undefined,
+            };
+        })""")
+        previous_count = len(products)
+        for row in rows:
+            target = urlsplit(row["href"])
+            match = re.fullmatch(r"/offer/([1-9][0-9]{0,19})\.html", target.path)
+            if match and target.hostname in {initial_host, "detail.1688.com", "m.1688.com"}:
+                url = f"https://detail.1688.com/offer/{match[1]}.html"
+                products.setdefault(url, {
+                    "url":url, "title":row["title"], "image":row["image"],
+                    "price":row.get("price"), "category":row.get("category")
+                })
+        if progress := request.get("shop_progress"):
+            progress(pages,len(products))
+        if len(products) == previous_count:
+            break
+        next_page = page.get_by_text(re.compile(r"^(下一页|下页)$")).first
+        if not await next_page.is_visible() or not await next_page.is_enabled() or await next_page.get_attribute("aria-disabled") == "true":
+            complete = bool(await page.get_by_text(re.compile(r"共[ ]*\d+[ ]*页")).count() or await next_page.count())
+            break
+        await asyncio.sleep(request["shop_interval"])
+        previous_links = [row["href"] for row in rows]
+        try:
+            await next_page.click(timeout=10000)
+            await page.wait_for_function("""prior => {
+                const links = [...document.querySelectorAll('a[href*="/offer/"]')].map(a => a.href);
+                return links.length && links.some(url => !prior.includes(url));
+            }""", arg=previous_links, timeout=12000)
+        except Exception:
+            break
+    if not products:
+        raise CollectionFailure("failed", "unsupported_page")
+    return {"products": list(products.values()), "pages": pages, "complete": complete}
+
+
 async def collect(request, job_id, *, auth_dir, config_path, diagnostics_dir, executable, gate):
     sites=json.loads(Path(config_path).read_text())
     site=sites['1688']
@@ -200,7 +267,7 @@ async def collect(request, job_id, *, auth_dir, config_path, diagnostics_dir, ex
         try:
             await page.locator('h1,meta[property="og:title"],input[type="password"],.nc-container,#baxia-dialog-content').first.wait_for(state='attached',timeout=12000)
         except Exception:pass
-        raw = await read_product_data(page)
+        raw = {} if request.get("shop_discovery") else await read_product_data(page)
         body=(await page.locator('body').inner_text())[:5000]
         signal = await inspect_access(page, site={**site, 'challenge_selectors': list(dict.fromkeys([*site.get('challenge_selectors', []), '.nc-container,#baxia-dialog-content,#nocaptcha']))}, status=status, include_password=True)
         if signal['reason'] == 'page_changing':
@@ -213,6 +280,8 @@ async def collect(request, job_id, *, auth_dir, config_path, diagnostics_dir, ex
             raise CollectionFailure('needs_login','login_required',await capture(page,diagnostics_dir,'login_required'))
         if any(text in body for text in ['该商品不存在','商品已下架','您访问的页面不存在']):
             raise CollectionFailure('failed','unsupported_page',await capture(page,diagnostics_dir,'unsupported_page'))
+        if request.get("shop_discovery"):
+            return await discover_shop(page, request, site)
         try:
             result = normalize(raw, request, page.url)
             try:
@@ -241,7 +310,7 @@ async def collect(request, job_id, *, auth_dir, config_path, diagnostics_dir, ex
     try:
         result=await run_browser_job(request['url'],handle,prepare=prepare,on_error=on_error,
             options=BrowserJobOptions(executable=executable,locale='zh-CN',viewport={'width':1280,'height':720},
-                storage_state=state,launch_args=('--no-sandbox',),navigation_timeout_seconds=60,handler_timeout_seconds=90))
+                storage_state=state,launch_args=('--no-sandbox',),navigation_timeout_seconds=60,handler_timeout_seconds=1750 if request.get("shop_discovery") else 90))
     except CollectionFailure as error:
         report_failure(error)
         raise

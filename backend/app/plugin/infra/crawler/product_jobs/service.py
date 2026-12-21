@@ -13,6 +13,7 @@ from ..traffic import TrafficGate
 from .ali1688 import CollectionFailure, collect
 from .api import handler
 from .store import JobStore
+from .capture_batches import CaptureBatches
 from .schema import JobError
 from .lifecycle import clean_files
 from .dianxiaomi_queue import ClaimQueue
@@ -22,11 +23,17 @@ SHOP_CATALOG_TIMEOUT_SECONDS = 25
 
 
 class JobRunner:
-    def __init__(self, store, adapter, *, gate=None, timeout=120, results_dir=None, diagnostics_dir=None):
+    def __init__(self, store, adapter, *, gate=None, timeout=120, results_dir=None, diagnostics_dir=None, batches=None):
+        self.batches = batches
         self.store, self.adapter, self.gate, self.timeout = store, adapter, gate, timeout
         self.results_dir = Path(results_dir) if results_dir else None
         self.diagnostics_dir = Path(diagnostics_dir) if diagnostics_dir else None
         self.last_maintenance = 0
+
+    def finish(self, identifier, state, **kwargs):
+        if self.batches:
+            kwargs["batches"] = self.batches
+        self.store.finish(identifier,state,**kwargs)
 
     async def run_once(self):
         if time.monotonic() - self.last_maintenance >= 60:
@@ -35,7 +42,7 @@ class JobRunner:
             self.last_maintenance = time.monotonic()
         if self.gate and self.gate.remaining > 0:
             return False
-        job = self.store.claim()
+        job = self.store.claim(self.batches) if self.batches else self.store.claim()
         if not job:
             return False
         identifier=job['job_id']
@@ -47,8 +54,12 @@ class JobRunner:
         try:
             if self.gate:await self.gate.navigate()
             timeout = self.timeout(job["request"]) if callable(self.timeout) else self.timeout
+            if job["request"].get("shop_discovery"):
+                timeout = 1800
+                if self.batches:
+                    job["request"]["shop_progress"] = partial(self.batches.discovery_progress,identifier)
             result=await asyncio.wait_for(self.adapter(job['request'],identifier),timeout=timeout)
-            self.store.finish(identifier,'succeeded',result=result)
+            self.finish(identifier,'succeeded',result=result)
             if self.results_dir:
                 try:
                     result = self.store.get(job['owner'], identifier, result=True)
@@ -57,16 +68,16 @@ class JobRunner:
                     # SQLite remains the source of truth if optional export fails.
                     logging.getLogger(__name__).warning('Optional result export unavailable for job %s', identifier)
         except CollectionFailure as error:
-            self.store.finish(identifier,error.state,reason=error.reason,diagnostic=error.diagnostic)
+            self.finish(identifier,error.state,reason=error.reason,diagnostic=error.diagnostic)
             if isinstance(self.store, ClaimQueue) and error.state in {"needs_login", "needs_verification"}:
                 self.store.set_enabled(False)
         except asyncio.TimeoutError:
-            self.store.finish(identifier,'failed',reason='timeout')
+            self.finish(identifier,'failed',reason='timeout')
         except asyncio.CancelledError:
-            self.store.finish(identifier,'failed',reason='process_interrupted')
+            self.finish(identifier,'failed',reason='process_interrupted')
             raise
         except Exception:
-            self.store.finish(identifier,'failed',reason='internal_error')
+            self.finish(identifier,'failed',reason='internal_error')
         clean_files(self.store, self.results_dir, self.diagnostics_dir)
         return True
 
@@ -111,6 +122,8 @@ async def main():
     fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
     store=JobStore(root/'jobs.sqlite3')
     store.recover()
+    batches = CaptureBatches(store)
+    batches.recover()
     gate=TrafficGate(root/'1688-traffic.json',interval_seconds=5)
     adapter=partial(collect,auth_dir=os.environ.get('COLLECTOR_AUTH_DIR','/auth'),
         config_path=os.environ.get('COLLECTOR_SITES','/config/sites.json'),
@@ -149,9 +162,9 @@ async def main():
         ), timeout=None)
         tasks.append(asyncio.create_task(claim_runner.serve()))
     bind_host = '127.0.0.1' if os.environ.get('COLLECTOR_WSL_HOST_NETWORK') == '1' else '0.0.0.0'
-    server=ThreadingHTTPServer((bind_host,8090),handler(store,registry,claim_queue,claim_shops,category_sync,verify_delete));server.daemon_threads=True
+    server=ThreadingHTTPServer((bind_host,8090),handler(store,registry,claim_queue,claim_shops,category_sync,verify_delete,batches=batches));server.daemon_threads=True
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    runner=JobRunner(store,adapter,gate=gate,results_dir=os.environ.get('COLLECTOR_RESULT_DIR','/data/product-results'),diagnostics_dir=root/'diagnostics')
+    runner=JobRunner(store,adapter,gate=gate,results_dir=os.environ.get('COLLECTOR_RESULT_DIR','/data/product-results'),diagnostics_dir=root/'diagnostics',batches=batches)
     tasks.append(asyncio.create_task(runner.serve()))
     stop=asyncio.Event()
     for sig in (signal.SIGINT,signal.SIGTERM):loop.add_signal_handler(sig,stop.set)

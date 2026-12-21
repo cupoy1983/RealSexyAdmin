@@ -104,7 +104,7 @@ export interface CaptureSkuVariant {
   price?: string | number | null;
   weight_raw?: string | number | null;
   weight_unit?: string | null;
-  available_quantity_raw?: string;
+  available_quantity_raw?: string | number | null;
 }
 
 export interface CaptureSku {
@@ -125,6 +125,7 @@ export interface CaptureJobResult {
   price_range?: { min?: string | number; max?: string | number } | null;
   price_tiers?: CapturePriceTier[];
   sku?: CaptureSku;
+  available_quantity_raw?: string | number | null;
   weight_raw?: string | number | null;
   weight_unit?: string | null;
   missing_fields?: string[];

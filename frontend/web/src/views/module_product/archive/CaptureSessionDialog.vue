@@ -53,7 +53,19 @@
         {{ errorText }}
       </div>
 
-      <template v-if="status?.can_capture">
+      <ElTabs v-model="captureTab">
+        <ElTabPane name="single" label="单件采集" />
+        <ElTabPane name="batch" label="批量采集" />
+        <ElTabPane name="settings" label="采集设置" />
+      </ElTabs>
+      <CaptureBatchPanel
+        v-if="scope"
+        v-show="captureTab !== 'single'"
+        :session-name="scope.session_name"
+        :can-capture="Boolean(status?.can_capture)"
+        :settings-only="captureTab === 'settings'"
+      />
+      <template v-if="status?.can_capture && captureTab === 'single'">
         <ElForm label-width="76px" size="small" style="margin-top: 12px">
           <ElFormItem label="1688 链接">
             <ElInput
@@ -211,6 +223,7 @@
                   :disabled="saveOptionsLocked"
                   size="small"
                 />
+                <ElText v-if="row.outOfStock" type="danger" size="small">[无货]</ElText>
               </template>
             </ElTableColumn>
             <ElTableColumn label="成本价" width="130">
@@ -273,7 +286,7 @@
         </ElButton>
         <ElButton @click="close(false)">关闭</ElButton>
         <ElButton
-          v-if="jobResult && saveDestination === 'pool'"
+          v-if="captureTab === 'single' && jobResult && saveDestination === 'pool'"
           type="primary"
           :loading="poolBusy"
           :disabled="saveOptionsLocked || jobBusy || !!priceError"
@@ -282,7 +295,7 @@
           {{ poolSaved ? `已保存 ${poolSaved}` : "保存到采集产品库" }}
         </ElButton>
         <ElButton
-          v-if="jobResult && saveDestination === 'kuaimai' && canPublishToKuaimai"
+          v-if="captureTab === 'single' && jobResult && saveDestination === 'kuaimai' && canPublishToKuaimai"
           type="primary"
           :loading="publishBusy"
           :disabled="saveOptionsLocked || jobBusy || !!priceError"
@@ -297,6 +310,7 @@
 </template>
 
 <script setup lang="ts">
+import CaptureBatchPanel from "./CaptureBatchPanel.vue";
 import ArchiveAPI, { type ItemCreateForm } from "@/api/module_product/archive";
 import { retainedRows } from "./capture-selection";
 import { captureSpecImage } from "./capture-images";
@@ -337,6 +351,7 @@ const scope = ref<CaptureSessionScope | null>(null);
 const sessionName = ref("");
 const sessionNameOptions = ref<string[]>([]);
 const errorText = ref("");
+const captureTab = ref("single");
 const jobUrl = ref("");
 const jobBusy = ref(false);
 const job = ref<CaptureJob | null>(null);
@@ -365,6 +380,7 @@ const publishForm = reactive<{
 const publishSkus = ref<
   {
     checked: boolean;
+    outOfStock: boolean;
     sourceWeight?: number;
     sourcePrice?: number;
     properties_name: string;
@@ -470,6 +486,7 @@ function fillPublish(result: CaptureJobResult) {
     const sourceWeight = toKg(variant.weight_raw, variant.weight_unit);
     return {
       checked: false,
+      outOfStock: !(Number(variant.available_quantity_raw) > 0),
       properties_name: variant.spec_key || "默认",
       source_sku_id: String(variant.source_sku_id || ""),
       source_spec_name: variant.spec_key || "默认",
@@ -483,6 +500,7 @@ function fillPublish(result: CaptureJobResult) {
   if (!rows.length) {
     rows.push({
       checked: false,
+      outOfStock: !(Number(result.available_quantity_raw) > 0),
       properties_name: "默认",
       source_sku_id: "",
       source_spec_name: "默认",

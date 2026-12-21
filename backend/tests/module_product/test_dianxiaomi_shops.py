@@ -318,3 +318,36 @@ def test_package_autofill_requires_source_evidence_and_explicit_units():
         "weight_raw": "700", "weight_unit": "g", "pack_weight": True,
         "package_size": {"length": {"value": "42", "unit": "mm"}, "width": {"value": "8"}},
     }) == {"weight_kg": "0.7", "length_cm": "4.2"}
+
+@pytest.mark.asyncio
+async def test_batch_restore_keeps_source_sku_code_and_never_reassigns_removed_code(monkeypatch):
+    from sqlalchemy import select
+    from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    monkeypatch.setattr(pool_service, "formal_product", AsyncMock(return_value=None))
+    monkeypatch.setattr(pool_service, "categories", AsyncMock(return_value=[{"code": "fixture", "path": []}]))
+    url = "https://detail.1688.com/offer/1.html"
+
+    def snapshot(*identifiers):
+        return {"source_id": "1", "title": "Fixture", "sku": {"variants": [
+            {"source_sku_id": key, "spec_key": key, "price": 2} for key in identifiers
+        ]}}
+
+    try:
+        async with engine.begin() as connection:
+            for model in (CapturedProduct, CapturedSku, CodeOwner, ItemModel, ItemSkuModel):
+                await connection.run_sync(model.__table__.create)
+        async with AsyncSession(engine) as db:
+            result = await pool_service.save_product(None,db,url=url,category_code="fixture",prepared_snapshot=snapshot("A","B"))
+            product = await db.get(CapturedProduct,result["id"])
+            product.is_deleted = True
+            await db.flush()
+            restored = await pool_service.save_product(None,db,url=url,category_code="fixture",prepared_snapshot=snapshot("B","C"))
+            assert restored["code"] == result["code"]
+            assert [(row["source_sku_id"],row["sku_code"][-2:]) for row in product.snapshot["sku"]["variants"]] == [("B","02"),("C","03")]
+            variants = list(await db.scalars(select(CapturedSku).order_by(CapturedSku.id)))
+            assert [(row.source_sku_id,row.is_active) for row in variants] == [("A",False),("B",True),("C",True)]
+            await db.rollback()
+    finally:
+        await engine.dispose()

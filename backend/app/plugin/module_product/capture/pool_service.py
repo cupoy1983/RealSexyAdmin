@@ -126,7 +126,7 @@ async def next_pool_code(db, category_code):
     return sequence, code
 
 
-async def save_product(auth, db, *, url, category_code=None, task_id=None, retained_skus=None, title=None):
+async def save_product(auth, db, *, url, category_code=None, task_id=None, retained_skus=None, title=None, prepared_snapshot=None):
     canonical = canonical_offer_url(url)
     source_id = canonical.rsplit("/", 1)[1].removesuffix(".html")
     formal = await formal_product(auth, db, source_id)
@@ -134,19 +134,21 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
         source, item = formal
         data = {"id": source.id, "code": item.outer_id, "title": item.title, "source_url": canonical,
                 "from_pool": False}
-        return {**data, "reused": True} if retained_skus is not None else data
+        return {**data, "reused": True} if retained_skus is not None or prepared_snapshot is not None else data
     existing = select(CapturedProduct).where(CapturedProduct.source_id == source_id)
-    row = await db.scalar(existing)
-    if row is not None:
+    row = await db.scalar(existing.with_for_update() if prepared_snapshot is not None else existing)
+    if row is not None and (prepared_snapshot is None or not row.is_deleted):
         if row.is_deleted:
             row.is_deleted = False
         data = product_data(row)
-        return {**data, "reused": True} if retained_skus is not None else data
+        return {**data, "reused": True} if retained_skus is not None or prepared_snapshot is not None else data
     paths = {option["code"]: option.get("path") for option in await categories(db, include_path=True)}
     if not category_code or category_code not in paths:
         raise CustomException(msg="请选择已启用的末级采集类目")
     try:
-        snapshot = await job_result(task_id) if task_id else (await current_product("1688", canonical))["result"]
+        snapshot = prepared_snapshot
+        if snapshot is None:
+            snapshot = await job_result(task_id) if task_id else (await current_product("1688", canonical))["result"]
     except CaptureServiceUnavailable as exc:
         raise CustomException(msg="暂时无法读取 Collector 采集结果") from exc
     if not isinstance(snapshot, dict) or str(snapshot.get("source_id")) != source_id:
@@ -168,6 +170,8 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
     if missing:
         raise CustomException(msg=f"1688 采集缺价：{'、'.join(missing[:5])}（共 {len(missing)} 个规格）"
                                   "没有有效 SKU 价格或可用阶梯价，请重新采集")
+    if row is not None:
+        return await restore_prepared_product(db,row,title,category_code,paths[category_code],snapshot,sku,variants)
     sequence, code = await next_pool_code(db, category_code)
     sku["variants"] = [
         {**variant, "sku_code": f"{code}-{ordinal:02d}"}
@@ -185,7 +189,65 @@ async def save_product(auth, db, *, url, category_code=None, task_id=None, retai
         row = await db.scalar(existing.with_for_update())
         if row is None:
             raise CustomException(msg="同类目正在同时取号，请重试保存") from exc
+        if prepared_snapshot is not None:
+            raise CustomException(msg="商品正在被其他任务保存，请刷新结果后重试") from exc
         row.is_deleted = False
         if retained_skus is not None:
             return {**product_data(row), "reused": True}
     return product_data(row)
+
+
+async def restore_prepared_product(db, product, title, category_code, path, snapshot, sku, variants):
+    from .pool_model import CapturedSku, CodeOwner
+    from ..library.identity import claim_codes, sku_values
+
+    previous = list(await db.scalars(select(CapturedSku).where(CapturedSku.product_id == product.id).with_for_update()))
+    by_id = {row.source_sku_id: row for row in previous if row.source_sku_id}
+    by_spec = {row.source_spec_id: row for row in previous if row.source_spec_id and not row.source_sku_id}
+    owned_codes = set(await db.scalars(select(CodeOwner.code).where(
+        CodeOwner.owner_type == "library", CodeOwner.product_id == product.id,
+    )))
+    for row in previous:
+        owned_codes.add(row.sku_code)
+        row.is_active = False
+    next_ordinal = 1
+    targets = [(product.code,None)]
+    sku["variants"] = []
+    snapshot["sku"] = sku
+    for index, raw in enumerate(variants, 1):
+        source_sku = str(raw.get("source_sku_id") or "")
+        source_spec = str(raw.get("source_spec_id") or "")
+        row = by_id.get(source_sku) if source_sku else by_spec.get(source_spec)
+        if row is None and not source_sku and not source_spec:
+            matches = [old for old in previous if not old.source_sku_id and not old.source_spec_id
+                       and old.source_spec_name == (raw.get("spec_key") or "默认")]
+            row = matches[0] if len(matches) == 1 else None
+        if row is None:
+            code = f"{product.code}-{next_ordinal:02d}"
+            while code in owned_codes:
+                next_ordinal += 1
+                code = f"{product.code}-{next_ordinal:02d}"
+            owned_codes.add(code)
+        else:
+            code = row.sku_code
+        variant = {**raw,"sku_code":code,"is_active":True}
+        sku["variants"].append(variant)
+        values = sku_values(snapshot,variant,index)
+        if row is None:
+            row = CapturedSku(product_id=product.id,**values)
+            db.add(row)
+        else:
+            for field,value in values.items():
+                setattr(row,field,value)
+        await db.flush()
+        targets.append((code,row.id))
+    old_category = product.category_code
+    if old_category != category_code:
+        product.sequence, _ = await next_pool_code(db,category_code)
+    product.category_code = category_code
+    product.category_path = path
+    product.title = title[:256]
+    product.snapshot = snapshot
+    product.is_deleted = False
+    await claim_codes(db,product,targets)
+    return product_data(product)
