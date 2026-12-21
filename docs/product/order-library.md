@@ -93,4 +93,4 @@ saved_by_sku_id = await library.batch_fill_source_spec_ids(db, [entry])
 | product_id | INT 商品外键及索引 |
 | sku_id | BIGINT 规格外键及索引，可空，空值代表主编码 |
 
-改码只追加归属，停用和软删除不释放。当前值从商品表和规格表读取。epc_1688_source.sku_links 保存 product_sku_id、source_sku_id、spec_id、sku_outer_id 和可用的 sys_sku_id，epc_1688_mapping.payload 继续保存快麦映射副本。订单中心无需直接更新这些表。
+改码通常只追加归属，停用和软删除不释放。2026-12-21 按 ADR-0046 决策 22 对产品库 COLLECT- 旧前缀执行一次性清理。当前值从商品表和规格表读取。epc_1688_source.sku_links 保存 product_sku_id、source_sku_id、spec_id、sku_outer_id 和可用的 sys_sku_id，epc_1688_mapping.payload 继续保存快麦映射副本。订单中心无需直接更新这些表。

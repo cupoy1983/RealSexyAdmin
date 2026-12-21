@@ -97,17 +97,20 @@ def _retain_variants(variants, selections):
     return [row for row, variant_key in zip(variants, keys, strict=True) if variant_key in selected]
 
 
+POOL_CODE_PREFIX = "SXY-"
+
+
 async def next_pool_code(db, category_code):
     sequence = (await db.scalar(select(func.max(CapturedProduct.sequence)).where(
         CapturedProduct.category_code == category_code
     )) or 0) + 1
-    code = f"COLLECT-{category_code.upper()}{sequence:04d}"
+    code = f"{POOL_CODE_PREFIX}{category_code.upper()}{sequence:04d}"
     from .pool_model import CodeOwner
     while await db.scalar(select(CodeOwner.code).where(
         (CodeOwner.code == code) | CodeOwner.code.startswith(code + "-", autoescape=True)
     )):
         sequence += 1
-        code = f"COLLECT-{category_code.upper()}{sequence:04d}"
+        code = f"{POOL_CODE_PREFIX}{category_code.upper()}{sequence:04d}"
     return sequence, code
 
 

@@ -59,6 +59,7 @@ async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkey
                 SellerCatModel(cid=42, parent_cid=0, name="快麦类目", code_prefix="DEMO"),
             ])
             saved = await pool_service.save_product(None, db, url=source_url, category_code="demo")
+            assert saved["code"] == "SXY-DEMO0001"
             identifier = saved["id"]
             listing = await service.list_products(db, keyword="DEMO", category_id=1, page=1, page_size=20)
             assert listing["total"] == 1
@@ -137,16 +138,16 @@ async def test_change_category_renumbers_only_library_codes(monkeypatch):
                 await service.edit_product(db, row.id, edit)
             edit.category_code = "new"
             result = await service.edit_product(db, row.id, edit)
-            assert result["code"] == "COLLECT-NEW0010"
+            assert result["code"] == "SXY-NEW0010"
             assert row.source_id == "1" and row.sequence == 10
             assert row.snapshot["sku"]["variants"][0]["source_sku_id"] == "8"
             after = await service.detail(db, row.id)
             assert after["category_code"] == "new"
-            assert after["variants"] == [{**detail["variants"][0], "code": "COLLECT-NEW0010-03"}]
+            assert after["variants"] == [{**detail["variants"][0], "code": "SXY-NEW0010-03"}]
             assert row.snapshot["sku"]["variants"][0]["image"] == "https://example.com/sku.jpg"
             with pytest.raises(CustomException, match="规格已变化"):
                 await service.edit_product(db, row.id, edit)
             await service.edit_product(db, row.id, service.ProductEdit(**after))
-            assert row.code == "COLLECT-NEW0010"
+            assert row.code == "SXY-NEW0010"
     finally:
         await engine.dispose()
