@@ -5,13 +5,12 @@ from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app.core.exceptions import CustomException
 from app.plugin.infra.integration import kuaimai_orders
 from app.plugin.module_ecommerce.fic_order.refund_sync import link_refunds
 from app.plugin.module_ecommerce.fic_order.sync import sync_sales_order
-from app.plugin.module_ecommerce.store.model import StoreModel
 from app.plugin.module_product.mapping.procurement import CatalogError, ProcurementCatalog
 
 from .model import OrderConfigModel, SourceOrderModel
@@ -321,12 +320,3 @@ class OrderService:
             finally:
                 # 仅释放自己的锁，不能删掉过期后下一轮取得的锁。
                 await redis.eval("if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end", 1, "order:sync:lock", token)
-
-    async def page(self, page, size):
-        config = await self.config()
-        rows = (await self.db.scalars(select(SourceOrderModel).order_by(SourceOrderModel.synced_at.desc(), SourceOrderModel.sid).offset((page-1)*size).limit(size))).all()
-        shops = {s.kuaimai_shop_id: s for s in (await self.db.scalars(select(StoreModel).where(StoreModel.kuaimai_shop_id.in_([r.shop_id for r in rows])))).all()}
-        return {"total": await self.db.scalar(select(func.count()).select_from(SourceOrderModel)),
-                "items": [{"sid": r.sid, "shop_id": r.shop_id, "paid_at": r.paid_at, "source_status": r.source_status,
-                           "state": r.state, "reason": r.reason, "synced_at": r.synced_at, "lines": r.lines, "validation": r.validation, "checked_at": r.checked_at, "notification": r.notification,
-                           "purchase_block": purchase_gate(config, shops.get(r.shop_id))} for r in rows]}

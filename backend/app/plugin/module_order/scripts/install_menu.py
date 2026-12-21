@@ -1,4 +1,4 @@
-"""幂等安装订单中心菜单；仅给现有管理员角色授权，不创建账号或角色。"""
+"""幂等安装电商中心订单菜单，保留现有业务角色的权限。"""
 import argparse
 import asyncio
 import os
@@ -8,41 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 
-async def install(db):
-    from sqlalchemy import select
-
-    from app.modules.system.menu.model import MenuModel
-    from app.modules.system.role.model import RoleMenusModel, RoleModel
-
-    async def ensure(name, path, permission, parent, **kwargs):
-        query = select(MenuModel).where(MenuModel.route_path == path) if path else select(MenuModel).where(MenuModel.permission == permission, MenuModel.type == 3)
-        row = await db.scalar(query)
-        if row is not None:
-            if row.is_deleted:
-                raise RuntimeError("订单中心同名菜单已删除，请先明确恢复")
-            return row
-        row = MenuModel(name=name, title=name, route_path=path, permission=permission, parent_id=parent,
-                        scope="web", **kwargs)
-        db.add(row)
-        await db.flush()
-        return row
-
-    root = await ensure("订单中心", "/order-center", None, None, type=1, route_name="OrderCenter", icon="ri:shopping-bag-line", redirect="/order-center/orders", order=9)
-    page = await ensure("来源订单", "orders", "module_order:query", root.id, type=2, route_name="OrderSource", component_path="module_order/index", order=1)
-    menu_ids = [root.id, page.id]
-    for index, (label, permission) in enumerate([("查看", "module_order:query"), ("运行配置", "module_order:config"), ("同步订单", "module_order:sync")]):
-        menu = await ensure(label, None, permission, page.id, type=3, order=index)
-        menu_ids.append(menu.id)
-    for role in (await db.scalars(select(RoleModel).where(RoleModel.code.in_(["SUPER_ADMIN", "ADMIN"]), RoleModel.is_deleted.is_(False)))).all():
-        for menu_id in menu_ids:
-            if await db.get(RoleMenusModel, (role.id, menu_id)) is None:
-                db.add(RoleMenusModel(role_id=role.id, menu_id=menu_id))
-    await db.flush()
-    return {"menus": len(menu_ids)}
-
-
 async def install_processing(db):
-    """把订单处理入口加到现有电商目录，沿用订单查看权限。"""
+    """安装电商中心订单菜单，并退役已被订单详情替代的入口。"""
     from sqlalchemy import select
 
     from app.modules.system.menu.model import MenuModel
@@ -119,6 +86,41 @@ async def install_processing(db):
         if config_page.name in ("代发设置", "订单设置"):
             config_page.name = "发货设置"
 
+    legacy_root = await db.scalar(select(MenuModel).where(
+        MenuModel.parent_id.is_(None), MenuModel.type == 1,
+        MenuModel.route_name == "OrderCenter", MenuModel.route_path == "/order-center",
+    ))
+    legacy_page = None
+    if legacy_root is not None:
+        legacy_page = await db.scalar(select(MenuModel).where(
+            MenuModel.parent_id == legacy_root.id, MenuModel.type == 2,
+            MenuModel.route_name == "OrderSource", MenuModel.component_path == "module_order/index",
+        ))
+        if legacy_page is not None:
+            target_by_permission = {
+                "module_order:query": page,
+                "module_order:config": config_page,
+                "module_order:sync": page,
+            }
+            for action in await db.scalars(select(MenuModel).where(
+                MenuModel.parent_id == legacy_page.id, MenuModel.type == 3,
+                MenuModel.is_deleted.is_(False), MenuModel.permission.in_(target_by_permission),
+            )):
+                action.parent_id = target_by_permission[action.permission].id
+            await db.flush()
+
+    sync_actions = (await db.scalars(select(MenuModel).where(
+        MenuModel.parent_id == page.id, MenuModel.type == 3,
+        MenuModel.permission == "module_order:sync", MenuModel.is_deleted.is_(False),
+    ).order_by(MenuModel.id))).all()
+    if sync_actions:
+        sync_action = sync_actions[0]
+    else:
+        sync_action = MenuModel(name="从快麦同步", title="从快麦同步", type=3, order=2,
+                                parent_id=page.id, permission="module_order:sync", scope="web")
+        db.add(sync_action)
+        await db.flush()
+
     existing = select(RoleMenusModel.role_id).join(MenuModel, MenuModel.id == RoleMenusModel.menu_id).where(
         MenuModel.permission == "module_order:query", MenuModel.is_deleted.is_(False),
     )
@@ -132,20 +134,25 @@ async def install_processing(db):
     for role in roles:
         menu_ids = [parent.id, page.id, purchase.id]
         if role.code in ("SUPER_ADMIN", "ADMIN"):
-            menu_ids.append(mobile.id)
+            menu_ids.extend((mobile.id, sync_action.id))
         if role.id in config_roles or role.code in ("SUPER_ADMIN", "ADMIN"):
             menu_ids.append(config_page.id)
         for menu_id in menu_ids:
             if await db.get(RoleMenusModel, (role.id, menu_id)) is None:
                 db.add(RoleMenusModel(role_id=role.id, menu_id=menu_id))
+    if legacy_page is not None:
+        legacy_page.is_deleted = True
+    if legacy_root is not None:
+        legacy_root.is_deleted = True
     await db.flush()
     return {"roles": len(roles)}
 
 
 async def main():
     parser = argparse.ArgumentParser(description="安装订单相关菜单")
-    parser.add_argument("--processing", action="store_true", help="在电商目录下安装订单详情入口")
-    args = parser.parse_args()
+    # 兼容已保存的部署命令。两种调用方式均安装电商中心菜单。
+    parser.add_argument("--processing", action="store_true", help=argparse.SUPPRESS)
+    parser.parse_args()
     if os.environ.get("ENVIRONMENT") not in {"dev", "prod"}:
         raise RuntimeError("请先明确设置 ENVIRONMENT=dev 或 prod")
     from app.core.base_model import MappedBase
@@ -155,7 +162,7 @@ async def main():
     ImportUtil.find_models(MappedBase)
     try:
         async with async_db_session() as db, db.begin():
-            print(await install_processing(db) if args.processing else await install(db))
+            print(await install_processing(db))
     finally:
         await async_engine.dispose()
 

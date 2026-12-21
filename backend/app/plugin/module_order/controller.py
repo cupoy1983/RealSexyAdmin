@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Security
+from fastapi import APIRouter, Depends, Security
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,11 +75,6 @@ async def save_polling(
             pipe.delete(POLL_CADENCE_KEY)
             await pipe.execute()
     return SuccessResponse(msg="轮询间隔已保存")
-
-
-@OrderRouter.get("/list", summary="来源订单与待处理原因")
-async def list_orders(auth: Annotated[AuthSchema, Security(AuthPermission(["module_order:query"]))], db: Annotated[AsyncSession, Depends(db_getter)], page_no: Annotated[int, Query(ge=1)] = 1, page_size: Annotated[int, Query(ge=1, le=100)] = 20):
-    return SuccessResponse(data=await OrderService(db).page(page_no, page_size))
 
 
 @OrderRouter.post("/sync", summary="立即同步来源订单（不下单）")

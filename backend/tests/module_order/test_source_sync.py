@@ -207,7 +207,7 @@ def test_consignment_default_exception_requires_explicit_waiting_state(change):
 
 
 def test_routes_require_auth(test_client):
-    for method, path in [("get", "/order/config"), ("get", "/order/list"), ("post", "/order/sync"),
+    for method, path in [("get", "/order/config"), ("get", "/ecommerce/order-processing/list"), ("post", "/order/sync"),
                          ("get", "/order/polling"), ("put", "/order/polling")]:
         assert getattr(test_client, method)(path).status_code == 401
 

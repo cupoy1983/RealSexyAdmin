@@ -18,39 +18,6 @@ export interface OrderConfig {
   synced_at?: string | null;
   last_count?: number;
 }
-export interface SourceOrder {
-  notification?: { state: string; reason: string; attempts: number } | null;
-  validation?: ProcurementCheck | null;
-  checked_at?: string | null;
-  sid: string;
-  shop_id: string;
-  source_status: string;
-  state: string;
-  reason: string;
-  purchase_block?: string;
-  paid_at?: string;
-  synced_at: string;
-  lines: {
-    id: string;
-    sysOuterId?: string;
-    outerId?: string;
-    num: number;
-    refundStatus?: string;
-  }[];
-}
-export interface ProcurementCheck {
-  ok: boolean;
-  code: string;
-  reason: string;
-  cost_total?: string;
-  lines: {
-    sku_code: string;
-    offer_id: string;
-    spec_id: string;
-    quantity: string;
-    cost_price: string;
-  }[];
-}
 export interface OrderHistory {
   commands?: { actor_id: number; action: string; result?: string; received_at: string; reply_pending: boolean }[];
   attempts: {
@@ -118,12 +85,6 @@ export default {
         cli_expires_at: data.cli_expires_at,
         supplier_message: data.supplier_message,
       },
-    }),
-  list: (page_no: number) =>
-    request<ApiResponse<PageResult<SourceOrder>>>({
-      url: "/order/list",
-      method: "get",
-      params: { page_no, page_size: 20 },
     }),
   sync: () =>
     request<ApiResponse<{ count: number; skipped?: string }>>({
