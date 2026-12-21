@@ -210,17 +210,11 @@
         type="primary"
         :loading="submitting"
         :disabled="(!sourceIds.length && !poolIds.length) || !storeIds.length || loading || variantsLoading"
-        @click="submit(false)"
+        @click="submit()"
       >
         采集
       </ElButton>
       <ElButton :loading="queueLoading" @click="loadQueue">刷新</ElButton>
-      <ElButton
-        :disabled="submitting || sourceIds.length + poolIds.length !== 1 || storeIds.length !== 1 || loading || variantsLoading"
-        @click="submit(true)"
-      >
-        更新档案
-      </ElButton>
     </ElSpace>
     <ElAlert v-if="queueError" :title="queueError" type="warning" :closable="false" />
     <ElTable
@@ -418,8 +412,8 @@ const resultLabels: Record<string, string> = {
   existing: "已有认领记录",
   claimed: "已认领",
   failed: "失败",
-  check_required: "待回查",
-  pending: "已回查待发布",
+  check_required: "历史记录未确认",
+  pending: "已保存到待发布",
   pending_existing: "已有待发布记录",
   online_existing: "已存在，已跳过",
   missing_fields: "待补资料",
@@ -627,7 +621,7 @@ async function loadQueue() {
   }
 }
 
-async function submit(regenerate: boolean) {
+async function submit() {
   const sourceCount = sourceIds.value.length + poolIds.value.length;
   if (submitting.value || !sourceCount || !storeIds.value.length) return;
   if (sourceCount > 30 || storeIds.value.length > 10) {
@@ -647,9 +641,6 @@ async function submit(regenerate: boolean) {
   const signature = JSON.stringify([sources, pools, stores, rows.map((row) => [choices[skuKey(row)], powerChoices.value[skuKey(row)]])]);
   submitting.value = true;
   try {
-    if (regenerate) {
-      await ElMessageBox.confirm("将重新生成刊登资料并覆盖该店铺的原待发布草稿，不会发布。", "更新档案");
-    }
     const selections = [];
     for (let i = 0; i < rows.length; i += 4) {
       const group = await Promise.all(rows.slice(i, i + 4).map(async (row) => {
@@ -679,17 +670,17 @@ async function submit(regenerate: boolean) {
       ElMessage.warning("选择已变化，请重新采集");
       return;
     }
-    const requestSignature = JSON.stringify([sources, pools, stores, selections, regenerate]);
+    const requestSignature = JSON.stringify([sources, pools, stores, selections]);
     if (retryKey?.signature !== requestSignature) {
       retryKey = { signature: requestSignature, id: crypto.randomUUID() };
     }
     const { data: { data: result } } = await DianxiaomiAPI.enqueue(
-      sources, stores, retryKey.id, pools, selections, regenerate
+      sources, stores, retryKey.id, pools, selections
     );
     retryKey = undefined;
     if (result.submitted) {
       if (choices === skuSelections.value) storeIds.value = [];
-      ElMessage.success(`${regenerate ? "原草稿更新" : "店小秘任务"}已入队，共 ${result.submitted} 个批次，首批 ${result.job_id?.slice(0, 8)}`);
+      ElMessage.success(`店小秘任务已入队，共 ${result.submitted} 个批次，首批 ${result.job_id?.slice(0, 8)}`);
     }
     if (result.skipped.length) {
       ElMessage.info(`已跳过 ${result.skipped.length} 项，${result.skipped.slice(0, 3).join("；")}`);

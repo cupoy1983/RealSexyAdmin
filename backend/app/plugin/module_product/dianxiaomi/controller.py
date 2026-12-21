@@ -1,7 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Security
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,7 +33,7 @@ class SkuSelection(BaseModel):
 
 
 class BatchInput(BaseModel):
-    regenerate: bool = Field(default=False, strict=True)
+    model_config = ConfigDict(extra="forbid")
     source_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
     pool_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
     store_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=10)
@@ -56,7 +56,7 @@ async def options_controller(auth: ClaimAuth, db: Database, keyword: Annotated[s
 async def submit_controller(auth: ClaimAuth, db: Database, redis: Cache, data: BatchInput):
     return SuccessResponse(data=await batch_service.submit_batch(
         auth, db, data.source_ids, data.store_ids, data.request_key, data.pool_ids,
-        sku_selections=data.sku_selections, redis=redis, regenerate=data.regenerate, background=True,
+        sku_selections=data.sku_selections, redis=redis, background=True,
     ))
 
 

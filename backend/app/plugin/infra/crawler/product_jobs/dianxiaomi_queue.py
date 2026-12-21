@@ -26,7 +26,6 @@ class ClaimBatch(BaseModel):
     source_urls: list[str] = Field(min_length=1, max_length=30)
     shops: list[Target] = Field(min_length=1, max_length=10)
     listings: dict[str, ListingPreparation] | None = None
-    refresh_record_id: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def normalize(self):
@@ -41,10 +40,6 @@ class ClaimBatch(BaseModel):
             set(self.listings) != set(self.source_urls) or any(shop.platform != "aliexpress_full" for shop in self.shops)
         ):
             raise ValueError("待发布资料必须对应本批商品和速卖通全托管店铺")
-        if self.refresh_record_id and (
-            self.listings is None or len(self.source_urls) != 1 or len(self.shops) != 1
-        ):
-            raise ValueError("复用记录必须提供单个商品、目标店铺及刊登资料")
         return self
 
 
@@ -54,7 +49,6 @@ class Preparation(BaseModel):
     preparation: Literal["reserve", "heartbeat", "ready", "fail"]
     batch: ClaimBatch
     job_id: str = Field(max_length=32)
-    refresh: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class ClaimSwitch(BaseModel):
@@ -159,10 +153,6 @@ class ClaimQueue(JobStore):
 
     def check_new_submission(self, db, owner, request):
         matches = self.local_matches(db, owner, request)
-        if request.get("refresh_record_id"):
-            if any(match["busy"] for match in matches):
-                raise JobError(409, "claim_already_exists")
-            return
         if matches:
             raise JobError(409, "claim_already_exists")
 
@@ -172,8 +162,6 @@ class ClaimQueue(JobStore):
             row = db.execute("SELECT * FROM jobs WHERE owner=? AND idem=? AND id=? AND state='queued'",
                              (owner, key, identifier)).fetchone()
             old = json.loads(row["request"]) if row else {}
-            if action != "ready":
-                old.pop("refresh_record_id", None)
             if not old.pop("preparing", False) or old != {
                 **{k: v for k, v in request.items() if k != "listings"}, "save_mode": "overwrite"
             }:
@@ -222,7 +210,7 @@ class ClaimQueue(JobStore):
             items = json.loads(row["result"]).get("items", [])
             count = sum(item.get("state") in ("pending", "pending_existing") for item in items)
             if items:
-                value["progress"] = "已完成" if count == len(items) else f"已核实 {count}/{len(items)}，请查看结果"
+                value["progress"] = "已完成" if count == len(items) else f"已处理成功 {count}/{len(items)}，请查看结果"
         removed = set(map(tuple, value.pop("removed", [])))
         if removed:
             shops = value["shops"]
@@ -293,44 +281,6 @@ class ClaimQueue(JobStore):
                            (json.dumps(request), json.dumps(result), owner, identifier))
             db.executemany("DELETE FROM pending_records WHERE owner=? AND url=? AND platform=? AND shop=?",
                            [(owner, *key) for key in pending])
-
-    async def recheck_pending(self, owner, job_id, verify):
-        """Only reconcile a single uncertain readback after independent, read-only verification.
-
-        Keep the original failure in listing_field_issues. Never replay the write or
-        hold a SQLite transaction while the browser is open.
-        """
-        with self.connection() as db:
-            row = db.execute("SELECT * FROM jobs WHERE owner=? AND id=? AND state='succeeded'",
-                             (owner, job_id)).fetchone()
-        if not row or not row["result"]:
-            raise ValueError("没有可回查的批次")
-        result = json.loads(row["result"])
-        item, = result["items"]
-        request = json.loads(row["request"])
-        target, = request["shops"]
-        source, = request["source_urls"]
-        record = item.get("record_id")
-        if (item["state"] != "check_required" or not record or item["source_url"] != source
-                or item["shop"] != {"platform": target["platform"], "shop_id": target["name"]}
-                or target["platform"] != "aliexpress_full"
-                or request.get("refresh_record_id", record) != record
-                or not request["listings"][source].get("listing")
-                or any(issue["field"] != "保存后回查" for issue in item.get("issues", []))):
-            raise ValueError("只允许复核身份明确且仅保存后回查未确认的商品")
-        if await verify(request, record, item.get("category")) != record:
-            raise ValueError("回查未通过，保留原结果")
-        item.update(state="pending", issues=[], verified_at=self.clock())
-        with self.connection() as db:
-            changed = db.execute(
-                "UPDATE jobs SET result=?,updated=? WHERE id=? AND owner=? AND state='succeeded' "
-                "AND result=? AND fingerprint=?",
-                (json.dumps(result, ensure_ascii=False), item["verified_at"], job_id, owner,
-                 row["result"], row["fingerprint"]),
-            ).rowcount
-            if changed != 1:
-                raise ValueError("批次已变化，放弃更新")
-        return result
 
     def set_enabled(self, enabled):
         with self.connection() as db:

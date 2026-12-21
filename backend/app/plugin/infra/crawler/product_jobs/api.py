@@ -143,8 +143,6 @@ def handler(store, registry, claim_queue=None, claim_shops=None, category_sync=N
                 if "listings" in request:
                     raise JobError(422, "invalid_preparation")
                 request["preparing"] = True
-                if refresh := stage.refresh:
-                    request["refresh_record_id"] = refresh
             elif action:
                 return self.reply(200, claim_queue.update_preparation(
                     owner, key, stage.job_id, request, action

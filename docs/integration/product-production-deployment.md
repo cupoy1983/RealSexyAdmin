@@ -6,6 +6,15 @@ Armbian 和 Collector 的部署与运行默认直连。服务出站、容器实�
 
 ## 日常发布入口
 
+### 部署前合并并推送 master
+
+1. 在开发仓库执行 `git fetch origin`、`git status --short --branch`、`git diff`、`git diff --cached` 和 `git log --oneline origin/master..HEAD`。逐项对照本次及此前已确认待上线的需求，核对未跟踪文件、未提交修改和未推送提交。列出包含与排除的文件及原因，覆盖后端、前端、Collector 各服务、正式迁移、测试和文档。开发库自动迁移、本地合并迁移、备份、凭据和诊断文件不得混入。
+2. 按文件提交全部应发布的改动。将待发布分支合入本地 `master`，与最新 `origin/master` 合并，能快进时使用 `git pull --ff-only origin master`。若已分叉，保留双方提交并解决冲突，重新核对合并结果。已经在同步的 `master` 上工作时无需额外创建合并提交。
+3. 在合并结果上运行相关测试、文档与敏感信息检查，核对正式迁移链。检查 `git diff --stat origin/master...HEAD` 和工作区剩余差异，确认没有待上线的代码遗漏。取得本次推送授权后执行 `git push origin master`，不强推。
+4. 比较 `git rev-parse HEAD` 与 `git ls-remote origin refs/heads/master` 的完整提交号，记录一致的提交号后再开始部署。若远端又有更新，重新合并、检查并确定版本。逐个登记各组件实际运行的版本，不能以推送成功代替上线验收。
+
+### 按组件发布
+
 1. 先区分改动范围：纯前端只构建前端；代码变化重新构建后台镜像；环境变量或挂载变化需重建目标容器，不能只 restart；有数据库变化才执行迁移流程。
 2. 按下文「从最新 master 构建」确定本次发布的完整提交号，记录各组件的构建版本和镜像标签。禁止按改动文件清单拼装发布包，或从旧业务镜像只覆盖部分源码。
 3. 后台必须同时加载生产 Compose 与有效覆盖配置，保留 Collector 凭据只读挂载、`CAPTURE_SESSION_CREDENTIALS_FILE`、内网域名映射、原网络及上传目录。位置见私有部署清单；先用同一配置集合执行 `docker compose config --quiet`，不要将可能含密钥的完整配置打印到普通日志。
