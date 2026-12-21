@@ -74,12 +74,6 @@ export default {
       params: { keyword, store_ids, page, page_size },
     });
   },
-  shops() {
-    return request<ApiResponse<Omit<ClaimOptions, "sources">>>({
-      url: `${workflow}/shops`,
-      method: "get",
-    });
-  },
   listingVariants(id: number, from_pool: boolean) {
     return request<ApiResponse<AliexpressListing["variants"]>>({
       url: `${workflow}/aliexpress/variants`,

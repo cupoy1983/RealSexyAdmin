@@ -116,36 +116,10 @@
         <template v-if="jobResult">
           <ElDivider content-position="left">保存采集产品</ElDivider>
           <ElForm label-width="115px" size="small">
-            <template v-if="canClaimToDianxiaomi">
-              <ElFormItem>
-                <ElCheckbox
-                  v-model="alsoClaim"
-                  :disabled="saveOptionsLocked"
-                  @change="loadClaimShops"
-                >
-                  同时加入店小秘待发布工作流
-                </ElCheckbox>
-              </ElFormItem>
-              <ElFormItem v-if="alsoClaim" label="店小秘店铺">
-                <span v-if="shopsBusy">正在读取店铺…</span>
-                <span v-else-if="!claimShops.length">请在店铺管理为速卖通全托管店铺启用店小秘采集</span>
-                <ElCheckboxGroup
-                  v-else
-                  v-model="claimShopIds"
-                  :disabled="saveOptionsLocked"
-                  class="claim-shop-options"
-                >
-                  <ElCheckbox v-for="shop in claimShops" :key="shop.id" :value="shop.id" :disabled="shop.disabled">
-                    {{ shop.name }}
-                    <span v-if="shop.disabled">（待发布开发中）</span>
-                  </ElCheckbox>
-                </ElCheckboxGroup>
-              </ElFormItem>
-            </template>
             <ElFormItem v-if="canPublishToKuaimai" label="保存位置">
               <ElRadioGroup v-model="saveDestination" :disabled="saveOptionsLocked">
+                <ElRadio value="pool">采集到产品库</ElRadio>
                 <ElRadio value="kuaimai">发布到快麦</ElRadio>
-                <ElRadio value="pool">采集产品库</ElRadio>
               </ElRadioGroup>
             </ElFormItem>
             <ElFormItem v-if="saveDestination === 'pool'" label="采集类目">
@@ -165,20 +139,6 @@
               </ElSelect>
             </ElFormItem>
           </ElForm>
-          <div v-if="pendingClaim && !pendingClaim.skuCodes" v-loading="claimBusy">
-            <ListingPowerSelect v-model="pendingClaim.powerSupply" />
-            <p>确认这次刊登的 SKU，同批店铺共用这份清单。</p>
-            <ElScrollbar max-height="230px">
-              <ElCheckboxGroup v-model="claimSkuCodes">
-                <div v-for="sku in claimVariants" :key="sku.sku_code">
-                  <ElCheckbox :value="sku.sku_code" :disabled="!sku.stock">
-                    {{ sku.sku_code }} · {{ sku.name }} · 库存 {{ sku.stock ?? "未知" }}
-                  </ElCheckbox>
-                </div>
-              </ElCheckboxGroup>
-            </ElScrollbar>
-            <ElEmpty v-if="!claimBusy && !claimVariants.length" description="暂无可选规格" />
-          </div>
           <ElDivider v-if="saveDestination === 'kuaimai'" content-position="left">发布到快麦</ElDivider>
           <ElForm label-width="76px" size="small" :disabled="saveOptionsLocked">
             <ElFormItem v-if="saveDestination === 'kuaimai'" label="自动映射">
@@ -322,17 +282,6 @@
           {{ poolSaved ? `已保存 ${poolSaved}` : "保存到采集产品库" }}
         </ElButton>
         <ElButton
-          v-if="pendingClaim"
-          :loading="claimBusy"
-          :disabled="!pendingClaim.skuCodes && claimVariants.length > 0 &&
-            (!claimSkuCodes.length || claimSkuCodes.length > 100)"
-          @click="confirmClaim"
-        >
-          {{ !pendingClaim.skuCodes
-            ? (claimVariants.length ? "确认 SKU 并加入工作流" : "重新读取刊登规格")
-            : "重试店小秘入队" }}
-        </ElButton>
-        <ElButton
           v-if="jobResult && saveDestination === 'kuaimai' && canPublishToKuaimai"
           type="primary"
           :loading="publishBusy"
@@ -348,9 +297,7 @@
 </template>
 
 <script setup lang="ts">
-import ListingPowerSelect from "./ListingPowerSelect.vue";
 import ArchiveAPI, { type ItemCreateForm } from "@/api/module_product/archive";
-import DianxiaomiAPI, { type AliexpressListing, type ClaimOptions } from "@/api/module_product/dianxiaomi";
 import { retainedRows } from "./capture-selection";
 import { captureSpecImage } from "./capture-images";
 import CaptureSessionAPI, {
@@ -403,27 +350,11 @@ const poolCategory = ref("");
 const poolCategories = ref<{ code: string; name: string }[]>([]);
 const poolSaved = ref("");
 const canPublishToKuaimai = computed(() => checkPerm("module_product:archive:create"));
-const canClaimToDianxiaomi = computed(() => checkPerm("module_product:dianxiaomi:claim"));
 const saveDestination = ref<"kuaimai" | "pool">("pool");
-const alsoClaim = ref(false);
-const claimShopIds = ref<number[]>([]);
-const claimShops = ref<ClaimOptions["shops"]>([]);
-const shopsBusy = ref(false);
-const claimBusy = ref(false);
-const claimVariants = ref<AliexpressListing["variants"]>([]);
-const claimSkuCodes = ref<string[]>([]);
-const pendingClaim = ref<{
-  id: number;
-  pool: boolean;
-  storeIds: number[];
-  key: string;
-  skuCodes?: string[];
-  powerSupply?: string;
-}>();
 const autoMapping = ref(true);
 const published = ref(false);
 const saveOptionsLocked = computed(
-  () => publishBusy.value || poolBusy.value || published.value || !!poolSaved.value || !!pendingClaim.value
+  () => publishBusy.value || poolBusy.value || published.value || !!poolSaved.value
 );
 const publishForm = reactive<{
   seller_cat_cid?: number;
@@ -662,14 +593,9 @@ async function applySessionName() {
 }
 
 async function init() {
-  saveDestination.value = canPublishToKuaimai.value ? "kuaimai" : "pool";
-  alsoClaim.value = false;
-  claimVariants.value = [];
-  claimSkuCodes.value = [];
-  claimShopIds.value = [];
+  saveDestination.value = "pool";
   poolCategory.value = "";
   poolSaved.value = "";
-  pendingClaim.value = undefined;
   autoMapping.value = true;
   published.value = false;
   loading.value = true;
@@ -917,7 +843,6 @@ async function handleSubmitJob(refresh = false) {
   if (url !== resultUrl.value) {
     poolSaved.value = "";
     poolCategory.value = "";
-    pendingClaim.value = undefined;
     job.value = null;
     jobResult.value = null;
     publishSkus.value = [];
@@ -1012,105 +937,9 @@ async function loadPoolCategories(open: boolean) {
   }
 }
 
-async function loadClaimShops() {
-  if (!alsoClaim.value) {
-    claimShopIds.value = [];
-    return;
-  }
-  if (shopsBusy.value) return;
-  shopsBusy.value = true;
-  try {
-    const options = (await DianxiaomiAPI.shops()).data.data;
-    claimShops.value = options.shops;
-    const available = new Set(claimShops.value.filter((shop) => !shop.disabled).map((shop) => shop.id));
-    claimShopIds.value = claimShopIds.value.filter((id) => available.has(id));
-  } catch {
-    claimShops.value = [];
-    claimShopIds.value = [];
-  } finally {
-    shopsBusy.value = false;
-  }
-}
-
-function canSaveWithClaim() {
-  if (pendingClaim.value) return false;
-  if (alsoClaim.value && canClaimToDianxiaomi.value && (shopsBusy.value || !claimShopIds.value.length)) {
-    ElMessage.warning("请选择店小秘目标店铺");
-    return false;
-  }
-  return true;
-}
-
-async function submitClaim() {
-  const pending = pendingClaim.value;
-  if (!pending || claimBusy.value) return;
-  claimBusy.value = true;
-  try {
-    const { data: { data: result } } = await DianxiaomiAPI.enqueue(
-      pending.pool ? [] : [pending.id],
-      pending.storeIds,
-      pending.key,
-      pending.pool ? [pending.id] : [],
-      pending.skuCodes ? [{ id: pending.id, from_pool: pending.pool, sku_codes: pending.skuCodes, power_supply: pending.powerSupply }] : undefined
-    );
-    if (pendingClaim.value !== pending) return;
-    pendingClaim.value = undefined;
-    if (result.submitted) ElMessage.success("已加入店小秘工作流");
-    if (result.skipped.length) ElMessage.info("已跳过 " + result.skipped.join("；"));
-    if (poolSaved.value) close(false);
-  } catch {
-    ElMessage.warning("商品已保存，店小秘入队待确认，可点击重试");
-  } finally {
-    claimBusy.value = false;
-  }
-}
-
-async function loadClaimVariants() {
-  const pending = pendingClaim.value;
-  if (!pending || claimBusy.value) return;
-  claimBusy.value = true;
-  try {
-    const variants = (await DianxiaomiAPI.listingVariants(pending.id, pending.pool)).data.data;
-    if (pendingClaim.value !== pending) return;
-    claimVariants.value = variants;
-    claimSkuCodes.value = variants.filter((sku) => sku.stock).map((sku) => sku.sku_code);
-  } catch {
-    claimVariants.value = [];
-    claimSkuCodes.value = [];
-  } finally {
-    claimBusy.value = false;
-  }
-}
-
-async function confirmClaim() {
-  const pending = pendingClaim.value;
-  if (!pending || claimBusy.value) return;
-  if (!pending.skuCodes) {
-    if (!claimVariants.value.length) {
-      await loadClaimVariants();
-      return;
-    }
-    if (!claimSkuCodes.value.length || claimSkuCodes.value.length > 100) return;
-    pending.skuCodes = [...claimSkuCodes.value];
-  }
-  await submitClaim();
-}
-
-async function startClaim(id: number | undefined, pool: boolean) {
-  if (!alsoClaim.value || !canClaimToDianxiaomi.value) return;
-  if (!id) {
-    ElMessage.warning("未能确定唯一的商品来源，请先核对快麦档案");
-    return;
-  }
-  claimVariants.value = [];
-  claimSkuCodes.value = [];
-  pendingClaim.value = { id, pool, storeIds: [...claimShopIds.value], key: crypto.randomUUID() };
-  await loadClaimVariants();
-}
-
 async function handleSavePool() {
   if (jobBusy.value || priceError.value) return;
-  if (saveDestination.value !== "pool" || saveOptionsLocked.value || !canSaveWithClaim()) return;
+  if (saveDestination.value !== "pool" || saveOptionsLocked.value) return;
   const title = publishForm.title.trim();
   if (!title || retained.value.some((row) => !row.properties_name.trim())) {
     ElMessage.warning("商品名称和保留的规格名称不能为空");
@@ -1129,7 +958,7 @@ async function handleSavePool() {
   const seq = submitSeq;
   poolBusy.value = true;
   try {
-    const { id, code, from_pool, reused } = (
+    const { code, from_pool, reused } = (
       await CaptureSessionAPI.saveToPool({
         url: resultUrl.value || jobUrl.value,
         category_code: poolCategory.value || undefined,
@@ -1142,8 +971,7 @@ async function handleSavePool() {
     poolSaved.value = code;
     if (reused) ElMessage.info(`已复用现有商品及规格，编码 ${code}`);
     else ElMessage.success(from_pool ? `已保存到采集产品库，编码 ${code}` : `已复用快麦编码 ${code}`);
-    if (alsoClaim.value && canClaimToDianxiaomi.value) await startClaim(id, from_pool);
-    else close(false);
+    close(false);
   } catch {
     // 请求层显示保存失败原因。
   } finally {
@@ -1154,7 +982,7 @@ async function handleSavePool() {
 /** 采集结果人工确认后，一次调商品档案的新增接口发布到快麦（不落草稿表）。 */
 async function handlePublish() {
   if (jobBusy.value || priceError.value) return;
-  if (saveDestination.value !== "kuaimai" || !canPublishToKuaimai.value || saveOptionsLocked.value || !canSaveWithClaim()) return;
+  if (saveDestination.value !== "kuaimai" || !canPublishToKuaimai.value || saveOptionsLocked.value) return;
   const kept = retained.value;
   if (!publishForm.seller_cat_cid) {
     ElMessage.warning("请选择末级类目");
@@ -1201,7 +1029,6 @@ async function handlePublish() {
       jobError.value = message;
       ElMessage.warning(message);
       if (outerId) emit("published", { outer_id: outerId });
-      await startClaim(res.data.data?.source_id, false);
       return;
     }
     ElMessage.success(`已发布到快麦，商家编码 ${outerId}`);
@@ -1216,8 +1043,7 @@ async function handlePublish() {
     }
     // 把刚发布的编码与类目抛给档案页：页面据此定位到这一条并展开它的规格
     emit("published", { outer_id: outerId, seller_cat_cid: publishForm.seller_cat_cid });
-    await startClaim(res.data.data?.source_id, false);
-    if (!jobError.value && !pendingClaim.value) close(false);
+    if (!jobError.value) close(false);
   } catch {
     // 失败提示由请求层统一弹出（后端 msg 更具体），这里不再重复弹一条
   } finally {
@@ -1257,15 +1083,5 @@ onBeforeUnmount(() => {
   padding-inline: 6px;
   white-space: nowrap;
   text-overflow: clip;
-}
-
-.claim-shop-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 20px;
-}
-
-.claim-shop-options :deep(.el-checkbox) {
-  margin-right: 0;
 }
 </style>

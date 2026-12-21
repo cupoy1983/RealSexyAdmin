@@ -63,12 +63,6 @@ async def submit_controller(auth: ClaimAuth, db: Database, redis: Cache, data: B
     ))
 
 
-@ClaimRouter.get("/shops", response_model=ResponseSchema[dict])
-async def shops_controller(auth: ClaimAuth, db: Database):
-    shops = await batch_service.shop_options(auth, db)
-    return SuccessResponse(data={"shops": shops})
-
-
 @ClaimRouter.get("/session", response_model=ResponseSchema[dict])
 async def session_controller(auth: ClaimAuth):
     return SuccessResponse(data=await batch_service.login_status())
