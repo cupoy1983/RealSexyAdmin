@@ -105,7 +105,7 @@ export default {
     return request<ApiResponse<{ job_id?: string; submitted: number; skipped: string[] }>>({
       url: `${workflow}/jobs`,
       method: "post",
-      data: { source_ids, pool_ids, store_ids, request_key, to_pending: true, sku_selections },
+      data: { source_ids, pool_ids, store_ids, request_key, sku_selections },
       timeout: 360000,
     });
   },
