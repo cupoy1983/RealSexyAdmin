@@ -44,6 +44,18 @@
       "context": "docs/product/CONTEXT.md",
       "origin": "本仓新建域（2026-11-21）：对接快麦 ERP 与 1688 采集，表前缀 epc_ 为 ecommerce_product_center 缩写，不表示归属电商域"
     },
+    "order": {
+      "label": "订单中心",
+      "code_dirs": [
+        "backend/app/plugin/module_order",
+        "backend/tests/module_order",
+        "backend/tests/live/order",
+        "frontend/web/src/views/module_order",
+        "frontend/web/src/api/module_order"
+      ],
+      "context": "docs/order/CONTEXT.md",
+      "origin": "0056–0060 由业务方分配，订单中心一期代发处理"
+    },
     "system": {
       "label": "全局",
       "code_dirs": [],

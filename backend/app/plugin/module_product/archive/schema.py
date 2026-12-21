@@ -1,5 +1,6 @@
 """商品档案：接口入参与出参模型（ADR-0046、设计文档第三/五/六节）。"""
 
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -67,6 +68,7 @@ class ItemSkuOutSchema(BaseSchema):
     weight: float | None = Field(default=None, description="规格重量(Kg)")
     active_status: int = Field(description="快麦规格启用状态")
     ordinal: int = Field(description="规格序号")
+    delivery_mode: Literal["unset", "self", "dropship"] = "unset"
 
 
 class ItemOutSchema(BaseSchema, UserBySchema):
@@ -77,6 +79,7 @@ class ItemOutSchema(BaseSchema, UserBySchema):
     sys_item_id: int = Field(description="快麦系统主商品ID")
     outer_id: str = Field(description="主商家编码")
     title: str = Field(description="商品名称")
+    archive_origin: Literal["kuaimai", "manual", "dropship"] | None = None
     pic_path: str | None = Field(default=None, description="主图URL")
     extend_pics: list | None = Field(default=None, description="辅图URL列表(快麦读接口不回显,当前恒空;商品A30 不取)")
     price_output: float | None = Field(default=None, description="销售价(读)")
@@ -144,6 +147,17 @@ class ArchiveSkuAddition(BaseModel):
     sku_pic_path: str | None = Field(default=None, max_length=512)
 
 
+class DeliveryRowSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sku_code: str = Field(min_length=1, max_length=64)
+    delivery_mode: Literal["unset", "self", "dropship"]
+
+
+class DeliverySaveSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rows: list[DeliveryRowSchema] = Field(min_length=1, max_length=2000)
+
+
 class SellerCatPrefixSchema(BaseModel):
     """设置末级类目的商家编码前缀（商品A16）"""
 
@@ -166,6 +180,8 @@ class ItemCreateSchema(BaseModel):
     """新增商品并写回快麦。产品库编码由转档服务注入，外部报文不能指定。"""
 
     _library_codes: tuple[str, list[str]] | None = PrivateAttr(default=None)
+    _dropship_transfer: bool = PrivateAttr(default=False)
+    _inactive_sku_codes: set[str] = PrivateAttr(default_factory=set)
     seller_cat_cid: int = Field(description="新建时选中的末级类目cid")
     source_url: str | None = Field(default=None, max_length=1024)
     source_title: str | None = Field(default=None, max_length=1000, description="1688 原始商品标题")

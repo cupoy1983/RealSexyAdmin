@@ -28,6 +28,8 @@ class StoreCreateSchema(BaseModel):
     status: int = Field(default=0, ge=0, le=1, description="状态(0:正常 1:停用)")
     dianxiaomi_enabled: bool = Field(default=False, description="允许店小秘采集认领")
     tag_ids: list[int] = Field(default_factory=list, description="负责人(tag) ID列表")
+    dropship_enabled: bool = False
+    audit_enabled: bool = False
 
 
 class StoreUpdateSchema(BaseModel):
@@ -39,6 +41,8 @@ class StoreUpdateSchema(BaseModel):
     status: int | None = Field(default=None, ge=0, le=1, description="状态(0:正常 1:停用)")
     dianxiaomi_enabled: bool | None = Field(default=None, description="允许店小秘采集认领")
     tag_ids: list[int] | None = Field(default=None, description="负责人(tag) ID列表，传入则整体替换")
+    dropship_enabled: bool | None = None
+    audit_enabled: bool | None = None
 
 
 class StoreBatchTagSchema(BaseModel):
@@ -66,6 +70,8 @@ class StoreOutSchema(BaseSchema, UserBySchema):
     status: int = Field(description="状态(0:正常 1:停用)")
     dianxiaomi_enabled: bool = Field(description="允许店小秘采集认领")
     tags: list[TagSimpleSchema] = Field(default_factory=list, description="负责人(tag)列表")
+    dropship_enabled: bool = False
+    audit_enabled: bool = False
 
 
 class StoreQueryParam(BaseQueryParam, UserByQueryParam):

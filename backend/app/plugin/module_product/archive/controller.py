@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, File, Path, Query, Request, Security, UploadFile, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from app.config.path_conf import STATIC_DIR
 from app.utils.upload_util import UploadUtil
 
 from .schema import (
+    DeliverySaveSchema,
     ItemCreateSchema,
     ItemOutSchema,
     ItemQueryParam,
@@ -25,9 +26,59 @@ from .schema import (
     SellerCatPrefixSchema,
     SyncResultSchema,
 )
-from .service import ProductArchiveService
+from .service import LocalDeliveryService, ProductArchiveService
 
 ArchiveRouter = APIRouter(route_class=OperationLogRoute, prefix="/archive", tags=["商品档案"])
+
+
+@ArchiveRouter.put("/delivery", summary="保存规格发货方式（仅本地）")
+async def save_delivery_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:update"]))],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    data: Annotated[DeliverySaveSchema, Body()],
+) -> JSONResponse:
+    result = await LocalDeliveryService(db).save(data.rows, auth.user.id)
+    return SuccessResponse(data=result, msg="本地发货方式已保存")
+
+
+@ArchiveRouter.post("/delivery-preview", summary="预览发货方式 Excel（不保存）")
+async def preview_delivery_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:update"]))],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    file: Annotated[UploadFile, File()],
+) -> JSONResponse:
+    from app.core.exceptions import CustomException
+
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise CustomException(msg="只支持 .xlsx 文件")
+    content = await file.read(5 * 1024 * 1024 + 1)
+    return SuccessResponse(data=await LocalDeliveryService(db).preview(content), msg="预览完成，尚未保存")
+
+
+@ArchiveRouter.get("/delivery-template", summary="下载规格发货方式模板")
+async def delivery_template_controller(
+    auth: Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:update"]))],
+) -> Response:
+    from io import BytesIO
+
+    from openpyxl import Workbook
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["规格编码", "发货方式"])
+    sheet.column_dimensions["A"].width = 30
+    sheet.column_dimensions["B"].width = 18
+    validation = DataValidation(type="list", formula1='"未设置,自发,代发"')
+    sheet.add_data_validation(validation)
+    validation.add("B2:B2001")
+    for row in sheet.iter_rows(min_row=2, max_row=2001, max_col=1):
+        row[0].number_format = "@"
+    output = BytesIO()
+    book.save(output)
+    book.close()
+    return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="sku-delivery.xlsx"'})
 
 
 @ArchiveRouter.get("/remote-root-cats", summary="快麦实时一级根类目（同步下拉用）", response_model=ResponseSchema[list[dict]])

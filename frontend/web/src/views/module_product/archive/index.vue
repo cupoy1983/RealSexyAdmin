@@ -1,7 +1,7 @@
 <!-- 商品档案：左商品分类树（来自快麦）+ 右商品表（手动按根同步，编辑/停用/新增写回快麦） -->
 <template>
   <div class="fa-full-height" style="display: flex; flex-direction: row; gap: 12px">
-    <ElCard class="fa-table-card" style="width: 280px; flex: 0 0 280px; min-height: 0">
+    <ElCard class="fa-table-card" style="flex: 0 0 280px; width: 280px; min-height: 0">
       <template #header>
         <div style="display: flex; align-items: center; justify-content: space-between">
           <span>商品类目</span>
@@ -74,7 +74,7 @@
     </ElCard>
 
     <ElCard class="fa-table-card" style="flex: 1; min-width: 0; min-height: 0">
-      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px">
+      <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 12px">
         <ElInput
           v-model="searchForm.title"
           placeholder="商品名称"
@@ -96,7 +96,12 @@
           类目：{{ selectedCatName }}（点标签×清除）
         </ElTag>
 
-        <div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
+        <div style="display: flex; gap: 8px; align-items: center; margin-left: auto">
+          <ElButton
+            v-hasPerm="['module_product:archive:update']"
+            @click="deliveryImportVisible = true"
+            >Excel 更新发货方式</ElButton
+          >
           <ElButton v-hasPerm="['module_product:capture:session']" @click="captureVisible = true">
             1688 采集
           </ElButton>
@@ -119,7 +124,7 @@
         </div>
       </div>
 
-      <div style="flex: 1; min-height: 0; display: flex">
+      <div style="display: flex; flex: 1; min-height: 0">
         <ElTable
           ref="tableRef"
           :data="data"
@@ -134,7 +139,7 @@
             <template #default="{ row }">
               <div style="padding: 4px 24px; background: var(--el-fill-color-lighter)">
                 <div
-                  style="font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-secondary)"
+                  style="margin-bottom: 6px; font-size: 13px; color: var(--el-text-color-secondary)"
                 >
                   规格明细（共 {{ row.skus?.length ?? 0 }} 项）
                 </div>
@@ -146,7 +151,7 @@
                         :src="sku.sku_pic_path"
                         referrerpolicy="no-referrer"
                         fit="cover"
-                        style="width: 56px; height: 56px; border-radius: 4px; cursor: zoom-in"
+                        style="width: 56px; height: 56px; cursor: zoom-in; border-radius: 4px"
                         @click.stop="openSkuPic(sku.sku_pic_path)"
                       />
                       <span v-else style="color: var(--el-text-color-secondary)">—</span>
@@ -154,6 +159,11 @@
                   </ElTableColumn>
                   <ElTableColumn prop="sku_outer_id" label="规格商家编码" min-width="150" />
                   <ElTableColumn prop="properties_name" label="规格名" min-width="120" />
+                  <ElTableColumn label="发货方式" width="100"
+                    ><template #default="{ row: sku }">{{
+                      deliveryLabels[sku.delivery_mode as DeliveryMode] ?? "未设置"
+                    }}</template></ElTableColumn
+                  >
                   <ElTableColumn prop="purchase_price" label="成本价" width="100" />
                   <ElTableColumn prop="active_status" label="状态" width="80">
                     <template #default="{ row: sku }">{{
@@ -179,10 +189,15 @@
           </ElTableColumn>
           <ElTableColumn prop="outer_id" label="商家编码" min-width="150" show-overflow-tooltip />
           <ElTableColumn prop="title" label="商品名称" min-width="180" show-overflow-tooltip />
+          <ElTableColumn label="档案来源" width="114">
+            <template #default="{ row }">
+              {{ row.archive_origin === "dropship" ? "代发建档" : row.archive_origin === "kuaimai" ? "快麦同步" : row.archive_origin === "manual" ? "手工建档" : "—" }}
+            </template>
+          </ElTableColumn>
           <ElTableColumn prop="purchase_price" label="成本价" width="100" />
           <ElTableColumn label="操作" width="160" fixed="right" align="center">
             <template #default="{ row }">
-              <div style="display: flex; align-items: center; justify-content: center; gap: 10px">
+              <div style="display: flex; gap: 10px; align-items: center; justify-content: center">
                 <ElButton
                   v-hasPerm="['module_product:archive:update']"
                   link
@@ -255,11 +270,24 @@
           />
         </ElFormItem>
         <ElDivider content-position="left">规格</ElDivider>
+        <ElAlert
+          title="发货方式仅保存本地；名称、成本等其他改动仍写回快麦。未设置的规格不会自动采购。"
+          type="info"
+          :closable="false"
+        />
         <div v-if="editSkus.length" class="sku-edit-toolbar">
           <ElButton :disabled="submitLoading" @click="addEditSku">新增规格</ElButton>
         </div>
         <div v-for="sku in editSkus" :key="sku.key" class="sku-row">
           <span class="sku-code">{{ sku.code || "同步时自动编号" }}</span>
+          <ElSelect v-if="sku.id !== undefined" v-model="deliveryModes[sku.id]" :disabled="!sku.code || submitLoading" style="min-width: 110px" aria-label="发货方式">
+            <ElOption
+              v-for="(label, value) in deliveryLabels"
+              :key="value"
+              :label="label"
+              :value="value"
+            />
+          </ElSelect>
           <ElInput v-model="sku.properties_name" placeholder="规格名" />
           <ElInputNumber
             v-model="sku.purchase_price"
@@ -431,6 +459,7 @@
     <!-- 平台采集会话：登录按钮 / 状态提示 / 检查流程（ADR-0046 决策 14） -->
     <MappingDialog v-model="mappingVisible" />
     <DianxiaomiWorkflowDialog v-model="dianxiaomiWorkflowVisible" />
+    <DeliveryImportDialog v-model="deliveryImportVisible" @saved="loadData" />
     <CaptureSessionDialog
       v-model="captureVisible"
       :leaf-cats="leafCats"
@@ -446,7 +475,7 @@
       align-center
       append-to-body
     >
-      <div style="display: flex; justify-content: center; align-items: center; min-height: 200px">
+      <div style="display: flex; align-items: center; justify-content: center; min-height: 200px">
         <ElImage
           :src="picUrl"
           referrerpolicy="no-referrer"
@@ -459,6 +488,7 @@
 </template>
 
 <script setup lang="ts">
+import DeliveryImportDialog from "./components/DeliveryImportDialog.vue";
 import ArchiveAPI, {
   type ArchiveItem,
   type ArchiveQuery,
@@ -469,6 +499,7 @@ import ArchiveAPI, {
   type SellerCatNode,
   type SkuCreateItem,
   type SkuPatch,
+  type DeliveryMode,
 } from "@/api/module_product/archive";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import CaptureSessionDialog from "./CaptureSessionDialog.vue";
@@ -477,6 +508,14 @@ import DianxiaomiWorkflowDialog from "./DianxiaomiWorkflowDialog.vue";
 
 const mappingVisible = ref(false);
 const dianxiaomiWorkflowVisible = ref(false);
+const deliveryImportVisible = ref(false);
+const deliveryLabels: Record<DeliveryMode, string> = {
+  unset: "未设置",
+  self: "自发",
+  dropship: "代发",
+};
+const deliveryModes = ref<Record<number, DeliveryMode>>({});
+let originalDelivery: Record<number, DeliveryMode> = {};
 
 defineOptions({
   name: "ProductArchive",
@@ -890,6 +929,7 @@ function handleEdit(row: ArchiveItem) {
     previousImage: sku.sku_pic_path,
     imageUrl: "",
   }));
+  deliveryModes.value = Object.fromEntries(Array.from(originalSkus, ([id, sku]) => [id, sku.delivery_mode ?? "unset"]));
   editForm.value = {
     title: row.title,
     purchase_price: row.purchase_price,
@@ -897,6 +937,7 @@ function handleEdit(row: ArchiveItem) {
     period_cast: row.period_cast,
   };
   originalItemEdit = { ...editForm.value };
+  originalDelivery = { ...deliveryModes.value };
   editVisible.value = true;
 }
 
@@ -957,7 +998,20 @@ async function submitEdit() {
   }
   submitLoading.value = true;
   try {
-    await ArchiveAPI.updateItem(id, body);
+    const localRows = Object.entries(deliveryModes.value)
+      .filter(([key, mode]) => mode !== originalDelivery[Number(key)])
+      .map(([key, delivery_mode]) => {
+        const sku_code = originalSkus.get(Number(key))?.sku_outer_id;
+        if (!sku_code) throw new Error("缺少规格编码，无法保存发货方式");
+        return { sku_code, delivery_mode };
+      });
+    if (localRows.length) {
+      await ArchiveAPI.saveDelivery(localRows);
+      originalDelivery = { ...deliveryModes.value };
+    }
+    const remoteChanged = patches.length || additions.length || Object.keys(body).length > 2;
+    if (remoteChanged) await ArchiveAPI.updateItem(id, body);
+    if (!remoteChanged && !localRows.length) ElMessage.info("没有需要保存的修改");
     editVisible.value = false;
     await loadData();
   } finally {
@@ -1012,9 +1066,10 @@ onMounted(async () => {
   display: flex;
   align-items: center;
 }
+
 .sku-row {
   display: grid;
-  grid-template-columns: minmax(86px, 0.75fr) minmax(110px, 1fr) 112px 112px minmax(174px, 1.4fr) 38px;
+  grid-template-columns: minmax(86px, 0.75fr) 110px minmax(110px, 1fr) 112px 112px minmax(174px, 1.4fr) 38px;
   gap: 10px;
   align-items: center;
   padding: 8px 0;
@@ -1057,15 +1112,18 @@ onMounted(async () => {
     grid-template-columns: minmax(84px, 1fr) minmax(112px, 2fr);
   }
 }
+
 .sku-code {
   font-size: 12px;
   word-break: break-all;
 }
+
 .hint {
   font-size: 12px;
   line-height: 1.6;
   color: var(--el-text-color-secondary);
 }
+
 .create-sku-row {
   display: grid;
   grid-template-columns: 44px 1fr 130px 130px 56px;

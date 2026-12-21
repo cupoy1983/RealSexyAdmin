@@ -1,5 +1,6 @@
 """商品档案服务层：查询编排 + 同步／写回调用（新增按 ADR-0046 决策 7／12 实现）。"""
 
+import json
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +15,7 @@ from app.core.exceptions import CustomException
 from app.plugin.module_product.timing import timed
 from app.utils.common_util import search_to_dict
 
+from .category_links import category_paths
 from .crud import ItemCRUD
 from .kuaimai_sync import fetch_live_root_cats, manual_sync
 from .kuaimai_writeback import (
@@ -23,7 +25,9 @@ from .kuaimai_writeback import (
     sku_outer_id,
     writeback,
 )
-from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel, SyncBatchModel
+from .local_delivery import LocalDeliveryService as LocalDeliveryService
+from .local_delivery import sku_key
+from .model import ItemModel, ItemSellerCatModel, ItemSkuModel, SellerCatModel, SkuDeliveryModel, SyncBatchModel
 from .schema import (
     ItemCreateSchema,
     ItemOutSchema,
@@ -135,22 +139,28 @@ class ProductArchiveService:
         if not items:
             return
         ids = [item.id for item in items if item.id]
+        item_by_id = {item.id: item for item in items}
+        all_skus = list((await self.db.scalars(
+            select(ItemSkuModel).where(ItemSkuModel.item_id.in_(ids)).order_by(ItemSkuModel.ordinal)
+        )).all())
+        keys = [sku_key(item_by_id[sku.item_id], sku) for sku in all_skus]
+        settings = {row.sku_key: row.delivery_mode for row in (await self.db.scalars(
+            select(SkuDeliveryModel).where(SkuDeliveryModel.sku_key.in_(keys))
+        )).all()} if keys else {}
         sku_map: dict[int, list[ItemSkuOutSchema]] = defaultdict(list)
-        for sku in (
-            await self.db.scalars(
-                select(ItemSkuModel).where(ItemSkuModel.item_id.in_(ids)).order_by(ItemSkuModel.ordinal)
-            )
-        ).all():
-            sku_map[sku.item_id].append(ItemSkuOutSchema.model_validate(sku))
+        for sku in all_skus:
+            output = ItemSkuOutSchema.model_validate(sku)
+            output.delivery_mode = settings.get(sku_key(item_by_id[sku.item_id], sku), "unset")
+            sku_map[sku.item_id].append(output)
         path_map: dict[int, list[str]] = defaultdict(list)
-        for path in (
-            await self.db.scalars(
-                select(ItemSellerCatModel).where(ItemSellerCatModel.item_id.in_(ids)).order_by(
-                    ItemSellerCatModel.ordinal
-                )
-            )
-        ).all():
-            path_map[path.item_id].append(path.full_name_path)
+        links = (await self.db.execute(
+            select(ItemSellerCatModel.item_id, ItemSellerCatModel.seller_cat_cid)
+            .where(ItemSellerCatModel.item_id.in_(ids)).order_by(ItemSellerCatModel.seller_cat_cid)
+        )).all()
+        paths = await category_paths(self.db) if links else {}
+        for item_id, cid in links:
+            if cid in paths:
+                path_map[item_id].append(json.dumps(paths[cid], ensure_ascii=False))
         for item in items:
             item.skus = sku_map.get(item.id, [])
             item.cat_paths = path_map.get(item.id, [])
@@ -172,7 +182,7 @@ class ProductArchiveService:
             ids = list(
                 (
                     await self.db.scalars(
-                        select(ItemSellerCatModel.item_id).where(
+                        select(ItemSellerCatModel.item_id).distinct().where(
                             ItemSellerCatModel.seller_cat_cid.in_(subtree_cids)
                         )
                     )
@@ -381,10 +391,20 @@ class ProductArchiveService:
                 if (not product or not product.is_active or product.is_deleted
                         or product.code != data._library_codes[0] or product.code_sync_status in ("pending", "failed")):
                     raise CustomException(msg="产品库资料已变化或尚未同步，请刷新后再试")
-                indexed = {s.sku_code: s for s in await self.db.scalars(select(CapturedSku).where(
-                    CapturedSku.product_id == product.id, CapturedSku.is_active.is_(True)))}
+                sku_query = select(CapturedSku).where(CapturedSku.product_id == product.id)
+                if not data._dropship_transfer:
+                    sku_query = sku_query.where(CapturedSku.is_active.is_(True))
+                indexed = {s.sku_code: s for s in await self.db.scalars(sku_query.with_for_update())}
                 if not set(data._library_codes[1]) <= indexed.keys():
                     raise CustomException(msg="产品库规格已变化或停用")
+                if data._dropship_transfer and (set(data._library_codes[1]) != indexed.keys() or any(
+                    indexed[code].original_price is None
+                    or float(indexed[code].original_price) != sku.purchase_price
+                    for code, sku in zip(data._library_codes[1], data.skus, strict=True)
+                )):
+                    raise CustomException(msg="产品库完整规格或原始价格已变化，请重新核对")
+                if data._dropship_transfer:
+                    data._inactive_sku_codes = {code for code, sku in indexed.items() if not sku.is_active}
             checked = await preflight(self.auth, self.db, self.redis, url)
             if checked["state"] != "new":
                 if data._library_codes and checked.get("source_id") and product.code_sync_status == "not_linked":
@@ -414,7 +434,11 @@ class ProductArchiveService:
             await self.db.refresh(source)
             if data.auto_mapping:
                 try:
-                    await auto_map(self.db, self.redis, source, self.auth.user.id)
+                    if data._dropship_transfer:
+                        active_codes = {code for code, sku in indexed.items() if sku.is_active}
+                        await auto_map(self.db, self.redis, source, self.auth.user.id, active_codes=active_codes)
+                    else:
+                        await auto_map(self.db, self.redis, source, self.auth.user.id)
                     source.mapping_state, source.mapping_message = "success", "映射已保存并核验"
                 except CustomException as exc:
                     source.mapping_state = "failed"
@@ -422,6 +446,8 @@ class ProductArchiveService:
                 except Exception:
                     source.mapping_state, source.mapping_message = "failed", "商品已创建，映射未完成，请到 1688 映射核对；不要重新发布商品"
             result.update(source_id=source.id, mapping_state=source.mapping_state, mapping_message=source.mapping_message)
+            if data._dropship_transfer:
+                result["sku_links"] = source.sku_links
             await self.db.commit()
             return result
         finally:
@@ -473,8 +499,10 @@ class ProductArchiveService:
             properties_name = row.properties_name.strip()
             if not properties_name:
                 raise CustomException(msg="规格名不能为空")
+            code = data._library_codes[1][ordinal - 1] if data._library_codes else sku_outer_id(outer_id, ordinal)
             skus.append({
-                "sku_outer_id": data._library_codes[1][ordinal - 1] if data._library_codes else sku_outer_id(outer_id, ordinal),
+                "sku_outer_id": code,
+                "active_status": int(code not in data._inactive_sku_codes),
                 "properties_name": properties_name,
                 "purchase_price": row.purchase_price,
                 "weight": row.weight,
@@ -496,6 +524,7 @@ class ProductArchiveService:
             weight=data.weight, period_cast=data.period_cast,
             pic_path=data.pic_path,
             skus=skus,
+            exact_create=data._dropship_transfer,
         )
         # 不套 ItemOutSchema：新建 ORM 对象的 created_by / updated_by 是懒加载关系，
         # model_validate 会触发 MissingGreenlet（端到端测试实测 400），这里只回列字段。

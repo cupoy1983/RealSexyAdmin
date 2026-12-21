@@ -14,7 +14,8 @@ from app.core.dependencies import AuthPermission, db_getter, redis_getter
 from app.core.router_class import OperationLogRoute
 
 from . import mirror
-from .schema import PrepareSchema
+from .procurement import ProcurementCatalog
+from .schema import LocalProcurementSchema, PrepareSchema
 from .service import MappingService
 
 MappingRouter = APIRouter(prefix="/mapping/1688", tags=["1688 商品映射"], route_class=OperationLogRoute)
@@ -24,6 +25,22 @@ EditAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archiv
 SyncAuth = Annotated[AuthSchema, Security(AuthPermission(["module_product:archive:sync"]))]
 Database = Annotated[AsyncSession, Depends(db_getter)]
 Cache = Annotated[Redis, Depends(redis_getter)]
+
+
+@MappingRouter.get("/local-skus", summary="本地采集规格采购映射（不访问快麦）")
+async def local_skus(auth: QueryAuth, db: Database, page: Annotated[int, Query(ge=1)] = 1):
+    return SuccessResponse(data=await ProcurementCatalog(db).local_rows(page, 10))
+
+
+@MappingRouter.get("/local-targets", summary="从已有可靠来源中选择 1688 规格")
+async def local_targets(auth: QueryAuth, db: Database, offer_id: Annotated[str, Query(pattern=r"^[1-9][0-9]{0,18}$")]):
+    return SuccessResponse(data=await ProcurementCatalog(db).targets(offer_id))
+
+
+@MappingRouter.put("/local-skus", summary="保存采集规格成本、发货方式及采购映射（仅本地）")
+async def save_local_sku(auth: EditAuth, db: Database, data: LocalProcurementSchema):
+    await ProcurementCatalog(db).save_local(data)
+    return SuccessResponse(msg="本地规格采购设置已保存，未写入快麦")
 
 
 class PreflightSchema(PrepareSchema):

@@ -11,7 +11,7 @@ from app.modules.system.user.model import UserModel
 from app.plugin.module_ecommerce.store.model import StoreModel, StoreTagModel, TagModel
 from app.plugin.module_ecommerce.store.schema import StoreUpdateSchema
 from app.plugin.module_ecommerce.store.service import StoreService
-from app.plugin.module_product.archive.model import ItemModel, ItemSellerCatModel, ItemSkuModel
+from app.plugin.module_product.archive.model import ItemModel, ItemSellerCatModel, ItemSkuModel, SkuDeliveryModel
 from app.plugin.module_product.archive.service import ProductArchiveService
 from app.plugin.module_product.capture import pool_service
 from app.plugin.module_product.capture import service as capture_service
@@ -106,7 +106,7 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
         async with engine.begin() as connection:
             for table in (
                 UserModel.__table__, StoreModel.__table__, TagModel.__table__, StoreTagModel.__table__,
-                ItemModel.__table__, ItemSellerCatModel.__table__, ItemSkuModel.__table__,
+                ItemModel.__table__, ItemSellerCatModel.__table__, ItemSkuModel.__table__, SkuDeliveryModel.__table__,
                 SourceModel.__table__, MirrorModel.__table__, CapturedProduct.__table__,
             ):
                 await connection.run_sync(table.create)
@@ -246,14 +246,14 @@ async def test_capture_pool_assigns_stable_codes_without_creating_an_erp_item(mo
             if not filter_skus:
                 snapshot["price_tiers"] = [{"price": "3"}]
             saved = await pool_service.save_product(None, db, url=url, category_code="fixture", retained_skus=retained)
-            assert saved["code"] == "COLLECT-FIXTURE0001"
+            assert saved["code"] == "SXY-FIXTURE0001"
             repeated = await pool_service.save_product(None, db, url=url + "?tracking=yes", category_code="fixture")
             assert repeated == saved
             product = await db.get(CapturedProduct, saved["id"])
             variants = product.snapshot["sku"]["variants"]
             assert [row["spec_key"] for row in variants] == (["黑"] if filter_skus else ["黑", "白"])
             assert [row["sku_code"] for row in variants] == [
-                f"COLLECT-FIXTURE0001-{ordinal:02d}" for ordinal in range(1, len(variants) + 1)
+                f"SXY-FIXTURE0001-{ordinal:02d}" for ordinal in range(1, len(variants) + 1)
             ]
             reused = await pool_service.save_product(None, db, url=url, retained_skus=[
                 {"source_sku_id": "", "source_spec_name": "白"},

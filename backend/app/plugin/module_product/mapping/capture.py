@@ -129,21 +129,29 @@ def check_auto_mapping_targets(rows, sys_item_id):
 
 
 @timed("capture.auto_mapping")
-async def auto_map(db, redis, source, user_id):
+async def auto_map(db, redis, source, user_id, *, active_codes=None):
     await mirror.ensure_ready(redis)
     async with mirror.write_lock(redis):
         rows = await mirror.rows(source.product_id)
         check_auto_mapping_targets(rows, source.sys_item_id)
         links = [dict(r) for r in source.sku_links]
+        selected_links = links if active_codes is None else [r for r in links if r["sku_outer_id"] in active_codes]
+        if not selected_links:
+            raise CustomException(msg="商品没有有效来源规格")
+        if active_codes is not None and any(not r.get("source_sku_id") or not r.get("spec_id") for r in selected_links):
+            raise CustomException(msg="代发规格缺少已核实的 1688 规格标识")
+        expected = {r["sku_outer_id"]: r["spec_id"] for r in selected_links} if active_codes is not None else None
         try:
-            selections = match_retained(links, rows)
+            selections = match_retained(selected_links, rows)
             candidates = rows
         except CustomException:
             fetched = await cli.call(cli.FETCH, {"platform": "1688", "platformSource": "1688", "productIds": source.product_id})
             candidates = fetched.get("result") or []
             if not candidates or any(str(r.get("productId")) != source.product_id for r in candidates):
                 raise CustomException(msg="快麦返回的来源商品信息不一致")
-            selections = match_retained(links, candidates)
+            selections = match_retained(selected_links, candidates)
+        if expected is not None and any(expected[s.sku_outer_id] != s.spec_id for s in selections):
+            raise CustomException(msg="1688 来源规格与产品库不同，请人工核对")
         allowed = {s.sku_outer_id for s in selections}
         save, bind = binding_plan(candidates, rows, selections, allowed)
         if save:
@@ -173,7 +181,7 @@ async def auto_map(db, redis, source, user_id):
                 raise CustomException(msg="映射写入结果待确认，请先同步映射，勿重复发布商品") from exc
             if not all(any(str(r.get("specId") or "") == s.spec_id and r.get("skuOuterId") == s.sku_outer_id for r in rows) for s in selections):
                 raise error or CustomException(msg="快麦回读未确认映射，请到 1688 映射核对")
-        for link in links:
+        for link in selected_links:
             matched = next((r for r in rows if str(r.get("specId") or "") == link["spec_id"] and r.get("skuOuterId") == link["sku_outer_id"]), {})
             link["mapping_id"] = str(matched.get("id") or "")
             link["sys_sku_id"] = str(matched.get("sysSkuId") or "")

@@ -25,6 +25,35 @@ async def test_maintenance_switches_only_apply_to_child(monkeypatch, skill, upda
     assert cli.os.environ["KUAIMAI_CLI_SKIP_UPDATE_CHECK"] == "0"
 
 
+async def test_write_failure_keeps_safe_diagnostics(monkeypatch):
+    envelope = {
+        "ok": False,
+        "meta": {"traceId": "1234567890123456789"},
+        "error": {"code": "PERMISSION_DENIED", "httpStatus": 403, "message": "权限不足，私人字段不应记录"},
+        "data": {"token": "must-stay-private"},
+    }
+    output = SimpleNamespace(stdout=json.dumps(envelope).encode(), returncode=1)
+    monkeypatch.setattr(cli, "executable", lambda: "kuaimai-cli")
+    with patch.object(cli.subprocess, "run", return_value=output) as run:
+        with pytest.raises(cli.CliFailure) as failure:
+            await cli._run_process(["web", "call-path", "/draft"], writing=True)
+    run.assert_called_once()
+    assert failure.value.diagnostic == {
+        "stage": "cli_failure", "reason": "权限不足", "upstream_code": "PERMISSION_DENIED",
+        "http_status": 403, "trace_id": "1234567890123456789", "cli_exit_code": 1,
+    }
+
+
+async def test_write_with_missing_domain_is_detected_before_send(monkeypatch):
+    stderr = '业务域 "订单" 未配置 URL；请执行: kuaimai-cli config set "domains.订单.url" "<业务域名>"'
+    result = SimpleNamespace(stdout=b"", stderr=stderr.encode(), returncode=1)
+    monkeypatch.setattr(cli, "executable", lambda: "kuaimai-cli")
+    with patch.object(cli.subprocess, "run", return_value=result):
+        with pytest.raises(cli.CliFailure) as failure:
+            await cli._run_process(["web", "call-path", "/draft"], writing=True)
+    assert failure.value.diagnostic["stage"] == "domain_unconfigured"
+
+
 @pytest.mark.parametrize("update,expected", [("0", False), ("1", True)])
 def test_env_file_switches_are_read(tmp_path, monkeypatch, update, expected):
     monkeypatch.delenv("CLI_SKILL_SYNC_ENABLED", raising=False)

@@ -57,5 +57,10 @@
 | ADR-0053 | 采集批次采用同机外接硬盘备份及本地留存边界 | 已采纳（2026-11-21，清理策略与具体部署参数待确认） | [0053-selection-external-disk-backup.md](./0053-selection-external-disk-backup.md) |
 | ADR-0054 | 云端采集验证通过 SSH 反向隧道连接本机开发后台 | 已采纳（2026-11-21） | [0054-selection-development-ssh-tunnel.md](./0054-selection-development-ssh-tunnel.md) |
 | ADR-0055 | 独立采集端使用受限机器凭据自动领取任务 | 已采纳（2026-11-22） | [0055-selection-machine-credentials.md](./0055-selection-machine-credentials.md) |
+| ADR-0056 | 电商中心统一订单处理与代发采购，先建单后人工付款 | 已确认（2026-12-06，2026-12-15 修订）。适用于订单一期，目标与已交付功能分开记录。 | [0056-order-center-phases-and-manual-payment.md](./0056-order-center-phases-and-manual-payment.md) |
+| ADR-0057 | 以产品库编码识别规格，自营代发缺档时按需建档 | 已确认（2026-12-07，2026-12-15 修订）。订单B50、订单B57、订单B63 至订单B78、订单C8、订单C9 覆盖早期三态与无档直采方案。 | [0057-order-product-mapping-reuse.md](./0057-order-product-mapping-reuse.md) |
+| ADR-0058 | 以快麦主单控制采购防重，分开处理销售和采购退款 | 已确认（2026-12-07，2026-12-17 修订）。依据订单A28、订单A47 至订单A50、订单B12 至订单B29、订单B99、订单C3 至订单C7、订单C11 至订单C18、订单C21 至订单C24。 | [0058-order-procurement-and-deduplication.md](./0058-order-procurement-and-deduplication.md) |
+| ADR-0059 | 按异常原因恢复代发，分离业务群与系统故障通知 | 已确认（2026-12-07，2026-12-17 修订）。订单B55、订单B60、订单B62、订单B91、订单C7 等细化恢复方式。 | [0059-order-human-recovery-and-dingtalk.md](./0059-order-human-recovery-and-dingtalk.md) |
+| ADR-0060 | 快麦在线订单增量同步、断点恢复与运行边界 | 已确认（2026-12-15）。依据订单A89 至订单A99、订单B4、订单B8、订单B30、订单B92 和订单C10。 | [0060-order-sync-and-trial.md](./0060-order-sync-and-trial.md) |
 
-> 号段来源：电商 0019–0039 由旧电商号 0001–0021 各加 18 而来；内务 0001–0018 从兄弟 clone RealSexy-OA 合并进来，号未改；商品 本仓新建域（2026-11-21）：对接快麦 ERP 与 1688 采集，表前缀 epc_ 为 ecommerce_product_center 缩写，不表示归属电商域；全局 不属于任何业务域的决策（框架改动、跨域口径）也直接进 docs/adr/，号同样是全仓往下排。2026-11-12 统一化之前的电商号 = 现号减 18，读那之前的老句子时用。
+> 号段来源：电商 0019–0039 由旧电商号 0001–0021 各加 18 而来；内务 0001–0018 从兄弟 clone RealSexy-OA 合并进来，号未改；商品 本仓新建域（2026-11-21）：对接快麦 ERP 与 1688 采集，表前缀 epc_ 为 ecommerce_product_center 缩写，不表示归属电商域；订单中心 0056–0060 由业务方分配，订单中心一期代发处理；全局 不属于任何业务域的决策（框架改动、跨域口径）也直接进 docs/adr/，号同样是全仓往下排。2026-11-12 统一化之前的电商号 = 现号减 18，读那之前的老句子时用。
