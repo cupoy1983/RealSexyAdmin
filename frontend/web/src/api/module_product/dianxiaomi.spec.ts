@@ -14,3 +14,11 @@ it("店小秘采集只提交批次接口接受的字段，保留所选规格", a
     data: { source_ids: [], pool_ids: [1], store_ids: [2], request_key: key, sku_selections: selections },
   }));
 });
+
+it("采集池查找携带各平台的目标店铺和分页参数", async () => {
+  await DianxiaomiAPI.options("测试", [1, 2], 3, 10);
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({
+    url: "/product/dianxiaomi/workflow/options",
+    params: { keyword: "测试", store_ids: [1, 2], page: 3, page_size: 10 },
+  }));
+});

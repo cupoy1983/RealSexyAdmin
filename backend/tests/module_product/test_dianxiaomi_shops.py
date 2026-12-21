@@ -141,14 +141,14 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             archive = await ProductArchiveService(ordinary_user, db, None).page(1, 10)
             assert [item.outer_id for item in archive.items] == ["TEST01"]
             assert [sku.sku_outer_id for sku in archive.items[0].skus] == ["TEST01-01"]
-            assert await batch_service.source_options(ordinary_user, db, "原标题") == [
+            assert (await batch_service.source_options(ordinary_user, db, "原标题"))["sources"] == [
                 {"id": 1, "title": "1688 原标题", "image": "https://cbu01.alicdn.com/img/ibank/test.jpg",
                  "code": "TEST01", "source_url": url},
             ]
             source = await db.get(SourceModel, 1)
             source.title = None
             await db.flush()
-            assert (await batch_service.source_options(auth, db, "1"))[0]["title"] == ""
+            assert (await batch_service.source_options(auth, db, "1"))["sources"][0]["title"] == ""
             collector_titles.assert_not_awaited()
             request.assert_not_awaited()
             with pytest.raises(CustomException, match="Coupang 暂停新任务入队"):
@@ -208,10 +208,25 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             )
             db.add(CapturedProduct(source_id="2", source_url="https://detail.1688.com/offer/2.html",
                                    title="库内商品", category_code="TEST", sequence=1, code="TEST0001",
-                                   snapshot={"title": "库内原始标题"}))
+                                   snapshot={"title": "库内原始标题", "collected_at": 80}))
             await db.flush()
             pool_options = await batch_service.source_options(ordinary_user, db, "2")
-            assert [(row["code"], row["from_pool"]) for row in pool_options] == [("TEST0001", True)]
+            assert [(row["code"], row["from_pool"]) for row in pool_options["sources"]] == [("TEST0001", True)]
+            newest = await batch_service.source_options(auth, db, times={url: 99}, page_size=1)
+            assert newest["total"] == 2 and newest["sources"][0]["code"] == "TEST01"
+            second = await batch_service.source_options(auth, db, times={url: 99}, page_size=1, page=2)
+            assert second["sources"] == pool_options["sources"]
+            assert (await batch_service.source_options(auth, db, page_size=1))["sources"] == second["sources"]
+            shops = [dict(id=i, platform=platform, name=str(i), disabled=False)
+                     for i, platform in enumerate(("aliexpress_full", "coupang", "aliexpress_full"), 1)]
+            monkeypatch.setattr(batch_service, "shop_options", AsyncMock(return_value=shops))
+            monkeypatch.setattr(batch_service, "_run", AsyncMock(return_value={url: 99}))
+            request.return_value = [url]
+            result = await batch_service.pool_options(auth, db, "", [1, 2], 2, 1)
+            assert result["total"] == result["page"] == 1 and result["sources"] == second["sources"]
+            assert [s["name"] for s in request.await_args.kwargs["json"]["shops"]] == ["1", "2"]
+            with pytest.raises(CustomException, match="每个平台"):
+                await batch_service.pool_options(auth, db, "", [1, 3], 1, 20)
     finally:
         await engine.dispose()
 

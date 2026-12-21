@@ -5,14 +5,15 @@ import json
 from contextlib import AsyncExitStack
 from collections import Counter
 
-from sqlalchemy import select
+from sqlalchemy import exists, literal, select, union_all
 
 from app.core.exceptions import CustomException
 from app.plugin.module_ecommerce.store.model import StoreModel
 from app.plugin.module_product.archive.crud import ItemCRUD
+from app.plugin.module_product.archive.model import ItemModel
 from app.plugin.module_product.capture.config import capture_settings
 from app.plugin.module_product.capture.pool_model import CapturedProduct
-from app.plugin.module_product.capture.pool_service import capture_image, formal_product, product_data
+from app.plugin.module_product.capture.pool_service import capture_image, formal_product
 from app.plugin.module_product.capture.schema import SessionScopeSchema
 from app.plugin.module_product.capture.service import CaptureServiceUnavailable, _run, access, canonical_offer_url, entry, operation, status
 from app.plugin.module_product.dianxiaomi_workflow import LISTING_BATCH_BYTES
@@ -61,64 +62,71 @@ def source_option(row, media, *, source_title=None):
     return {**row, "title": source_title or media.get("title") or "", "image": media.get("image") or None}
 
 
-async def source_options(auth, db, keyword=""):
-    search = {"active_status": 1}
-    stmt = select(SourceModel)
+async def source_options(auth, db, keyword="", *, times=None, excluded=(), page=1, page_size=20):
+    # 先查轻量索引，只为当前页加载图片。已转快麦的来源沿用档案权限和编码。
+    source, pool, item = SourceModel, CapturedProduct, ItemModel
+    conditions = await ItemCRUD(auth, db)._build_conditions(active_status=1)
+    stamp = pool.snapshot["collected_at"].as_float()
+    formal = select(
+        source.id, source.product_id, source.source_url, source.title, item.outer_id,
+        literal(False), stamp,
+    ).select_from(source).join(item, item.sys_item_id == source.sys_item_id).outerjoin(
+        pool, pool.source_id == source.product_id
+    ).where(*conditions)
+    library = select(
+        pool.id, pool.source_id, pool.source_url, pool.title, pool.code, literal(True), stamp,
+    ).where(pool.is_deleted.is_(False), ~exists().where(source.product_id == pool.source_id))
     if keyword.isdigit():
-        stmt = stmt.where(SourceModel.product_id == keyword)
-    source_rows = (await db.scalars(stmt.order_by(SourceModel.id.desc()).limit(500))).all()
-    item_ids = {row.sys_item_id for row in source_rows}
-    items = await ItemCRUD(auth, db).get_list(search={**search, "sys_item_id": ("in", list(item_ids))}) if item_ids else []
-    by_id = {item.sys_item_id: item for item in items}
-    statement = select(CapturedProduct).where(CapturedProduct.is_deleted.is_(False))
-    if keyword.isdigit():
-        statement = statement.where(CapturedProduct.source_id == keyword)
+        formal = formal.where(source.product_id == keyword)
+        library = library.where(pool.source_id == keyword)
     elif keyword:
-        pattern = f"%{keyword}%"
-        statement = statement.where(
-            CapturedProduct.title.contains(keyword) | CapturedProduct.code.ilike(pattern)
-            | CapturedProduct.snapshot["title"].as_string().ilike(pattern)
-        )
-    rows = (await db.scalars(statement.order_by(CapturedProduct.id.desc()).limit(100))).all()
-    visible_sources = {row.product_id for row in source_rows if row.sys_item_id in by_id}
-    product_ids = visible_sources | {row.source_id for row in rows}
-    media = await source_media(db, product_ids)
-    options = []
-    for row in source_rows:
-        item = by_id.get(row.sys_item_id)
-        if not item:
+        def contains(column):
+            return column.icontains(keyword, autoescape=True)
+
+        pool_match = contains(pool.title) | contains(pool.code) | contains(pool.snapshot["title"].as_string())
+        formal = formal.where(contains(source.title) | contains(item.title) | contains(item.outer_id)
+                              | (pool.is_deleted.is_(False) & pool_match))
+        library = library.where(pool_match)
+    times = times or {}
+    blocked = set(excluded)
+    candidates = []
+    for row in await db.execute(union_all(formal, library)):
+        identifier, offer, _, _, _, from_pool, captured = row
+        url = f"https://detail.1688.com/offer/{offer}.html"
+        if url in blocked:
             continue
-        value = media.get(row.product_id, {})
-        if keyword and not keyword.isdigit() and not any(
-            keyword.casefold() in text.casefold() for text in (item.title or "", row.title or value.get("title") or "")
-        ):
-            continue
-        options.append(source_option(
-            {"id": row.id, "code": item.outer_id, "source_url": row.source_url}, value, source_title=row.title,
+        saved = captured if isinstance(captured, (int, float)) else 0
+        candidates.append((max(times.get(url, 0), saved), identifier, from_pool, row))
+    candidates.sort(key=lambda entry: entry[:3], reverse=True)
+    total = len(candidates)
+    page = min(page, max(1, (total + page_size - 1) // page_size))
+    current = candidates[(page - 1) * page_size:page * page_size]
+    media = await source_media(db, [row[1] for _, _, _, row in current])
+    sources = []
+    for _, _, _, (identifier, offer, url, title, code, from_pool, _) in current:
+        option = {"id": identifier, "code": code, "source_url": url}
+        if from_pool:
+            option["from_pool"] = True
+        sources.append(source_option(option, media.get(offer, {}), source_title=title))
+    return {"sources": sources, "total": total, "page": page, "page_size": page_size}
+
+
+async def pool_options(auth, db, keyword, store_ids, page, page_size):
+    shops = await shop_options(auth, db)
+    excluded = []
+    if store_ids:
+        targets = selected_targets([shop for shop in shops if not shop["disabled"]], store_ids)
+        if len({target["platform"] for target in targets}) != len(targets):
+            raise CustomException(msg="采集池每个平台只能选择一家店铺")
+        excluded = await _collector_call("读取店铺采集记录", lambda client: client.request(
+            "POST", "dianxiaomi/coverage", json={"shops": targets}
         ))
-    formal_urls = {row["source_url"] for row in options}
-    extra_rows = [row for row in rows if row.source_url not in formal_urls]
-    product_ids = [row.source_id for row in extra_rows]
-    linked_ids = set(await db.scalars(select(SourceModel.product_id).where(
-        SourceModel.product_id.in_(product_ids)
-    ))) if product_ids else set()
-    pool_options = []
-    for row in extra_rows:
-        if row.source_id not in linked_ids:
-            pool_options.append(source_option(product_data(row), media.get(row.source_id, {})))
-            continue
-        try:
-            formal = await formal_product(auth, db, row.source_id)
-        except CustomException:
-            continue
-        if formal:
-            source, item = formal
-            pool_options.append(source_option(
-                {"id": source.id, "code": item.outer_id, "source_url": row.source_url},
-                media.get(row.source_id, {}),
-                source_title=source.title,
-            ))
-    return options[:100] + pool_options
+    try:
+        times = await _run("读取 1688 采集时间", lambda client: client.request("GET", "products/collection-times"))
+    except CaptureServiceUnavailable as exc:
+        raise CustomException(msg="无法读取 1688 采集时间，请稍后重试") from exc
+    result = await source_options(auth, db, keyword, times=times, excluded=excluded, page=page, page_size=page_size)
+    return {**result, "shops": shops}
 
 
 async def shop_options(auth, db):
@@ -138,6 +146,20 @@ async def shop_options(auth, db):
 
 async def eligible_shops(auth, db):
     return [shop for shop in await shop_options(auth, db) if not shop["disabled"]]
+
+
+def selected_targets(local_shops, store_ids):
+    by_store = {row["id"]: row for row in local_shops}
+    if not store_ids or any(store_id not in by_store for store_id in store_ids):
+        raise CustomException(msg="请选择已启用店小秘采集的可用速卖通全托管店铺。Coupang 暂停新任务入队")
+    shops = [by_store[store_id] for store_id in dict.fromkeys(store_ids)]
+    local_counts = Counter((shop["platform"], shop["name"].casefold()) for shop in local_shops)
+    if any(local_counts[shop["platform"], shop["name"].casefold()] > 1 for shop in shops):
+        raise CustomException(msg="所选店铺在同一平台下重名，请在店铺管理核对店小秘采集标记")
+    return [
+        {"platform": shop["platform"], "name": shop["name"], "draft_name": shop["name"]}
+        for shop in shops
+    ]
 
 
 async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=(), *, sku_selections=None, redis=None, background=False):
@@ -160,17 +182,7 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
         await formal_product(auth, db, product.source_id)
 
     local_shops = await eligible_shops(auth, db)
-    by_store = {row["id"]: row for row in local_shops}
-    if not store_ids or any(store_id not in by_store for store_id in store_ids):
-        raise CustomException(msg="请选择已启用店小秘采集的可用速卖通全托管店铺。Coupang 暂停新任务入队")
-    shops = [by_store[store_id] for store_id in dict.fromkeys(store_ids)]
-    local_counts = Counter((shop["platform"], shop["name"].casefold()) for shop in local_shops)
-    if any(local_counts[shop["platform"], shop["name"].casefold()] > 1 for shop in shops):
-        raise CustomException(msg="所选店铺在同一平台下重名，请在店铺管理核对店小秘采集标记")
-    targets = [
-        {"platform": shop["platform"], "name": shop["name"], "draft_name": shop["name"]}
-        for shop in shops
-    ]
+    targets = selected_targets(local_shops, store_ids)
     by_source = {row.id: canonical_offer_url(row.source_url) for row in rows}
     by_pool = {row.id: canonical_offer_url(row.source_url) for row in pool_rows}
     payload = {

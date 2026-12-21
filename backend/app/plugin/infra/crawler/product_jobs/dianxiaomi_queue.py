@@ -20,6 +20,10 @@ class Target(BaseModel):
     draft_name: str = Field(min_length=1, max_length=128)
 
 
+class CoverageQuery(BaseModel):
+    shops: list[Target] = Field(min_length=1, max_length=10)
+
+
 class ClaimBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -124,7 +128,7 @@ class ClaimQueue(JobStore):
             return {"matches": self.local_matches(db, owner, batch.model_dump())}
 
     @staticmethod
-    def local_matches(db, owner, request):
+    def local_history(db, owner):
         history = {}
         for url, platform, shop, identifier, busy in db.execute("""
             SELECT u.value,s.value->>'platform',s.value->>'name',j.id,j.state IN ('queued','running')
@@ -141,6 +145,19 @@ class ClaimQueue(JobStore):
         records = {(url, platform, shop): record for url, platform, shop, record in db.execute(
             "SELECT url,platform,shop,record FROM pending_records WHERE owner=?", (owner,)
         )}
+        return history, records
+
+    def covered_urls(self, owner, shops):
+        targets = {(shop.platform, shop.name) for shop in shops}
+        with self.connection() as db:
+            db.execute("BEGIN")
+            history, records = self.local_history(db, owner)
+        return sorted({url for url, platform, name in history.keys() | records.keys()
+                       if (platform, name) in targets})
+
+    @staticmethod
+    def local_matches(db, owner, request):
+        history, records = ClaimQueue.local_history(db, owner)
         matches = []
         for url in request["source_urls"]:
             for shop in request["shops"]:

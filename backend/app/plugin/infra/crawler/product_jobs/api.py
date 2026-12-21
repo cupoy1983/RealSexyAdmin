@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from app.plugin.module_product.dianxiaomi_workflow import LISTING_BATCH_BYTES
 from .schema import JobError, JobRequest, ProductReference, ProductTitleRequest
-from .dianxiaomi_queue import ClaimBatch, ClaimSwitch, Preparation
+from .dianxiaomi_queue import ClaimBatch, ClaimSwitch, CoverageQuery, Preparation
 
 
 def authenticate(path, header):
@@ -46,6 +46,8 @@ def handler(store, registry, claim_queue=None, claim_shops=None, category_sync=N
                     raise JobError(422, "invalid_request")
                 if claim_queue is not None and target.path.startswith("/v1/dianxiaomi/"):
                     return self.dispatch_claim(owner, target.path)
+                if self.command == "GET" and target.path == "/v1/products/collection-times":
+                    return self.reply(200, store.collection_times(owner))
                 if self.command == "GET" and target.path == "/v1/capabilities":
                     return self.reply(200, {"protocol_version": 1, "result_version": 1, "platforms": ["1688"],
                                             "states": ["queued","running","succeeded","failed","needs_login","needs_verification"],
@@ -119,13 +121,16 @@ def handler(store, registry, claim_queue=None, claim_shops=None, category_sync=N
                 return self.reply(200, claim_queue.overview(owner))
             if self.command == "GET" and match:
                 return self.reply(200, claim_queue.get(owner, match[1], result=bool(match[2])))
-            if self.command != "POST" or path not in {prefix + "jobs", prefix + "switch", prefix + "preflight"}:
+            if self.command != "POST" or path not in {prefix + "jobs", prefix + "switch", prefix + "preflight", prefix + "coverage"}:
                 raise JobError(404, "not_found")
             size = int(self.headers.get("Content-Length", "0"))
             limit = 8192 if path == prefix + "switch" else LISTING_BATCH_BYTES
             if not 0 < size <= limit or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 raise JobError(422, "invalid_request")
             body = self.rfile.read(size)
+            if path == prefix + "coverage":
+                query = CoverageQuery.model_validate_json(body)
+                return self.reply(200, claim_queue.covered_urls(owner, query.shops))
             if path == prefix + "preflight":
                 return self.reply(200, claim_queue.preflight(owner, ClaimBatch.model_validate_json(body)))
             if path == prefix + "switch":

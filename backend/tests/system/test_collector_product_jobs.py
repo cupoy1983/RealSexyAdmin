@@ -93,7 +93,10 @@ def test_start_reuses_product_and_status_includes_complete_result(api, store):
     properties = [{'values': [{'name': f'Spec {i}', 'imageUrl': f'https://img.alicdn.com/{i}.png'}
                                for i in range(3)]}]
     result = {'title': 'fixture', 'result_version': 1, 'sku': {'variants': variants, 'properties': properties}}
+    result['collected_at'] = 123
     store.finish(job_id, 'succeeded', result=result)
+    assert api('GET', 'products/collection-times')[1]['data'] == {REQUEST['url']: 123}
+    assert api('GET', 'products/collection-times', key=KEY_B)[1]['data'] == {}
     saved = api('GET', 'jobs/' + job_id + '/result')[1]['data']
     assert saved['sku'] == result['sku']
     assert api('GET', 'jobs/' + job_id, include_result=True)[1]['data']['result'] == saved

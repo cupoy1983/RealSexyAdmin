@@ -32,11 +32,11 @@
         刷新登录状态
       </ElButton>
     </ElSpace>
-    <ElForm label-width="104px" @submit.prevent="loadOptions">
+    <ElForm label-width="104px" @submit.prevent="loadOptions(1)">
       <ElFormItem label="查找采集商品">
         <div class="source-search">
           <ElInput v-model="keyword" placeholder="输入标题或 1688 offerId" clearable />
-          <ElButton native-type="submit" :loading="loading">查找</ElButton>
+          <ElButton native-type="submit" :loading="loading" :disabled="submitting">查找</ElButton>
         </div>
       </ElFormItem>
       <ElFormItem label="目标店铺">
@@ -46,32 +46,34 @@
             请在店铺管理为速卖通全托管店铺启用店小秘采集
           </span>
           <div v-for="group in shopGroups" :key="group.platform">
-            <ElCheckbox
-              class="claim-shop-platform"
-              :model-value="group.selectableIds.length > 0 && group.selected === group.selectableIds.length"
-              :indeterminate="group.selected > 0 && group.selected < group.selectableIds.length"
-              :disabled="loading || submitting || !group.selectableIds.length"
-              @change="(checked) => togglePlatform(group.selectableIds, checked === true)"
-            >
+            <div class="claim-shop-platform">
               {{ group.label }}
-              <span v-if="group.selectableIds.length">（全选 {{ group.selectableIds.length }} 家）</span>
-              <span v-if="group.platform === 'coupang' && !group.selectableIds.length">（待发布开发中）</span>
-            </ElCheckbox>
-            <ElCheckboxGroup
-              v-if="group.shops.length"
-              v-model="storeIds"
+              <span v-if="!group.available">（待发布开发中）</span>
+              <ElButton
+                v-if="group.selected"
+                link
+                :disabled="loading || submitting"
+                @click="selectShop(group.platform)"
+              >取消选择</ElButton>
+            </div>
+            <ElRadioGroup
+              :model-value="group.selected"
               :disabled="loading || submitting"
               :aria-label="group.label + '店铺'"
               class="claim-shop-options"
+              @change="(id) => selectShop(group.platform, Number(id))"
             >
-              <ElCheckbox v-for="shop in group.shops" :key="shop.id" :value="shop.id" :disabled="shop.disabled">
+              <ElRadio v-for="shop in group.shops" :key="shop.id" :value="shop.id" :disabled="shop.disabled">
                 {{ shop.name }}
-              </ElCheckbox>
-            </ElCheckboxGroup>
+              </ElRadio>
+            </ElRadioGroup>
           </div>
         </div>
       </ElFormItem>
     </ElForm>
+    <div v-if="storeIds.length" class="selected-stores">
+      {{ storeIds.length > 1 ? "仅显示所选店铺均未采集的商品" : "仅显示该店铺未采集的商品" }}
+    </div>
     <ElTable
       v-loading="loading"
       class="source-table"
@@ -131,6 +133,19 @@
         </template>
       </ElTableColumn>
     </ElTable>
+    <ElPagination
+      class="source-pagination"
+      size="small"
+      background
+      :disabled="loading || submitting"
+      :current-page="sourcePage"
+      :page-size="pageSize"
+      :total="sourceTotal"
+      :page-sizes="[10, 20, 30]"
+      layout="total, sizes, prev, pager, next, jumper"
+      @size-change="changePageSize"
+      @current-change="loadOptions"
+    />
     <div v-if="skuProduct" v-loading="variantsLoading" class="sku-selection-panel">
       <ListingPowerSelect v-model="powerDraft" />
       <ElScrollbar max-height="230px" class="sku-selection-list">
@@ -319,6 +334,10 @@ import DianxiaomiAPI, {
 
 const visible = defineModel<boolean>({ required: true });
 const keyword = ref("");
+const sourcePage = ref(1);
+const pageSize = ref(20);
+const sourceTotal = ref(0);
+let optionsRequest = 0;
 const options = ref<ClaimOptions>({ sources: [], shops: [] });
 const sourceIds = ref<number[]>([]);
 const poolIds = ref<number[]>([]);
@@ -335,8 +354,8 @@ const shopGroups = computed(() => {
   const selectedIds = new Set(storeIds.value);
   return shopPlatforms.map((group) => {
     const shops = options.value.shops.filter((shop) => shop.platform === group.platform);
-    const selectableIds = shops.filter((shop) => !shop.disabled).map((shop) => shop.id);
-    return { ...group, shops, selectableIds, selected: selectableIds.filter((id) => selectedIds.has(id)).length };
+    const selected = shops.find((shop) => selectedIds.has(shop.id))?.id;
+    return { ...group, shops, selected, available: shops.some((shop) => !shop.disabled) };
   }).filter((group) => group.shops.length > 0 || group.platform === "coupang");
 });
 const loading = ref(false);
@@ -553,25 +572,39 @@ function offerUrl(url: string) {
   return `https://detail.1688.com/offer/${offerId(url)}.html`;
 }
 
-function togglePlatform(ids: number[], checked: boolean) {
-  const selectable = new Set(ids);
-  const remaining = storeIds.value.filter((id) => !selectable.has(id));
-  storeIds.value = checked ? [...remaining, ...ids] : remaining;
+function selectShop(platform: ShopPlatform, id?: number) {
+  const remaining = options.value.shops.filter((shop) =>
+    shop.platform !== platform && storeIds.value.includes(shop.id)
+  ).map((shop) => shop.id);
+  storeIds.value = id === undefined ? remaining : [...remaining, id];
+  void loadOptions(1);
 }
 
-async function loadOptions() {
+function changePageSize(size: number) {
+  pageSize.value = size;
+  void loadOptions(1);
+}
+
+async function loadOptions(page = 1) {
+  if (!visible.value) return;
+  const request = ++optionsRequest;
   loading.value = true;
+  rememberOpenSelection();
+  closeSkuSelection();
+  selectSources([]);
+  options.value.sources = [];
   try {
-    options.value = (await DianxiaomiAPI.options(keyword.value.trim())).data.data;
-    const available = new Set(options.value.shops.filter((shop) => !shop.disabled).map((shop) => shop.id));
-    storeIds.value = storeIds.value.filter((id) => available.has(id));
+    const { data } = await DianxiaomiAPI.options(keyword.value.trim(), [...storeIds.value], page, pageSize.value);
+    if (request !== optionsRequest) return;
+    options.value = data.data;
+    sourcePage.value = data.data.page;
+    sourceTotal.value = data.data.total;
   } catch {
-    options.value = { sources: [], shops: [] };
-    storeIds.value = [];
-    sourceIds.value = [];
-    poolIds.value = [];
+    if (request !== optionsRequest) return;
+    sourceTotal.value = 0;
+    sourcePage.value = 1;
   } finally {
-    loading.value = false;
+    if (request === optionsRequest) loading.value = false;
   }
 }
 
@@ -598,6 +631,7 @@ async function deleteVerified(id: string, item?: ClaimItem) {
       if (item && queue.value.jobs.some(job => job.job_id === id)) await toggleResults(id);
     }
     ElMessage.success(item ? "已删除单项" : "已删除批次");
+    if (storeIds.value.length) await loadOptions(sourcePage.value);
   } catch {
     // HTTP 拦截器已提示核实失败，避免同一错误再次进入 Vue 全局异常处理。
     return;
@@ -679,7 +713,7 @@ async function submit() {
     );
     retryKey = undefined;
     if (result.submitted) {
-      if (choices === skuSelections.value) storeIds.value = [];
+      if (choices === skuSelections.value) await loadOptions(sourcePage.value);
       ElMessage.success(`店小秘任务已入队，共 ${result.submitted} 个批次，首批 ${result.job_id?.slice(0, 8)}`);
     }
     if (result.skipped.length) {
@@ -789,6 +823,9 @@ watch(visible, (open) => {
   window.removeEventListener("focus", loadSession);
   listing.value = undefined;
   if (!open) {
+    ++optionsRequest;
+    sourcePage.value = 1;
+    sourceTotal.value = 0;
     storeIds.value = [];
     ++previewRequest;
     ++resultRequest;
@@ -876,7 +913,13 @@ onBeforeUnmount(() => {
   padding-inline-start: 22px;
 }
 
-.claim-shop-options :deep(.el-checkbox) {
+.source-pagination {
+  margin-top: 12px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.claim-shop-options :deep(.el-radio) {
   margin-right: 0;
 }
 

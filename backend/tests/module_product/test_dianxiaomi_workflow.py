@@ -1563,6 +1563,22 @@ def test_list_diagnostic_writes_screenshot(tmp_path, monkeypatch):
     assert "HTTP 503" in page.locator.return_value.evaluate.call_args.args[1]
 
 
+def test_pool_excludes_any_selected_shop_with_local_history(tmp_path):
+    from app.plugin.infra.crawler.product_jobs.dianxiaomi_queue import Target
+
+    queue = ClaimQueue(tmp_path / "queue.db")
+    queue.set_enabled(True)
+    identifier = deletion_job(queue, "coverage-key")
+    a, b = [Target(platform="aliexpress_full", name=name, draft_name=name) for name in "AB"]
+    other = Target(platform="coupang", name="A", draft_name="A")
+    assert queue.covered_urls("other", [a]) == []
+    assert queue.covered_urls("owner", [other]) == []
+    assert queue.covered_urls("owner", [a, other]) == [FIRST]
+    queue.delete_verified("owner", identifier, (FIRST, a.platform, a.name), lambda targets: {})
+    assert queue.covered_urls("owner", [a, other]) == []
+    assert queue.covered_urls("owner", [b]) == [FIRST]
+
+
 def test_delete_verified_scope_restart(tmp_path):
     path = tmp_path / "queue.db"
     queue = ClaimQueue(path)

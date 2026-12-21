@@ -67,11 +67,11 @@ export default {
     };
     return request<ApiResponse<CaptureSessionStatus>>(config);
   },
-  options(keyword: string) {
-    return request<ApiResponse<ClaimOptions>>({
+  options(keyword: string, store_ids: number[], page: number, page_size: number) {
+    return request<ApiResponse<ClaimOptions & { total: number; page: number; page_size: number }>>({
       url: `${workflow}/options`,
       method: "get",
-      params: { keyword },
+      params: { keyword, store_ids, page, page_size },
     });
   },
   shops() {

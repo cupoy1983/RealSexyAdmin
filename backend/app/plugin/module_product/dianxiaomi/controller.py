@@ -46,10 +46,13 @@ class SwitchInput(BaseModel):
 
 
 @ClaimRouter.get("/options", response_model=ResponseSchema[dict])
-async def options_controller(auth: ClaimAuth, db: Database, keyword: Annotated[str, Query(max_length=100)] = ""):
-    sources = await batch_service.source_options(auth, db, keyword.strip())
-    shops = await batch_service.shop_options(auth, db)
-    return SuccessResponse(data={"sources": sources, "shops": shops})
+async def options_controller(
+    auth: ClaimAuth, db: Database, keyword: Annotated[str, Query(max_length=100)] = "",
+    store_ids: Annotated[list[int] | None, Query(max_length=10)] = None,
+    page: Annotated[int, Query(ge=1)] = 1, page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+):
+    data = await batch_service.pool_options(auth, db, keyword.strip(), store_ids, page, page_size)
+    return SuccessResponse(data=data)
 
 
 @ClaimRouter.post("/jobs", response_model=ResponseSchema[dict])

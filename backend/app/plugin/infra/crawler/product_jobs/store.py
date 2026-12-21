@@ -114,6 +114,20 @@ class JobStore:
                 raise JobError(404, 'product_not_found')
             return {'job': self.metadata(row, db=db), 'result': json.loads(row['result'])}
 
+    def collection_times(self, owner):
+        """Only the caller's current 1688 results, without image or SKU payloads."""
+        with self.connection() as db:
+            rows = db.execute("""
+                SELECT json_extract(j.request,'$.url'), json_extract(j.result,'$.collected_at')
+                FROM current_products c JOIN jobs j ON j.id=c.job_id
+                WHERE j.owner=? AND j.state='succeeded' AND j.result IS NOT NULL
+                  AND json_extract(j.request,'$.platform')='1688'
+                  AND json_extract(c.scope,'$[0]')=j.owner
+                  AND json_extract(c.scope,'$[1]')='1688'
+                  AND json_extract(c.scope,'$[2]')=json_extract(j.request,'$.url')
+            """, (owner,))
+            return {url: stamp for url, stamp in rows if isinstance(stamp, (float, int)) and stamp > 0}
+
     def current_product_titles(self, owner, offer_ids):
         titles = {}
         with self.connection() as db:
