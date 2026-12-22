@@ -8,8 +8,8 @@
 |---|---|---|---|
 | ecommerce | 电商 | docs/ecommerce/CONTEXT.md | backend/app/plugin/module_ecommerce backend/tests/module_ecommerce backend/tests/live/ecommerce frontend/web/src/views/module_ecommerce frontend/web/src/api/module_ecommerce |
 | internal | 内务 | docs/internal/CONTEXT.md | backend/app/plugin/module_internal backend/tests/module_internal frontend/web/src/views/module_internal frontend/web/src/api/module_internal |
-| product | 商品 | docs/product/CONTEXT.md | backend/app/plugin/module_product backend/tests/module_product backend/tests/live/product frontend/web/src/views/module_product frontend/web/src/api/module_product |
-| order | 订单中心 | docs/order/CONTEXT.md | backend/app/plugin/module_order backend/tests/module_order backend/tests/live/order frontend/web/src/views/module_order frontend/web/src/api/module_order |
+| product | 商品 | docs/product/CONTEXT.md | backend/app/plugin/module_product backend/tests/module_product frontend/web/src/views/module_product frontend/web/src/api/module_product |
+| order | 订单中心 | docs/order/CONTEXT.md | backend/app/plugin/module_order backend/tests/module_order frontend/web/src/api/module_order |
 | system | 全局 | docs/system/CONTEXT.md | （不设领土） |
 | selection | 选品 | docs/selection/CONTEXT.md | backend/app/plugin/module_selection backend/tests/module_selection frontend/web/src/views/module_selection frontend/web/src/api/module_selection |
 
