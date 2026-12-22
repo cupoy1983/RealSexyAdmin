@@ -20,6 +20,8 @@ export interface StorePageQuery extends PageQuery, UserByQueryParams {
 }
 
 export interface StoreTable extends BaseType {
+  dropship_enabled?: boolean;
+  audit_enabled?: boolean;
   kuaimai_shop_id?: string;
   store_name?: string;
   platform?: string;
@@ -29,6 +31,8 @@ export interface StoreTable extends BaseType {
 }
 
 export interface StoreForm extends BaseFormType {
+  dropship_enabled?: boolean;
+  audit_enabled?: boolean;
   kuaimai_shop_id?: string;
   store_name?: string;
   platform?: string;

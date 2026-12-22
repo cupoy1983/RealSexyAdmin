@@ -32,6 +32,7 @@ export interface SyncResult {
 }
 
 export interface ArchiveSku extends BaseType {
+  delivery_mode?: DeliveryMode;
   sys_sku_id?: number;
   sku_outer_id?: string;
   properties_name?: string;
@@ -43,7 +44,19 @@ export interface ArchiveSku extends BaseType {
   ordinal?: number;
 }
 
+export type DeliveryMode = "unset" | "self" | "dropship";
+export interface DeliveryRow {
+  sku_code: string;
+  delivery_mode: DeliveryMode;
+}
+export interface DeliveryPreview {
+  rows: (DeliveryRow & { row: number; error: string })[];
+  valid: boolean;
+  count: number;
+}
+
 export interface ArchiveItem extends BaseType {
+  archive_origin?: "kuaimai" | "manual" | "dropship" | null;
   sys_item_id?: number;
   outer_id?: string;
   title?: string;
@@ -128,6 +141,30 @@ export interface SyncStatus {
 }
 
 const ArchiveAPI = {
+  saveDelivery(rows: DeliveryRow[]) {
+    return request<ApiResponse<{ updated: number }>>({
+      url: `${ARCHIVE_API_PATH}/delivery`,
+      method: "put",
+      data: { rows },
+    });
+  },
+  previewDelivery(file: File) {
+    const body = new FormData();
+    body.append("file", file);
+    return request<ApiResponse<DeliveryPreview>>({
+      url: `${ARCHIVE_API_PATH}/delivery-preview`,
+      method: "post",
+      headers: { "Content-Type": undefined },
+      data: body,
+    });
+  },
+  deliveryTemplate() {
+    return request<Blob>({
+      url: `${ARCHIVE_API_PATH}/delivery-template`,
+      method: "get",
+      responseType: "blob",
+    });
+  },
   getSyncStatus() {
     return request<ApiResponse<SyncStatus>>({
       url: `${ARCHIVE_API_PATH}/sync-status`,

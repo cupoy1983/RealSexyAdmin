@@ -70,7 +70,6 @@ def test_auto_prefix_and_create_under_parent_cat(
                 await db.flush()
                 db.add(ItemSellerCatModel(
                     item_id=item.id, seller_cat_cid=leaf_cid,
-                    full_name_path='["测试根","测试父","测试叶"]', ordinal=0, is_leaf=True,
                 ))
             await db.commit()
 
@@ -358,4 +357,75 @@ def test_manual_sync_is_incremental_and_keeps_item_id(
     assert title == "商品一改名", "已有商品应更新快麦回传字段"
     assert sku_count == 2, "SKU 应按 (item_id, sku_outer_id) 增量 upsert"
     assert cat_count == 3, "根/父/叶三个真实类目各一条，重复同步不重复插入"
-    assert path_count == 1, "路径按 (item_id, full_name_path) 只留一条"
+    assert path_count == 1, "路径按 (item_id, seller_cat_cid) 只留一条"
+
+
+def test_archive_independent_category_paths(test_client: TestClient, monkeypatch) -> None:
+    """同名叶、跨根、仅父级、重复同步和移出原根均保留正确的商品归属。"""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from app.core.database import async_db_session
+    from app.plugin.module_product.archive import kuaimai_sync
+    from app.plugin.module_product.archive.model import ItemModel, ItemSellerCatModel
+    from app.plugin.module_product.archive.schema import ItemQueryParam
+    from app.plugin.module_product.archive.service import ProductArchiveService
+
+    cats = [
+        {"cid": 810001, "parentCid": 0, "name": "甲根"},
+        {"cid": 810002, "parentCid": 810001, "name": "子"},
+        {"cid": 810003, "parentCid": 810001, "name": "子二"},
+        {"cid": 810004, "parentCid": 0, "name": "乙根"},
+        {"cid": 810005, "parentCid": 810004, "name": "子"},
+    ]
+    paths = [["甲根"], ["甲根", "子"], ["甲根", "子"], ["甲根", "子二"], ["乙根", "子"]]
+
+    class Client:
+        def __init__(self, redis):
+            pass
+
+        async def get_seller_cats(self):
+            return cats
+
+        async def get_classifies(self):
+            return []
+
+        async def list_items(self, page_no, page_size):
+            return {"items": [{"outerId": "TEST-CAT", "sysItemId": 810006, "title": "多分类",
+                               "sellerCats": [{"fullName": json.dumps(p)} for p in paths]}], "total": 1}
+
+    monkeypatch.setattr(kuaimai_sync, "KuaimaiClient", Client)
+
+    async def run():
+        auth = SimpleNamespace(user=SimpleNamespace(id=1, is_superuser=True))
+        async with async_db_session() as db:
+            service = ProductArchiveService(auth, db, None)
+
+            async def sync(root):
+                await kuaimai_sync.manual_sync(auth, db, None, root)
+                result = await db.execute(
+                    select(ItemSellerCatModel.seller_cat_cid, ItemSellerCatModel.id)
+                    .join(ItemModel, ItemModel.id == ItemSellerCatModel.item_id)
+                    .where(ItemModel.sys_item_id == 810006)
+                )
+                return dict(result.all())
+
+            assert set(await sync(810001)) == {810002, 810003}
+            original = await sync(810004)
+            assert set(original) == {810002, 810003, 810005}
+            paths.reverse()
+            assert await sync(810001) == original
+            assert await sync(810004) == original
+            for cid in (810001, 810002, 810003, 810004, 810005):
+                page = await service.page(1, 10, ItemQueryParam(seller_cat_cid=cid))
+                assert len(page.items) == 1
+                assert len(page.items[0].cat_paths) == 3
+            paths[:] = [["乙根"]]
+            assert set(await sync(810001)) == {810004}
+            assert not (await service.page(1, 10, ItemQueryParam(seller_cat_cid=810001))).items
+            assert len((await service.page(1, 10, ItemQueryParam(seller_cat_cid=810004))).items) == 1
+
+    asyncio.run(run())

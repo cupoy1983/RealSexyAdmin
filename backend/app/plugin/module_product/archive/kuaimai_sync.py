@@ -21,6 +21,7 @@ from app.plugin.infra.integration.kuaimai_client import KuaimaiClient
 from app.plugin.module_product.mapping.mirror import release_deleted_item_links
 from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
 
+from .category_links import category_paths, deepest_paths
 from .kuaimai_writeback import read_sku_image
 from .model import (
     ClassifyDictModel,
@@ -435,6 +436,17 @@ async def _rebuild(
             created_id=uid, updated_id=uid,
         ))
 
+    # 快麦商品快照是全量的。已有跨根商品即使移出当前根，也要保留其他有效归属。
+    paths_by_id = await category_paths(db)
+    cid_by_path = {path: cid for cid, path in paths_by_id.items()}
+    if len(cid_by_path) != len(paths_by_id):
+        raise CustomException(msg="分类完整路径不唯一，请核对分类树")
+    root_members = set(await db.scalars(
+        select(ItemModel.sys_item_id).outerjoin(ItemSellerCatModel, ItemSellerCatModel.item_id == ItemModel.id)
+        .where(or_(ItemModel.root_cid == root_cid,
+                   ItemSellerCatModel.seller_cat_cid.in_([*node_by_cid, *stale_cids])))
+    ))
+
     # ---- 商品：优先按快麦系统主商品 ID 更新，兼容商家编码变更 ----
     incoming: list[tuple[dict[str, Any], str, int, list[list[str]]]] = []
     incoming_by_id: dict[int, str] = {}
@@ -446,9 +458,11 @@ async def _rebuild(
         sys_item_id = _to_int(raw.get("sysItemId"))
         if not outer_id or not sys_item_id:
             continue  # 无商家编码/无系统ID的行无法做写回定位，按脏数据跳过
-        paths = [p for p in _fullname_paths(raw) if p and p[0] == root_name]
+        paths = _fullname_paths(raw)
+        if not any(p[0] == root_name for p in paths) and sys_item_id not in root_members:
+            continue
         if not paths:
-            continue  # B3：未选中根的商品不落库
+            raise CustomException(msg="已有商品缺少分类路径，请核对快麦分类后再同步")
         if sys_item_id in incoming_by_id or outer_id in incoming_by_code:
             if incoming_by_id.get(sys_item_id) == outer_id and incoming_by_code.get(outer_id) == sys_item_id:
                 continue  # 分页重复返回同一商品
@@ -459,7 +473,7 @@ async def _rebuild(
 
     # 同时查跨根历史记录，避免商品改码和移动类目时插入相同系统 ID。
     existing_items = (await db.scalars(select(ItemModel).where(or_(
-        ItemModel.root_cid == root_cid,
+        ItemModel.sys_item_id.in_(root_members),
         ItemModel.sys_item_id.in_(list(incoming_by_id)),
         ItemModel.outer_id.in_(list(incoming_by_code)),
     )))).all()
@@ -469,7 +483,7 @@ async def _rebuild(
     renamed_codes: dict[int, str] = {}
     code_bindings = []
 
-    entries: list[tuple[ItemModel, list[list[str]], dict[str, Any]]] = []
+    entries: list[tuple[ItemModel, set[int], dict[str, Any]]] = []
     for raw, outer_id, sys_item_id, paths in incoming:
         item = existing_by_id.get(sys_item_id)
         code_owner = existing_by_code.get(outer_id)
@@ -492,6 +506,13 @@ async def _rebuild(
         if not isinstance(extend, list):
             extend = None
 
+        # 首次只同步一个根时，尚未下载的另一个根保留在原始快照，等该根同步再关联。
+        targets = deepest_paths(paths)
+        resolved = {path: cid_by_path[path] for path in targets if path in cid_by_path}
+        if not resolved or any(p[0] == root_name and p not in resolved for p in targets):
+            raise CustomException(msg="无法确定商品所属分类，请先同步目标分类根")
+        roots = {cid_by_path[p[:1]] for p in resolved}
+        owner = item.root_cid if item and item.root_cid in roots else min(roots)
         values: dict[str, Any] = {
             "sys_item_id": sys_item_id,
             "outer_id": outer_id,
@@ -507,7 +528,7 @@ async def _rebuild(
             "cat_id": _to_int(raw.get("catId"), 0) or None,
             "classify_snapshot": _json_load(raw.get("classify")),
             "seller_cats_snapshot": raw.get("sellerCats") if isinstance(raw.get("sellerCats"), list) else None,
-            "root_cid": root_cid,
+            "root_cid": owner,
             "sync_batch_id": batch_id,
             "km_created": _to_ts(raw.get("created")),
             "km_modified": _to_ts(raw.get("modified")),
@@ -516,7 +537,7 @@ async def _rebuild(
         }
         if item is None:
             item = ItemModel(
-                pub_state="idle",
+                pub_state="idle", archive_origin="kuaimai",
                 created_id=uid, updated_id=uid, **values,
             )
             db.add(item)
@@ -527,7 +548,7 @@ async def _rebuild(
                 setattr(item, key, value)
             item.updated_id = uid
             item.pub_state = "idle"  # 同步一次＝解锁一次编辑（商品A52）
-        entries.append((item, paths, raw))
+        entries.append((item, set(resolved.values()), raw))
 
     await db.flush()  # 批量拿新建商品的自增 id，避免逐条 flush
     for sys_item_id, outer_id in renamed_codes.items():
@@ -535,7 +556,7 @@ async def _rebuild(
 
     touched_ids = [item.id for item, _, _ in entries]
     existing_skus: dict[int, list[ItemSkuModel]] = {}
-    existing_paths: dict[tuple[int, str], ItemSellerCatModel] = {}
+    existing_links: dict[int, dict[int, int]] = {}
     if touched_ids:
         for row in (
             await db.scalars(
@@ -548,38 +569,17 @@ async def _rebuild(
                 select(ItemSellerCatModel).where(ItemSellerCatModel.item_id.in_(touched_ids))
             )
         ).all():
-            existing_paths[(row.item_id, row.full_name_path)] = row
+            existing_links.setdefault(row.item_id, {})[row.seller_cat_cid] = row.id
 
     stale_sku_ids: list[int] = []
     stale_path_ids: list[int] = []
     current_sku_codes: dict[int, dict[int, str]] = {}
     previous_sku_ids: dict[int, dict[str, int]] = {}
-    for item, paths, raw in entries:
-        # 路径：按 (item_id, full_name_path) upsert
-        keep_paths: set[str] = set()
-        for ordinal, names in enumerate(paths):
-            leaf_key = "/".join(names)
-            leaf = next((n for n in node_by_cid.values() if n["full_name_path"] == leaf_key), None)
-            if leaf is None:
-                leaf = next((n for n in node_by_cid.values() if n["name"] == names[-1]), None)
-            full_name = json.dumps(names, ensure_ascii=False)
-            keep_paths.add(full_name)
-            leaf_cid = leaf["cid"] if leaf else _inferred_cid(leaf_key)
-            row = existing_paths.get((item.id, full_name))
-            if row is None:
-                db.add(ItemSellerCatModel(
-                    item_id=item.id,
-                    seller_cat_cid=leaf_cid,
-                    full_name_path=full_name,
-                    ordinal=ordinal, is_leaf=True,
-                ))
-            else:
-                row.seller_cat_cid = leaf_cid
-                row.ordinal = ordinal
-                row.is_leaf = True
-        for (item_id, full_name), row in existing_paths.items():
-            if item_id == item.id and full_name not in keep_paths:
-                stale_path_ids.append(row.id)
+    for item, cids, raw in entries:
+        previous = existing_links.get(item.id, {})
+        for cid in sorted(cids - previous.keys()):
+            db.add(ItemSellerCatModel(item_id=item.id, seller_cat_cid=cid))
+        stale_path_ids.extend(previous[cid] for cid in previous.keys() - cids)
 
         # 商品内优先按快麦规格 ID 匹配，商家编码可变。
         old_skus = existing_skus.get(item.id, [])
@@ -645,7 +645,7 @@ async def _rebuild(
     # 本次根范围内、快麦已经没有的商品物理删（写回中的跳过；子表一并删，不依赖 DB 外键）
     stale_items = [
         row for row in existing_items
-        if row.root_cid == root_cid and row.id not in matched_ids and row.pub_state not in ("pending", "committed")
+        if row.sys_item_id in root_members and row.id not in matched_ids and row.pub_state not in ("pending", "committed")
     ]
     mapping_release_ok = True
     if stale_items:

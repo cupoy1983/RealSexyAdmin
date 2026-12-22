@@ -529,7 +529,7 @@ def build_create_payload(
         sku: dict[str, Any] = {
             "outerId": row["sku_outer_id"],
             "propertiesName": row["properties_name"],
-            "activeStatus": 1,
+            "activeStatus": row.get("active_status", 1),
         }
         if row.get("purchase_price") is not None:
             sku["purchasePrice"] = float(row["purchase_price"])
@@ -675,6 +675,7 @@ async def publish_new_item(
     weight: float | None = None,
     period_cast: int | None = None,
     pic_path: str | None = None,
+    exact_create: bool = False,
 ) -> ItemModel:
     """新增发布：判存 → 调快麦 → 拿 sysItemId → 落库（主档、规格、类目关联）→ 回读图片。
 
@@ -697,6 +698,8 @@ async def publish_new_item(
     try:
         resp = await client.add_or_update_item(payload)
     except Exception as exc:
+        if exact_create:
+            raise CustomException(msg="快麦自动建档结果待确认，请按商品编码核对档案") from exc
         # 超时不等于失败：先判存，确认快麦侧确实没有才允许重试。
         remote = await find_remote_item(client, outer_id)
         if remote is None:
@@ -704,7 +707,7 @@ async def publish_new_item(
         sys_item_id = _sys_item_id(remote)
     else:
         sys_item_id = _sys_item_id(resp)
-        if sys_item_id is None:
+        if sys_item_id is None and not exact_create:
             remote = await find_remote_item(client, outer_id)
             sys_item_id = _sys_item_id(remote)
     if sys_item_id is None:
@@ -719,6 +722,7 @@ async def publish_new_item(
         sys_item_id=sys_item_id,
         outer_id=outer_id,
         title=title,
+        archive_origin="dropship" if exact_create else "manual",
         pic_path=pic_path,
         purchase_price=purchase_price,
         weight=weight,
@@ -745,20 +749,13 @@ async def publish_new_item(
             purchase_price=row.get("purchase_price"),
             weight=row.get("weight"),
             sku_pic_path=row.get("sku_pic_path"),
-            active_status=1,
+            active_status=row.get("active_status", 1),
             ordinal=ordinal,
         )
         db.add(sku)
         sku_models.append(sku)
-    # 关联表写末级 cid + 完整路径：点父类目时 _subtree_cids 会带出这个末级 cid，
-    # 与写回快麦只放一个 sellerCids 是两件事（ADR-0046 决策 11／12）。
-    db.add(ItemSellerCatModel(
-        item_id=item.id,
-        seller_cat_cid=cat.cid,
-        full_name_path=full_name,
-        ordinal=0,
-        is_leaf=True,
-    ))
+    # 父分类通过分类树筛选，完整路径留在商品快照中。
+    db.add(ItemSellerCatModel(item_id=item.id, seller_cat_cid=cat.cid))
     await db.flush()
     # 商品A29 选项一：发布成功后立即按 outerId 回读一次快麦图片，写回本地从属副本。
     # 回读失败不影响发布结果；商品A30 不要辅图，回读只覆盖主图与规格图。

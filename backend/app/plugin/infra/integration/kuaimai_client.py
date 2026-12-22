@@ -149,6 +149,30 @@ class KuaimaiClient:
         """连通性／签名自检：open.system.time.get，无业务参数、无副作用。"""
         return await self._call("open.system.time.get", action="连通性检查", retry_connect=True)
 
+    async def list_aftersales(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self._call("erp.aftersale.list.query", params, action="查询售后工单", retry_connect=True)
+
+    async def resolve_aftersale(self, workorder_id: str) -> bool:
+        result = await self._call("erp.aftersale.workorder.resolve", {"workOrderIds": workorder_id},
+                                  action="解决售后工单")
+        return result.get("success") is True and not result.get("errors")
+
+    async def purchase_by_code(self, code: str) -> dict[str, Any]:
+        return await self._call("purchase.order.query", {"code": code, "pageNo": 1, "pageSize": 20},
+                                action="按单号查采购单", retry_connect=True)
+
+    async def purchase_by_external_code(self, code: str) -> dict[str, Any]:
+        return await self._call("purchase.order.query", {"outerCode": code, "pageNo": 1, "pageSize": 20},
+                                action="按外部编号查采购单", retry_connect=True)
+
+    async def purchase_details(self, purchase_id: str) -> dict[str, Any]:
+        return await self._call("purchase.order.get", {"id": purchase_id},
+                                action="查采购单明细", retry_connect=True)
+
+    async def purchase_suppliers(self, page: int) -> dict[str, Any]:
+        return await self._call("supplier.list.query", {"pageNo": page, "pageSize": 200, "status": "1"},
+                                action="查询合作中的采购供应商", retry_connect=True)
+
     async def get_classifies(self) -> list[dict[str, Any]]:
         """拉取快麦类目字典（辅助），返回 classifies[]（id / name / parentId / created / modified）。
 

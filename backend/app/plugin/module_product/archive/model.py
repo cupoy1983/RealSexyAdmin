@@ -71,6 +71,7 @@ class ItemModel(ModelMixin, UserMixin):
     sys_item_id: Mapped[int] = mapped_column(BigInteger, nullable=False, comment="快麦系统主商品ID")
     outer_id: Mapped[str] = mapped_column(String(64), nullable=False, comment="主商家编码")
     title: Mapped[str] = mapped_column(String(128), nullable=False, comment="商品名称")
+    archive_origin: Mapped[str | None] = mapped_column(String(16), comment="本地建档来源")
     pic_path: Mapped[str | None] = mapped_column(String(512), default=None, nullable=True, comment="主图URL")
     extend_pics: Mapped[list | None] = mapped_column(JSON, default=None, nullable=True, comment="辅图URL列表(<=10)")
     price_output: Mapped[float | None] = mapped_column(Numeric(14, 2), default=None, nullable=True, comment="销售价(读)")
@@ -97,7 +98,7 @@ class ItemSellerCatModel(MappedBase):
 
     __tablename__: str = "epc_item_seller_cat"
     __table_args__: tuple = (
-        UniqueConstraint("item_id", "full_name_path", name="uk_epc_item_seller_cat_item_path"),
+        UniqueConstraint("item_id", "seller_cat_cid", name="uk_epc_item_seller_cat_item_cid"),
         Index("ix_epc_item_seller_cat_cid", "seller_cat_cid"),
         {"comment": "商品与商品分类路径关联"},
     )
@@ -108,11 +109,6 @@ class ItemSellerCatModel(MappedBase):
         nullable=False, comment="商品表ID",
     )
     seller_cat_cid: Mapped[int] = mapped_column(BigInteger, nullable=False, comment="分类cid")
-    # 参与 UniqueConstraint，MySQL 不允许 TEXT 无前缀入唯一键（实测报错 1170）；
-    # 快麦 fullName 原文实测最长 31 字符，String(512) 留足余量。
-    full_name_path: Mapped[str] = mapped_column(String(512), nullable=False, comment="fullName路径(原文)")
-    ordinal: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="路径序号")
-    is_leaf: Mapped[bool] = mapped_column(default=False, nullable=False, comment="是否末级路径")
 
 
 class ItemSkuModel(MappedBase):
@@ -139,6 +135,16 @@ class ItemSkuModel(MappedBase):
     weight: Mapped[float | None] = mapped_column(Numeric(14, 3), default=None, nullable=True, comment="规格重量(Kg,写回weight)")
     active_status: Mapped[int] = mapped_column(Integer, default=1, nullable=False, comment="快麦规格启用状态")
     ordinal: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="规格序号")
+
+
+class SkuDeliveryModel(MappedBase):
+    """本系统自有设置，无副本外键，不随快麦同步删除。"""
+
+    __tablename__ = "epc_sku_delivery"
+    sku_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    sku_outer_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    delivery_mode: Mapped[str] = mapped_column(String(12), nullable=False, default="unset")
+    updated_by: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class SyncBatchModel(ModelMixin, UserMixin):

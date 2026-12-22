@@ -11,7 +11,7 @@ from app.modules.system.user.model import UserModel
 from app.plugin.module_ecommerce.store.model import StoreModel, StoreTagModel, TagModel
 from app.plugin.module_ecommerce.store.schema import StoreUpdateSchema
 from app.plugin.module_ecommerce.store.service import StoreService
-from app.plugin.module_product.archive.model import ItemModel, ItemSellerCatModel, ItemSkuModel
+from app.plugin.module_product.archive.model import ItemModel, ItemSellerCatModel, ItemSkuModel, SkuDeliveryModel
 from app.plugin.module_product.archive.service import ProductArchiveService
 from app.plugin.module_product.capture import pool_service
 from app.plugin.module_product.capture import service as capture_service
@@ -106,7 +106,7 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
         async with engine.begin() as connection:
             for table in (
                 UserModel.__table__, StoreModel.__table__, TagModel.__table__, StoreTagModel.__table__,
-                ItemModel.__table__, ItemSellerCatModel.__table__, ItemSkuModel.__table__,
+                ItemModel.__table__, ItemSellerCatModel.__table__, ItemSkuModel.__table__, SkuDeliveryModel.__table__,
                 SourceModel.__table__, MirrorModel.__table__, CapturedProduct.__table__,
             ):
                 await connection.run_sync(table.create)

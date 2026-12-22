@@ -26,6 +26,9 @@ class StoreModel(ModelMixin, UserMixin):
     dianxiaomi_enabled: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False, comment="允许店小秘采集认领",
     )
+    # 订单中心单店自动代发开关，既有店铺及新店铺均默认关闭。
+    dropship_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    audit_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
 
     tags: Mapped[list["TagModel"]] = relationship(
         "TagModel", secondary="ecommerce_store_tag", back_populates="stores",

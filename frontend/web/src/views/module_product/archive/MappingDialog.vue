@@ -7,6 +7,7 @@
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 12px">
+      <ElButton @click="localVisible = true">本地采集规格映射</ElButton>
       <ElInput
         v-model="filters.product_id"
         placeholder="1688 商品 ID"
@@ -171,6 +172,7 @@
       @current-change="load"
     />
     <template #footer><ElButton @click="emit('update:modelValue', false)">关闭</ElButton></template>
+    <LocalProcurementDialog v-model="localVisible" />
     <ElDialog
       v-model="addVisible"
       :title="selected?.mapped ? '更换映射目标' : '添加映射'"
@@ -211,6 +213,8 @@
 </template>
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import LocalProcurementDialog from "./components/LocalProcurementDialog.vue";
+const localVisible = ref(false);
 import { ElMessage, ElMessageBox } from "element-plus";
 import MappingAPI, { type MappingRow, type MappingStatus } from "@/api/module_product/mapping";
 const props = defineProps<{ modelValue: boolean }>();

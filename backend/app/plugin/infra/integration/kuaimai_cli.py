@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -20,6 +21,35 @@ SAVE = "platform.purchase.batchSaveOrUpdate.Y1238-174759"
 BIND = "platform.purchase.bindProduct.Y1238-174767"
 RELEASE = "platform.purchase.releaseProduct.Y1238-174771"
 _ALLOWED = {FETCH, PAGE, SAVE, BIND, RELEASE}
+
+
+class CliFailure(CustomException):
+    """为写请求保留可关联的错误摘要，禁止透传原始响应。"""
+
+    def __init__(self, message: str, stage: str, details: dict | None = None, *, returncode: int | None = None):
+        super().__init__(msg=message)
+        details = details or {}
+        code = str(next((details[key] for key in ("code", "errorCode", "result")
+                         if details.get(key) is not None), ""))
+        trace = str(details.get("traceId") or details.get("trace_id") or details.get("requestId") or "")
+        status = str(details.get("httpStatus") or details.get("statusCode") or details.get("status") or "")
+        upstream_message = str(details.get("message") or details.get("msg") or "")
+        reason = next((label for keywords, label in (
+            (("权限", "无权", "forbidden", "permission denied"), "权限不足"),
+            (("未登录", "授权失效", "unauthorized"), "授权失败"),
+            (("参数", "必填", "invalid parameter"), "参数校验失败"),
+            (("库存", "缺货"), "库存校验失败"),
+            (("已生成", "重复"), "已有采购或重复请求"),
+            (("仓库", "供应商"), "仓库或供应商校验失败"),
+        ) if any(keyword in upstream_message.lower() for keyword in keywords)), message)
+        self.diagnostic = {
+            "stage": stage,
+            "reason": reason,
+            "upstream_code": code if re.fullmatch(r"(?:-?[0-9]{1,9}|[A-Za-z][A-Za-z0-9_]{1,39})", code) else None,
+            "http_status": int(status) if re.fullmatch(r"[1-5][0-9]{2}", status) else None,
+            "trace_id": trace if re.fullmatch(r"(?:[0-9]{16,24}|[a-fA-F0-9]{32}|[a-fA-F0-9-]{36})", trace) else None,
+            "cli_exit_code": returncode,
+        }
 
 
 def executable() -> str:
@@ -53,7 +83,11 @@ async def _run(args: list[str], *, writing: bool = False) -> dict[str, Any]:
 
 
 async def _run_process(args: list[str], *, writing: bool = False) -> dict[str, Any]:
-    command = [executable(), *args, "--output", "json"]
+    try:
+        cli_path = executable()
+    except CustomException as exc:
+        raise CliFailure(exc.msg, "executable_unavailable") from exc
+    command = [cli_path, *args, "--output", "json"]
     maintenance = cli_settings()
     child_env = {
         **os.environ,
@@ -69,26 +103,51 @@ async def _run_process(args: list[str], *, writing: bool = False) -> dict[str, A
         )
     except subprocess.TimeoutExpired as exc:
         suffix = "结果未知，请刷新映射核对后再操作，勿直接重试" if writing else "请稍后重新查询"
-        raise CustomException(msg=f"快麦 CLI 请求超时，{suffix}") from exc
+        raise CliFailure(f"快麦 CLI 请求超时，{suffix}", "subprocess_timeout") from exc
     except OSError as exc:
-        raise CustomException(msg="快麦 CLI 启动失败，请检查服务端程序与权限") from exc
+        raise CliFailure("快麦 CLI 启动失败，请检查服务端程序与权限", "subprocess_start") from exc
     try:
         envelope = json.loads(result.stdout.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
-        raise CustomException(msg="快麦 CLI 输出格式异常，请检查服务端 CLI 版本") from exc
-    if isinstance(envelope, dict) and (result.returncode or envelope.get("ok") is not True):
-        error = envelope.get("error") or {}
-        code = str(error.get("code", "") if isinstance(error, dict) else "").upper()
-        if any(part in code for part in ("TIMEOUT", "NETWORK", "CONNECTION")):
-            raise CustomException(msg="快麦 CLI 网络请求失败，写入结果需回查")
+        if writing and not result.stdout and result.returncode:
+            stderr = result.stderr.decode("utf-8", "replace")
+            if any(line.startswith('业务域 "') and '未配置 URL；请执行: kuaimai-cli config set' in line
+                   for line in stderr.splitlines()):
+                raise CliFailure("快麦 CLI 业务域未配置 URL，请先配置对应业务域", "domain_unconfigured",
+                                 returncode=result.returncode) from exc
+        raise CliFailure("快麦 CLI 输出格式异常，请检查服务端 CLI 版本", "invalid_output",
+                         returncode=result.returncode) from exc
     if not isinstance(envelope, dict) or result.returncode or envelope.get("ok") is not True:
-        raise CustomException(msg="快麦 CLI 调用失败，请检查服务端系统授权、采购域地址与接口权限")
+        response = envelope if isinstance(envelope, dict) else {}
+        details = {k: response[k] for k in ("traceId", "trace_id", "requestId", "httpStatus") if k in response}
+        for field in ("meta", "error"):
+            if isinstance(response.get(field), dict):
+                details.update(response[field])
+        code = str(details.get("code", "")).upper()
+        message, stage = "快麦 CLI 调用失败，请检查服务端系统授权、采购域地址与接口权限", "cli_failure"
+        if code in {"TOKEN_EXPIRED", "ACCESS_TOKEN_EXPIRED", "INVALID_ACCESS_TOKEN", "AUTH_EXPIRED", "NOT_LOGGED_IN"}:
+            message, stage = "快麦 CLI 授权失效，请检查系统账号有效期", "cli_auth"
+        elif any(part in code for part in ("TIMEOUT", "NETWORK", "CONNECTION")):
+            message, stage = "快麦 CLI 网络请求失败，写入结果需回查。", "cli_network"
+        raise CliFailure(message, stage, details, returncode=result.returncode)
     return envelope.get("data") or {}
 
 
 async def status() -> dict[str, bool]:
     data = await _run(["auth", "status"])
     return {"system_logged_in": bool(data.get("system", {}).get("logged_in"))}
+
+
+async def order_domain_configured() -> bool:
+    from urllib.parse import urlsplit
+
+    key = "domains.订单.url"
+    try:
+        data = await _run(["config", "get", key])
+        url = urlsplit(str(data.get(key) or "").strip())
+        return url.scheme in {"http", "https"} and bool(url.hostname)
+    except (CustomException, ValueError, AttributeError):
+        return False
 
 
 async def call(api_id: str, body: dict | list) -> dict[str, Any]:

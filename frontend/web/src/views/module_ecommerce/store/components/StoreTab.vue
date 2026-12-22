@@ -325,6 +325,18 @@ const {
         formatter: (row: StoreTable) => (row.dianxiaomi_enabled ? "已启用" : "—"),
       },
       {
+        prop: "dropship_enabled",
+        label: "自动代发",
+        width: 100,
+        formatter: (row: StoreTable) => (row.dropship_enabled ? "开启" : "关闭"),
+      },
+      {
+        prop: "audit_enabled",
+        label: "自动审单",
+        width: 100,
+        formatter: (row: StoreTable) => (row.audit_enabled ? "开启" : "关闭"),
+      },
+      {
         prop: "tags",
         label: "负责人",
         minWidth: 140,
@@ -410,6 +422,8 @@ const storeDetailItems: import("@/components/display/fa-descriptions/index.vue")
   ];
 
 const formData = ref<StoreForm & { tag_ids?: number[] }>({
+  dropship_enabled: false,
+  audit_enabled: false,
   id: undefined,
   kuaimai_shop_id: undefined,
   store_name: undefined,
@@ -420,6 +434,8 @@ const formData = ref<StoreForm & { tag_ids?: number[] }>({
 });
 
 const initialFormData: StoreForm & { tag_ids?: number[] } = {
+  dropship_enabled: false,
+  audit_enabled: false,
   id: undefined,
   kuaimai_shop_id: undefined,
   store_name: undefined,
@@ -541,6 +557,20 @@ const storeDialogFormItems = computed<FormItem[]>(() => [
     label: "店小秘采集",
     type: "switch",
     span: 24,
+  },
+  {
+    label: "自动代发",
+    key: "dropship_enabled",
+    type: "switch",
+    span: 24,
+    props: { activeText: "开启" },
+  },
+  {
+    label: "自动审单",
+    key: "audit_enabled",
+    type: "switch",
+    span: 24,
+    props: { activeText: "开启" },
   },
   {
     key: "status",

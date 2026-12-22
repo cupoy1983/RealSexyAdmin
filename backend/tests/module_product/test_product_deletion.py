@@ -38,7 +38,7 @@ def test_local_rows_deleted_only_after_remote_deactivation_or_confirmed_deletion
             await db.flush()
             item_id, sys_id = item.id, item.sys_item_id
             db.add(ItemSkuModel(item_id=item_id, sku_outer_id=item.outer_id+"-01", properties_name="默认"))
-            db.add(ItemSellerCatModel(item_id=item_id, seller_cat_cid=1, full_name_path="测试"))
+            db.add(ItemSellerCatModel(item_id=item_id, seller_cat_cid=1))
             db.add(SourceModel(product_id="65432", source_url="https://detail.1688.com/offer/65432.html",
                                sys_item_id=sys_id, outer_id=item.outer_id, sku_links=[]))
             await db.flush()
