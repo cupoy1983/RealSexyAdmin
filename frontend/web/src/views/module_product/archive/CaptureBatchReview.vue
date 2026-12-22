@@ -28,27 +28,84 @@
       </template>
       <ElButton v-if="state === 'ignored'" :disabled="!hasSelection" :loading="busy" @click="apply(undefined, 'restore')">恢复</ElButton>
     </ElSpace>
-    <ElTable v-loading="loading" :data="rows" row-key="id">
+    <ElTable
+      v-loading="loading"
+      class="review-products"
+      :data="rows"
+      row-key="id"
+      :expand-row-keys="expandedId === undefined ? [] : [String(expandedId)]"
+      @row-click="toggleDetails"
+      @expand-change="changeExpanded"
+    >
+      <ElTableColumn type="expand" width="42">
+        <template #default="{ row }">
+          <div v-loading="detailLoading" class="review-details" @click.stop>
+            <ElText v-if="state !== 'ready' && draft?.id === row.id">1688 来源资料</ElText>
+            <ElForm v-if="draft && draft.id === row.id" :disabled="state !== 'ready' || busy" label-width="95px">
+              <ElFormItem label="商品名称"><ElInput v-model="draft.title" maxlength="256" /></ElFormItem>
+              <ElFormItem label="采集类目">
+                <ElSelect v-model="draft.category_code" clearable filterable>
+                  <ElOption v-for="option in categories" :key="option.code" :label="option.name" :value="option.code" />
+                </ElSelect>
+              </ElFormItem>
+              <ElTable :data="draft.skus">
+                <ElTableColumn v-if="state === 'ready'" label="保留" width="58">
+                  <template #default="{ row }"><ElCheckbox v-model="row.checked" :disabled="row.unavailable || row.removed" /></template>
+                </ElTableColumn>
+                <ElTableColumn label="规格图" width="72">
+                  <template #default="{ row }"><ElImage v-if="row.image" :src="row.image" style="width: 44px; height: 44px" fit="contain" referrerpolicy="no-referrer" /></template>
+                </ElTableColumn>
+                <ElTableColumn label="规格" min-width="180">
+                  <template #default="{ row }">
+                    <ElInput v-model="row.name" maxlength="256" :disabled="row.removed" />
+                    <ElText v-if="row.unavailable" type="danger">[无货]</ElText>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="成本价" width="150">
+                  <template #default="{ row }"><ElInputNumber v-model="row.price" :min="0.01" :precision="2" /></template>
+                </ElTableColumn>
+                <ElTableColumn label="重量（kg）" width="150">
+                  <template #default="{ row }"><ElInputNumber v-model="row.weight" :min="0" :precision="4" /></template>
+                </ElTableColumn>
+                <ElTableColumn v-if="state === 'ready'" label="操作" width="80">
+                  <template #default="{ row }">
+                    <ElButton link @click="row.removed = !row.removed; row.checked = false">{{ row.removed ? "恢复" : "移除" }}</ElButton>
+                  </template>
+                </ElTableColumn>
+              </ElTable>
+            </ElForm>
+            <ElSpace v-if="state === 'ready' && draft && draft.id === row.id" class="review-actions">
+              <ElButton :loading="busy" @click="saveDraft(false)">保存修改</ElButton>
+              <ElButton type="primary" :loading="busy" @click="saveDraft(true)">保存到产品库</ElButton>
+            </ElSpace>
+            <ElEmpty v-if="!detailLoading && draft?.id !== row.id" :description="detailError || '暂无采集资料'" :image-size="48" />
+          </div>
+        </template>
+      </ElTableColumn>
       <ElTableColumn width="46">
         <template #default="{ row }">
-          <ElCheckbox :model-value="row.id in selected" @change="choose({ id: row.id, version: row.version }, $event === true)" />
+          <ElCheckbox @click.stop :model-value="row.id in selected" @change="choose({ id: row.id, version: row.version }, $event === true)" />
         </template>
       </ElTableColumn>
       <ElTableColumn label="主图" width="74">
         <template #default="{ row }"><ElImage v-if="row.image" :src="row.image" style="width: 48px; height: 48px" fit="contain" referrerpolicy="no-referrer" /></template>
       </ElTableColumn>
       <ElTableColumn label="商品">
-        <template #default="{ row }"><ElLink :href="row.url" target="_blank" rel="noopener noreferrer">{{ row.title || row.url }}</ElLink></template>
+        <template #default="{ row }"><ElLink @click.stop :href="row.url" target="_blank" rel="noopener noreferrer">{{ row.title || row.url }}</ElLink></template>
       </ElTableColumn>
-      <ElTableColumn prop="category_code" label="类目" />
+      <ElTableColumn label="类目">
+        <template #default="{ row }">
+          {{ row.category_code ? categoryNames.get(row.category_code) || "类目不可用" : "—" }}
+        </template>
+      </ElTableColumn>
       <ElTableColumn prop="sku_count" label="规格数" width="80" />
       <ElTableColumn prop="price" label="价格" width="80" />
       <ElTableColumn prop="weight" label="重量" width="80" />
       <ElTableColumn prop="reason" label="结果" />
       <ElTableColumn label="操作" width="100">
         <template #default="{ row }">
-          <ElButton v-if="state === 'ready'" link @click="edit(row.id)">编辑</ElButton>
-          <RouterLink v-if="state === 'stored'" :to="{ name: 'ProductLibrary' }">产品库</RouterLink>
+          <ElButton v-if="state === 'ready'" link type="danger" :disabled="busy" @click.stop="ignoreRow({ id: row.id, version: row.version })">忽略</ElButton>
+          <RouterLink v-if="state === 'stored'" @click.stop :to="{ name: 'ProductLibrary' }">产品库</RouterLink>
         </template>
       </ElTableColumn>
     </ElTable>
@@ -61,45 +118,6 @@
       <ElTableColumn prop="skipped" label="跳过" />
       <ElTableColumn prop="remaining" label="剩余" />
     </ElTable>
-    <ElDialog v-model="editing" title="编辑待处理商品" width="min(880px, 90vw)" append-to-body>
-      <ElForm v-if="draft" label-width="95px">
-        <ElFormItem label="商品名称"><ElInput v-model="draft.title" maxlength="256" /></ElFormItem>
-        <ElFormItem label="采集类目">
-          <ElSelect v-model="draft.category_code" clearable filterable>
-            <ElOption v-for="option in categories" :key="option.code" :label="option.name" :value="option.code" />
-          </ElSelect>
-        </ElFormItem>
-        <ElTable :data="draft.skus">
-          <ElTableColumn label="保留" width="58">
-            <template #default="{ row }"><ElCheckbox v-model="row.checked" :disabled="row.unavailable || row.removed" /></template>
-          </ElTableColumn>
-          <ElTableColumn label="规格图" width="72">
-            <template #default="{ row }"><ElImage v-if="row.image" :src="row.image" style="width: 44px; height: 44px" fit="contain" referrerpolicy="no-referrer" /></template>
-          </ElTableColumn>
-          <ElTableColumn label="规格" min-width="180">
-            <template #default="{ row }">
-              <ElInput v-model="row.name" maxlength="256" :disabled="row.removed" />
-              <ElText v-if="row.unavailable" type="danger">[无货]</ElText>
-            </template>
-          </ElTableColumn>
-          <ElTableColumn label="成本价" width="150">
-            <template #default="{ row }"><ElInputNumber v-model="row.price" :min="0.01" :precision="2" /></template>
-          </ElTableColumn>
-          <ElTableColumn label="重量（kg）" width="150">
-            <template #default="{ row }"><ElInputNumber v-model="row.weight" :min="0" :precision="4" /></template>
-          </ElTableColumn>
-          <ElTableColumn label="操作" width="80">
-            <template #default="{ row }">
-              <ElButton link @click="row.removed = !row.removed; row.checked = false">{{ row.removed ? "恢复" : "移除" }}</ElButton>
-            </template>
-          </ElTableColumn>
-        </ElTable>
-      </ElForm>
-      <template #footer>
-        <ElButton :loading="busy" @click="saveDraft(false)">保存修改</ElButton>
-        <ElButton type="primary" :loading="busy" @click="saveDraft(true)">保存到产品库</ElButton>
-      </template>
-    </ElDialog>
     <ElDialog v-model="confirming" title="入库预检" width="min(720px, 90vw)" append-to-body>
       <p>可入库 {{ checked?.ready.length ?? 0 }} 件，异常 {{ checked?.failed.length ?? 0 }} 件。</p>
       <ElTable :data="checked?.failed ?? []">
@@ -151,7 +169,11 @@ const busy = ref(false);
 const category = ref("");
 const categories = ref<{ code: string; name: string }[]>([]);
 const imports = ref<ImportTask[]>([]);
-const editing = ref(false);
+const categoryNames = computed(() => new Map(categories.value.map((item) => [item.code, item.name])));
+const expandedId = ref<number>();
+const detailLoading = ref(false);
+const detailError = ref("");
+let detailRequest = 0;
 const draft = ref<(Selection & { title: string; sourceTitle: string; category_code: string; skus: DraftSku[] })>();
 const checked = ref<Check>();
 const confirming = ref(false);
@@ -168,6 +190,7 @@ function query(next: number, size: number) {
 }
 
 async function load() {
+  closeDetails();
   loading.value = true;
   try {
     const result = await call<{ rows: Row[]; total: number }>("/batch/reviews", query(page.value, 20));
@@ -233,8 +256,61 @@ async function apply(patch?: Patch, action?: string) {
   }
 }
 
-async function edit(id: number) {
-  const row = await call<Review>(`/batch/review/${id}`);
+function closeDetails() {
+  detailRequest++;
+  expandedId.value = undefined;
+  draft.value = undefined;
+  detailError.value = "";
+  detailLoading.value = false;
+}
+
+function toggleDetails(row: { id: number }, _column: unknown, event: MouseEvent) {
+  if ((event.target as Element | null)?.closest(".el-table__expand-icon, button, a, label, input")) return;
+  if (expandedId.value === row.id) closeDetails();
+  else void openDetails(row.id);
+}
+
+function changeExpanded(row: { id: number }, expandedRows: { id: number }[] | boolean) {
+  const expanded = Array.isArray(expandedRows) ? expandedRows.some((item) => item.id === row.id) : expandedRows;
+  if (expanded) {
+    if (expandedId.value !== row.id) void openDetails(row.id);
+  } else if (expandedId.value === row.id) closeDetails();
+}
+
+async function ignoreRow(row: { id: number; version: number }) {
+  busy.value = true;
+  try {
+    const result = await call<{ succeeded: number; failed: { reason: string }[] }>("/batch/review/edit", {
+      items: [{ id: row.id, version: row.version }], action: "ignore",
+    });
+    if (result.succeeded) {
+      delete selected.value[row.id];
+      if (rows.value.length === 1 && page.value > 1) page.value--;
+      ElMessage.success("已忽略，可在「已忽略」中恢复");
+      await load();
+    } else {
+      ElMessage.warning(result.failed[0]?.reason || "忽略失败");
+    }
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function openDetails(id: number) {
+  closeDetails();
+  expandedId.value = id;
+  detailLoading.value = true;
+  const current = detailRequest;
+  let row: Review;
+  try {
+    row = await call<Review>(`/batch/review/${id}`);
+  } catch {
+    if (current === detailRequest) detailError.value = "读取采集资料失败";
+    return;
+  } finally {
+    if (current === detailRequest) detailLoading.value = false;
+  }
+  if (current !== detailRequest) return;
   const result = row.result;
   if (!result) return;
   const variants = result.sku?.variants?.length ? result.sku.variants : [{ available_quantity_raw: result.available_quantity_raw }];
@@ -257,11 +333,10 @@ async function edit(id: number) {
       };
     }),
   };
-  editing.value = true;
 }
 
 async function saveDraft(store: boolean) {
-  if (!draft.value) return;
+  if (state.value !== "ready" || !draft.value) return;
   const { id, version, title, sourceTitle, category_code, skus } = draft.value;
   const checkedRows = skus.some((row) => row.checked && !row.removed);
   const sku_edits = Object.fromEntries(skus.map((row) => [row.key, {
@@ -279,7 +354,8 @@ async function saveDraft(store: boolean) {
       ElMessage.warning(updated.failed[0]?.reason || "无法暂存修改");
       return;
     }
-    editing.value = false;
+    closeDetails();
+    if (id in selected.value) selected.value[id] = { id, version: version + 1 };
     if (store) await preflight([{ id, version: version + 1 }]);
     else await load();
   } finally {
@@ -329,7 +405,10 @@ async function readImports() {
 
 watch(visible, async (open) => {
   clearInterval(refreshTimer);
-  if (!open) return;
+  if (!open) {
+    closeDetails();
+    return;
+  }
   batch.value = props.batchId;
   state.value = "ready";
   categories.value = await call("/pool/categories");
@@ -338,3 +417,19 @@ watch(visible, async (open) => {
 });
 onUnmounted(() => clearInterval(refreshTimer));
 </script>
+
+
+<style scoped>
+.review-products :deep(.el-table__row) {
+  cursor: pointer;
+}
+
+.review-details {
+  min-height: 64px;
+  padding: 14px 18px;
+}
+
+.review-actions {
+  margin-top: 12px;
+}
+</style>
