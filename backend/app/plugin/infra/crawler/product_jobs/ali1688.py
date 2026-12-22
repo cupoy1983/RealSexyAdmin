@@ -136,16 +136,105 @@ async def read_product_data(page):
     return raw
 
 
+SHOP_LIST_PATH = "/h5/mtop.alibaba.alisite.cbu.server.moduleasyncservice/1.0/"
+SHOP_TOTAL = re.compile(r"共\s*(\d+)\s*件相关产品")
+SHOP_NEXT = re.compile(r"^(下一页|下页)\s*[>›»]?$")
+
+
+def shop_response_products(body):
+    """Parse only the public product list from the shop page's own response."""
+    if len(body) > 2_000_000:
+        return None
+    body = body.strip()
+    if not body.startswith("{"):
+        wrapper = re.fullmatch(r"[\w.$]+\s*\(\s*(\{.*\})\s*\)\s*;?", body, re.S)
+        if not wrapper:
+            return None
+        body = wrapper[1]
+    try:
+        rows = json.loads(body)["data"]["content"]["offerList"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    products = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        offer_id = str(row.get("id", ""))
+        if not re.fullmatch(r"[1-9][0-9]{0,19}", offer_id) or not isinstance(row.get("subject"), str):
+            continue
+        images = row.get("offerImages")
+        if isinstance(images, str):
+            image = images.split(",")[0]
+        elif isinstance(images, list) and images:
+            first_image = images[0]
+            image = first_image.get("imageURI") if isinstance(first_image, dict) else first_image
+        else:
+            image = None
+        if not isinstance(image, str):
+            image = None
+        elif image.startswith("//"):
+            image = "https:" + image
+        elif image.startswith(("img/ibank/", "/img/ibank/")):
+            image = "https://cbu01.alicdn.com/" + image.lstrip("/")
+        if image and urlsplit(image).scheme != "https":
+            image = None
+        price = money(row.get("offerPrice"))
+        products.append({
+            "url": f"https://detail.1688.com/offer/{offer_id}.html",
+            "title": row["subject"],
+            "image": image,
+            "price": float(price) if price is not None else None,
+        })
+    return products
+
+
+class ShopListResponses:
+    def __init__(self):
+        self.pending = asyncio.Queue(maxsize=32)
+
+    def observe(self, response):
+        url = urlsplit(response.url)
+        if (url.scheme == "https" and url.hostname == "h5api.m.1688.com"
+                and url.path == SHOP_LIST_PATH and response.ok and not self.pending.full()):
+            self.pending.put_nowait(response)
+
+    async def read(self, seen, timeout=12):
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    response = await self.pending.get()
+                    try:
+                        rows = shop_response_products(await response.text())
+                    except Exception:
+                        continue
+                    if rows is not None and any(row["url"] not in seen for row in rows):
+                        return rows
+        except TimeoutError:
+            return None
+
+
 async def discover_shop(page, request, site):
-    """Read the listing exposed by the store and report an incomplete traversal."""
     initial_host = urlsplit(request["url"]).hostname
     if urlsplit(page.url).hostname != initial_host:
         raise CollectionFailure("failed", "unsupported_page")
+    responses = ShopListResponses()
+    page.on("response", responses.observe)
+    try:
+        return await read_shop_pages(page, request, site, initial_host, responses)
+    finally:
+        page.remove_listener("response", responses.observe)
+
+
+async def read_shop_pages(page, request, site, initial_host, responses):
     catalogs = page.get_by_text(re.compile(r"^(全部商品|全部产品|供应产品|产品列表)$"))
     if await catalogs.count() and await catalogs.first.is_visible():
         await catalogs.first.click(timeout=10000)
     products = {}
     complete = False
+    structured = False
+    displayed_total = None
     for pages in range(1, 501):
         if urlsplit(page.url).hostname != initial_host:
             break
@@ -154,44 +243,67 @@ async def discover_shop(page, request, site):
             raise CollectionFailure("needs_login","login_required")
         if access["state"] in {"verification_required","access_denied"}:
             raise CollectionFailure("needs_verification","challenge")
-        try:
-            await page.locator('a[href*="/offer/"]').first.wait_for(state="attached", timeout=10000)
-        except Exception:
-            break
-        rows = await page.locator('a[href*="/offer/"]').evaluate_all(r"""links => links.map(link => {
-            const card = link.closest('[data-offer-id], [data-offerid], li, article');
-            const priceText = card?.querySelector('[class*="price"]')?.innerText || '';
-            const numeric = priceText.replace(/,/g, '').match(/\d+(?:\.\d+)?/);
-            return {
-                href: link.href, title: link.getAttribute('title') ||
-                    link.querySelector('img')?.alt || link.innerText.trim(),
-                image: link.querySelector('img')?.currentSrc || '',
-                price: numeric ? Number(numeric[0]) : null,
-                category: card?.getAttribute('data-category') || undefined,
-            };
-        })""")
         previous_count = len(products)
-        for row in rows:
-            target = urlsplit(row["href"])
-            match = re.fullmatch(r"/offer/([1-9][0-9]{0,19})\.html", target.path)
-            if match and target.hostname in {initial_host, "detail.1688.com", "m.1688.com"}:
-                url = f"https://detail.1688.com/offer/{match[1]}.html"
-                products.setdefault(url, {
-                    "url":url, "title":row["title"], "image":row["image"],
-                    "price":row.get("price"), "category":row.get("category")
-                })
+        rows = []
+        # The current 1688 shop list renders cards without offer anchors.
+        # Consume its normal response after clicking the shop tab or the next-page control.
+        if structured or urlsplit(page.url).path.rstrip("/") == "/page/offerlist.htm":
+            structured_rows = await responses.read(products, timeout=12 if not structured else 20)
+            if structured_rows is not None:
+                structured = True
+                products.update((row["url"], row) for row in structured_rows)
+                if displayed_total is None:
+                    match = SHOP_TOTAL.search(await page.locator("body").inner_text(timeout=5000))
+                    displayed_total = int(match[1]) if match else None
+            elif structured:
+                break
+        if not structured:
+            try:
+                await page.locator('a[href*="/offer/"]').first.wait_for(state="attached", timeout=10000)
+            except Exception:
+                break
+            rows = await page.locator('a[href*="/offer/"]').evaluate_all(r"""links => links.map(link => {
+                const card = link.closest('[data-offer-id], [data-offerid], li, article');
+                const priceText = card?.querySelector('[class*="price"]')?.innerText || '';
+                const numeric = priceText.replace(/,/g, '').match(/\d+(?:\.\d+)?/);
+                return {
+                    href: link.href, title: link.getAttribute('title') ||
+                        link.querySelector('img')?.alt || link.innerText.trim(),
+                    image: link.querySelector('img')?.currentSrc || '',
+                    price: numeric ? Number(numeric[0]) : null,
+                    category: card?.getAttribute('data-category') || undefined,
+                };
+            })""")
+            for row in rows:
+                target = urlsplit(row["href"])
+                match = re.fullmatch(r"/offer/([1-9][0-9]{0,19})\.html", target.path)
+                if match and target.hostname in {initial_host, "detail.1688.com", "m.1688.com"}:
+                    url = f"https://detail.1688.com/offer/{match[1]}.html"
+                    products.setdefault(url, {
+                        "url":url, "title":row["title"], "image":row["image"],
+                        "price":row.get("price"), "category":row.get("category")
+                    })
         if progress := request.get("shop_progress"):
             progress(pages,len(products))
         if len(products) == previous_count:
             break
-        next_page = page.get_by_text(re.compile(r"^(下一页|下页)$")).first
+        if displayed_total is not None and len(products) >= displayed_total:
+            complete = len(products) == displayed_total
+            break
+        next_page = page.get_by_role("button", name=SHOP_NEXT).first
+        if not await next_page.count():
+            next_page = page.get_by_text(SHOP_NEXT).first
         if not await next_page.is_visible() or not await next_page.is_enabled() or await next_page.get_attribute("aria-disabled") == "true":
-            complete = bool(await page.get_by_text(re.compile(r"共[ ]*\d+[ ]*页")).count() or await next_page.count())
+            complete = displayed_total is None and bool(
+                await page.get_by_text(re.compile(r"共[ ]*\d+[ ]*页")).count() or await next_page.count()
+            )
             break
         await asyncio.sleep(request["shop_interval"])
         previous_links = [row["href"] for row in rows]
         try:
             await next_page.click(timeout=10000)
+            if structured:
+                continue
             await page.wait_for_function("""prior => {
                 const links = [...document.querySelectorAll('a[href*="/offer/"]')].map(a => a.href);
                 return links.length && links.some(url => !prior.includes(url));
@@ -200,7 +312,7 @@ async def discover_shop(page, request, site):
             break
     if not products:
         raise CollectionFailure("failed", "unsupported_page")
-    return {"products": list(products.values()), "pages": pages, "complete": complete}
+    return {"products": list(products.values()), "pages": pages, "complete": complete, "displayed_total": displayed_total}
 
 
 async def collect(request, job_id, *, auth_dir, config_path, diagnostics_dir, executable, gate):

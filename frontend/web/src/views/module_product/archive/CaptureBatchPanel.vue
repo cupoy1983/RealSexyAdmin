@@ -204,7 +204,7 @@ async function readDiscovery() {
     state: string;
     error_code?: string;
     progress?: { pages: number; products: number };
-    result?: { products: Candidate[]; complete: boolean };
+    result?: { products: Candidate[]; complete: boolean; displayed_total?: number | null };
   }>(`/discover/${id}`);
   if (job.state === "running" || job.state === "queued") {
     if (job.progress) message.value = `已读取 ${job.progress.pages} 页，找到 ${job.progress.products} 件商品`;
@@ -214,8 +214,10 @@ async function readDiscovery() {
     const filtered = await call<Preview>("/preview", { links: job.result.products.map((p) => p.url).join("\n") });
     const allowed = new Set(filtered.urls);
     candidates.value = job.result.products.filter((p) => allowed.has(p.url)).map((p) => ({ ...p, state: filtered.states[p.url] }));
-    message.value = `已找到 ${job.result.products.length} 件，可选 ${candidates.value.length} 件` +
-      (job.result.complete ? "" : "。店铺清单尚未确认完整");
+    const { products, complete, displayed_total } = job.result;
+    const totalText = displayed_total == null ? "" : `，店铺显示 ${displayed_total} 件`;
+    message.value = `已找到 ${products.length} 件${totalText}，可选 ${candidates.value.length} 件` +
+      (complete ? "" : "。店铺清单尚未确认完整");
   } else {
     message.value = `店铺链接获取失败（${job.error_code ?? job.state}）`;
   }

@@ -110,6 +110,15 @@ async def test_store_listing_uses_pages_without_visiting_product_details(monkeyp
             kind = "next" if "下一页" in pattern.pattern else ("count" if "共" in pattern.pattern else "catalog")
             return Locator(self, kind)
 
+        def get_by_role(self, _role, name):
+            return self.get_by_text(name)
+
+        def on(self, _event, _callback):
+            pass
+
+        def remove_listener(self, _event, _callback):
+            pass
+
         def locator(self, _selector):
             return Locator(self, "links")
 
@@ -147,3 +156,28 @@ def test_manual_retry_only_requeues_requested_failure(tmp_path):
     batches.control("owner","retry",batch_id,failed[1]["id"])
     items = batches.items("owner",batch_id,1,20)["rows"]
     assert [row["state"] for row in items] == ["failed","queued"]
+
+@pytest.mark.parametrize("jsonp", [False, True])
+def test_shop_response_product_ids_and_metadata(jsonp):
+    import json
+    from app.plugin.infra.crawler.product_jobs.ali1688 import shop_response_products
+
+    response = json.dumps({"data": {"content": {"offerList": [
+        {"id": "123456", "subject": "Fixture", "offerPrice": "19.90", "offerImages": ["//img.alicdn.com/fixture.png"]},
+        {"id": "234567", "subject": "Card", "offerImages": [{"imageURI": "img/ibank/sample.jpg"}]},
+        {"id": "javascript:alert(1)", "subject": "Invalid"},
+    ]}}})
+    if jsonp:
+        response = f"mtopjsonp7({response});"
+    assert shop_response_products(response) == [{
+        "url": "https://detail.1688.com/offer/123456.html",
+        "title": "Fixture",
+        "price": 19.9,
+        "image": "https://img.alicdn.com/fixture.png",
+    }, {
+        "url": "https://detail.1688.com/offer/234567.html",
+        "title": "Card",
+        "price": None,
+        "image": "https://cbu01.alicdn.com/img/ibank/sample.jpg",
+    }]
+    assert shop_response_products('{"data":{"offerModuleList":[]}}') is None
