@@ -3,7 +3,7 @@
   <ElDialog
     :model-value="modelValue"
     title="1688 采集会话"
-    width="min(680px, 94vw)"
+    width="clamp(min(800px, 94vw), 50vw, 94vw)"
     :close-on-click-modal="false"
     append-to-body
     @update:model-value="close"
