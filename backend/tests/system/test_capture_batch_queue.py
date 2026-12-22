@@ -181,3 +181,54 @@ def test_shop_response_product_ids_and_metadata(jsonp):
         "image": "https://cbu01.alicdn.com/img/ibank/sample.jpg",
     }]
     assert shop_response_products('{"data":{"offerModuleList":[]}}') is None
+
+
+@pytest.mark.asyncio
+async def test_shop_discovery_waits_for_delayed_catalog_and_list_before_url_changes(monkeypatch):
+    from app.plugin.infra.crawler.product_jobs import ali1688
+
+    class Catalog:
+        first = property(lambda self: self)
+        visible = False
+        clicked = False
+
+        async def is_visible(self):
+            return self.visible
+
+        async def wait_for(self, *, state, timeout):
+            assert state == "visible" and timeout > 0
+            self.visible = True
+
+        async def click(self, *, timeout):
+            assert self.visible
+            self.clicked = True
+
+    class EmptyLinks:
+        async def count(self):
+            return 0
+
+    class Body:
+        async def inner_text(self, *, timeout):
+            return "共 1 件相关产品"
+
+    class Page:
+        url = "https://fixture.1688.com/"
+
+        def get_by_text(self, _pattern):
+            return catalog
+
+        def locator(self, selector):
+            return Body() if selector == "body" else EmptyLinks()
+
+    class Responses:
+        async def read(self, seen, *, timeout):
+            assert catalog.clicked and not seen
+            return [{"url": "https://detail.1688.com/offer/123.html"}]
+
+    async def access(*_args, **_kwargs):
+        return {"state": "valid"}
+
+    catalog = Catalog()
+    monkeypatch.setattr(ali1688, "inspect_access", access)
+    result = await ali1688.read_shop_pages(Page(), {}, {}, "fixture.1688.com", Responses())
+    assert catalog.clicked and result["complete"] and result["displayed_total"] == 1

@@ -9,6 +9,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
 from ..auth_session import AuthSessionStore
 from ..access_signals import inspect_access, classify_access
 from ..engine import BrowserJobOptions, run_browser_job
@@ -139,6 +141,8 @@ async def read_product_data(page):
 SHOP_LIST_PATH = "/h5/mtop.alibaba.alisite.cbu.server.moduleasyncservice/1.0/"
 SHOP_TOTAL = re.compile(r"共\s*(\d+)\s*件相关产品")
 SHOP_NEXT = re.compile(r"^(下一页|下页)\s*[>›»]?$")
+SHOP_CATALOG = re.compile(r"^(全部商品|全部产品|供应产品|产品列表)$")
+SHOP_OFFER_LINKS = 'a[href*="/offer/"]'
 
 
 def shop_response_products(body):
@@ -228,9 +232,17 @@ async def discover_shop(page, request, site):
 
 
 async def read_shop_pages(page, request, site, initial_host, responses):
-    catalogs = page.get_by_text(re.compile(r"^(全部商品|全部产品|供应产品|产品列表)$"))
-    if await catalogs.count() and await catalogs.first.is_visible():
-        await catalogs.first.click(timeout=10000)
+    catalog = page.get_by_text(SHOP_CATALOG).first
+    offer_links = page.locator(SHOP_OFFER_LINKS)
+    opened_catalog = False
+    if not await catalog.is_visible() and not await offer_links.count():
+        try:
+            await catalog.wait_for(state="visible", timeout=15000)
+        except PlaywrightTimeoutError:
+            pass
+    if await catalog.is_visible():
+        await catalog.click(timeout=10000)
+        opened_catalog = True
     products = {}
     complete = False
     structured = False
@@ -247,8 +259,9 @@ async def read_shop_pages(page, request, site, initial_host, responses):
         rows = []
         # The current 1688 shop list renders cards without offer anchors.
         # Consume its normal response after clicking the shop tab or the next-page control.
-        if structured or urlsplit(page.url).path.rstrip("/") == "/page/offerlist.htm":
-            structured_rows = await responses.read(products, timeout=12 if not structured else 20)
+        catalog_page = urlsplit(page.url).path.rstrip("/") == "/page/offerlist.htm"
+        if structured or catalog_page or (opened_catalog and not await offer_links.count()):
+            structured_rows = await responses.read(products, timeout=20)
             if structured_rows is not None:
                 structured = True
                 products.update((row["url"], row) for row in structured_rows)
@@ -393,7 +406,12 @@ async def collect(request, job_id, *, auth_dir, config_path, diagnostics_dir, ex
         if any(text in body for text in ['该商品不存在','商品已下架','您访问的页面不存在']):
             raise CollectionFailure('failed','unsupported_page',await capture(page,diagnostics_dir,'unsupported_page'))
         if request.get("shop_discovery"):
-            return await discover_shop(page, request, site)
+            try:
+                return await discover_shop(page, request, site)
+            except CollectionFailure as error:
+                if not error.diagnostic:
+                    error.diagnostic = await capture(page, diagnostics_dir, error.reason)
+                raise
         try:
             result = normalize(raw, request, page.url)
             try:
