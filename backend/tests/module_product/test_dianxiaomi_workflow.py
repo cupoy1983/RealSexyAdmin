@@ -2374,6 +2374,7 @@ async def test_editor_never_saves_with_unreplaced_main_images(monkeypatch, condi
     form = dx.ListingForm(page)
     form.verify_identity = AsyncMock()
     form.fill = AsyncMock(return_value=({}, {}))
+    form.fill_size = AsyncMock()
     form.expand_gallery = AsyncMock()
     form.wait_for_late_gallery_previews = AsyncMock(return_value=condition == "late")
     if condition in ("late", "missing"):
@@ -2400,6 +2401,7 @@ async def test_editor_never_saves_with_unreplaced_main_images(monkeypatch, condi
 
     if condition in ("ready", "late"):
         await pages._save_editor(FIRST, ALI, listing, "draft-1")
+        form.fill_size.assert_awaited_once_with(listing.variants)
         form.save_with_dimensions.assert_awaited_once_with(dx.PENDING_BUTTON)
     else:
         with pytest.raises(dx.ListingIncomplete) as failure:

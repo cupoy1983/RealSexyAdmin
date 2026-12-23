@@ -344,6 +344,8 @@ class AliexpressPendingPages(DianxiaomiPages):
                     category = (await selection.inner_text(timeout=2000)).strip()
             if category:
                 self.categories[source_url, shop] = category
+            self.mark_editor_stage("保存前核对规格 Size")
+            await form.attempt(SIZE_LABEL, form.fill_size, listing.variants)
             try:
                 self.mark_editor_stage("提交保存并等待响应")
                 await form.save_with_dimensions(PENDING_BUTTON)
@@ -875,7 +877,6 @@ class ListingForm:
                 await self.fill_variants(listing.variants, listing.shipping_origin, sku_images)
             else:
                 await self.attempt("规格", self.fill_variants, listing.variants, listing.shipping_origin, sku_images)
-        await self.attempt(SIZE_LABEL, self.fill_size, listing.variants)
         self.report_stage("填写物流与详情图")
         await self.attempt("物流属性", self.bulk_logistics)
         if listing.description is not None or listing.localized_images:
@@ -896,10 +897,24 @@ class ListingForm:
     async def fill_size(self, variants):
         field = self.field(SIZE_LABEL)
         if not await field.count():
-            return
+            attributes = self.field("产品属性")
+            expand = attributes.get_by_text(re.compile(r"^\s*[+＋]?\s*展开\s*$")).filter(visible=True)
+            expand_count = await expand.count()
+            if not expand_count:
+                return
+            if expand_count != 1:
+                raise ListingIncomplete(ListingIssue(field=SIZE_LABEL, message="无法唯一定位产品属性的展开按钮"))
+            await expand.click()
+            collapse = attributes.get_by_text(re.compile(r"^\s*[-－−]?\s*收起\s*$")).filter(visible=True)
+            try:
+                await field.or_(collapse).first.wait_for(state="visible", timeout=5000)
+            except BrowserTimeout as exc:
+                raise ListingIncomplete(ListingIssue(field=SIZE_LABEL, message="点击展开后未确认产品属性已展开")) from exc
+            if not await field.count():
+                return
         control = field.locator('input[type="text"]:visible, input:not([type]):visible, textarea:visible')
         if await control.count() != 1:
-            return
+            raise ListingIncomplete(ListingIssue(field=SIZE_LABEL, message="未能唯一定位规格文本框"))
         current = await control.input_value()
         if not SIZE_HAN.search(current):
             return
