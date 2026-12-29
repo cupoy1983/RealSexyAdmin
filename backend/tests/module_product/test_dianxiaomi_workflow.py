@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 
@@ -1364,6 +1365,47 @@ async def test_repair_preserves_skus_and_first_valid_fields(monkeypatch, retry):
         assert any(i.get("sku") == "TEST-02" for i in batch["issues"])
         assert "OA 校验" in str(notify.await_args) and "跳过名称" in str(notify.await_args)
         assert "坐标" in str(notify.await_args) and "图2" in str(notify.await_args)
+
+
+@pytest.mark.parametrize("responses,expected,problem", [
+    ([{"leaf_id": "201202902"}], "201202902", None),
+    ([{"leaf_id": None, "reason": "no_match"}], None, "候选末级类目不符"),
+    ([{"leaf_id": None, "reason": "insufficient_info"}], None, "商品资料不足"),
+    ([{"leaf_id": "999999999"}, {"leaf_id": "200001518"}], "200001518", None),
+    ([{}, {"leaf_id": "999999999"}], None, "不在本次候选中"),
+    ([{"leaf_id": "201202902", "reason": "no_match"}, {"leaf_id": "200001518"}], "200001518", None),
+])
+async def test_category_choice_only_accepts_candidates_and_records_local_replies(
+    monkeypatch, tmp_path, responses, expected, problem,
+):
+    svc = listing_service
+    monkeypatch.setattr(svc, "settings", SimpleNamespace(
+        OPENAI_BASE_URL="https://example.org", OPENAI_MODEL="test", OPENAI_API_KEY="fixture",
+    ))
+    request = AsyncMock(side_effect=[_ai_response(response) for response in responses])
+    client = MagicMock()
+    client.__aenter__.return_value.chat.completions.create = request
+    monkeypatch.setattr(svc, "AsyncOpenAI", lambda **kwargs: client)
+    choices = [{"leaf_id": "201202902", "path": "肛塞"}, {"leaf_id": "200001518", "path": "后庭玩具"}]
+    token = svc._diagnostic_folder.set(tmp_path)
+    try:
+        if problem:
+            with pytest.raises(svc.CategoryChoiceError) as error:
+                await svc.english_content("样品", [], [], category_choices=choices)
+            assert problem in error.value.msg
+        else:
+            result = await svc.english_content("样品", [], [], category_choices=choices)
+            assert result["leaf_id"] == expected
+    finally:
+        svc._diagnostic_folder.reset(token)
+
+    assert request.await_count == len(responses)
+    for attempt, reply in enumerate(responses, 1):
+        evidence = json.loads((tmp_path / f"category-response-{attempt}.json").read_text(encoding="utf-8"))
+        assert json.loads(evidence["content"]) == reply
+    if len(responses) == 2:
+        instruction = request.await_args.kwargs["messages"][-1]["content"]
+        assert "listed ID" in instruction and "text region" not in instruction
 
 
 def test_duplicate_image_indices_and_variant_count_do_not_shift_data():
@@ -2992,3 +3034,94 @@ async def test_required_size_does_not_guess_or_partially_replace():
         english_size("均码,未知规格", [])
     with pytest.raises(ListingIncomplete):
         english_size("同名", [SimpleNamespace(source_name="同名", name=name) for name in ("A", "B")])
+
+
+def test_mapped_sku_identity_prefers_source_id_and_survives_library_rename():
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import match_mapped_variants
+    from app.plugin.module_product.dianxiaomi_workflow import ListingVariant
+
+    chosen = [
+        ListingVariant(sku_code="KEEP-A", source_sku_id="1688-001", source_name="旧名A", name="New A", package={}),
+        ListingVariant(sku_code="KEEP-B", source_name="原始名称（蓝）", name="New B", package={}),
+    ]
+    rows = [
+        {"names": ["New B", "旧名A"], "source_sku_id": "1688-999"},
+        {"names": ["原始名称 (蓝)"]},
+        {"names": ["店小秘中的另一名称"], "source_sku_id": "1688-001"},
+    ]
+    assert match_mapped_variants(rows, chosen) == [2, 1]
+
+
+def test_mapped_sku_identity_refuses_ambiguous_source_names():
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import match_mapped_variants
+    from app.plugin.module_product.dianxiaomi_workflow import ListingIncomplete, ListingVariant
+
+    chosen = ListingVariant(sku_code="KEEP", source_name="重复规格", name="Renamed", package={})
+    with pytest.raises(ListingIncomplete) as exc:
+        match_mapped_variants([{"names": ["重复规格"]}, {"names": ["重复规格"]}], [chosen])
+    assert exc.value.issues[0].sku == "KEEP"
+
+
+def test_category_history_requires_owner_specific_revision_and_definitive_reason(tmp_path):
+    queue = ClaimQueue(tmp_path / "dx.sqlite")
+    reason = "AI 候选选类失败，未自动选类：商品用途与已配置的候选末级类目不符，请核对商品库类目或平台映射"
+    with queue.connection() as db:
+        for n, owner, reference, message in [
+            (1, "team", {"product_id": 21, "revision": 0}, reason),
+            (2, "team", None, reason),
+            (3, "team", {"product_id": 22, "revision": 0}, "AI 候选选类失败"),
+            (4, "other", {"product_id": 23, "revision": 0}, reason),
+            (5, "team", {"product_id": 21, "revision": 1}, reason),
+        ]:
+            payload = {"listings": {"fixture": {
+                "category_mismatch": reference,
+                "issues": [{"field": "平台类目", "message": message}],
+            }}}
+            db.execute("""INSERT INTO jobs (id, owner, idem, fingerprint, request, state, created, updated)
+                          VALUES (?, ?, ?, 'fixture', ?, 'succeeded', 0, 0)""",
+                       (str(n), owner, str(n), json.dumps(payload)))
+    assert queue.category_history("team", 0) == {"items": [{"product_id": 21, "revision": 1}], "next_after": None}
+    assert queue.category_history("team", 21) == {"items": [], "next_after": None}
+
+
+@pytest.mark.parametrize("reason_code", ["no_match", "insufficient_info", None])
+async def test_only_definitive_category_failure_carries_library_provenance(monkeypatch, reason_code):
+    failure = listing_service.CategoryChoiceError("测试选类原因", reason_code=reason_code)
+    monkeypatch.setattr(listing_service, "english_content", AsyncMock(side_effect=failure))
+    source = {"product_id": 9, "revision": 2}
+    archive = {"category_choices": [{"leaf_id": "1"}, {"leaf_id": "2"}], "category_review_source": source}
+    ready = {FIRST: (("样品", [], [], None, None), [], archive)}
+    result = (await listing_service.render_batch({FIRST: (9, True)}, (ready, {})))[FIRST]
+    assert result["issues"][0]["field"] == "平台类目"
+    assert result.get("category_mismatch") == (source if reason_code == "no_match" else None)
+
+
+@pytest.mark.parametrize("original_in_code", [True, False])
+def test_mapped_aliexpress_colors_use_original_specification(original_in_code):
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import match_mapped_variants
+    from app.plugin.module_product.dianxiaomi_workflow import ListingVariant
+
+    chosen = [
+        ListingVariant(sku_code="KEEP-BLACK", source_sku_id="101", source_name="黑色", name="Dark", package={}),
+        ListingVariant(sku_code="KEEP-RED", source_spec_id="spec-red", source_name="红色", name="Bright", package={}),
+    ]
+    rows = [
+        {"names": ["酒红色（Wine red）"]},
+        {"names": ["红色（Red）"], "code": "红色" if original_in_code else ""},
+        {"names": ["黑色（black）"], "code": "黑色" if original_in_code else ""},
+    ]
+    assert match_mapped_variants(rows, chosen) == [2, 1]
+
+
+async def test_mapped_skus_require_the_code_for_each_row_before_save():
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import ListingForm
+    from app.plugin.module_product.dianxiaomi_workflow import ListingIncomplete
+
+    form = ListingForm(MagicMock())
+    rows = MagicMock()
+    form.mapped_sku_codes = (rows, ["KEEP-A", "KEEP-B"])
+    codes = rows.locator.return_value
+    codes.evaluate_all = AsyncMock(side_effect=[["KEEP-A", "KEEP-B"], ["KEEP-B", "KEEP-A"]])
+    await form.verify_mapped_sku_codes()
+    with pytest.raises(ListingIncomplete):
+        await form.verify_mapped_sku_codes()

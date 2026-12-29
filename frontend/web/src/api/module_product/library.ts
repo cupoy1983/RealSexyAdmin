@@ -20,6 +20,15 @@ export interface LibraryProduct {
   linked: boolean;
   code_sync_status: "not_linked" | "pending" | "failed" | "synced";
   code_sync_error: string | null;
+  category_abnormal: boolean;
+  category_reviewed: boolean;
+  category_review_reason: string | null;
+  category_review_resolution: string | null;
+}
+
+export interface CategoryReviewResult {
+  status: "reviewed" | "abnormal" | "unresolved" | "skipped";
+  reason: string;
 }
 
 export interface LibraryVariant {
@@ -43,7 +52,7 @@ const LibraryAPI = {
   categories() {
     return request<ApiResponse<LibraryCategory[]>>({ url: `${path}/categories`, method: "get" });
   },
-  list(params: { keyword: string; category_id?: number; page: number; page_size: number }) {
+  list(params: { keyword: string; category_id?: number; page: number; page_size: number; abnormal_only?: boolean }) {
     return request<ApiResponse<{ items: LibraryProduct[]; total: number }>>({
       url: `${path}/products`,
       method: "get",
@@ -58,6 +67,23 @@ const LibraryAPI = {
       url: `${path}/products/${id}`,
       method: "put",
       data,
+    });
+  },
+  reviewCategory(id: number) {
+    return request<ApiResponse<CategoryReviewResult>>({
+      url: `${path}/products/${id}/category-review`,
+      method: "post",
+      timeout: 160000,
+    });
+  },
+  confirmCategory(id: number) {
+    return request<ApiResponse<void>>({ url: `${path}/products/${id}/category-review/confirm`, method: "post" });
+  },
+  backfillCategoryReviews(after: number) {
+    return request<ApiResponse<{ marked: number; next_after: number | null }>>({
+      url: `${path}/category-review/backfill`,
+      method: "post",
+      params: { after },
     });
   },
   syncCodes(id: number) {

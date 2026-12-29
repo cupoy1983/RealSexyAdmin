@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.exceptions import CustomException
 from app.plugin.module_product.archive.model import ItemModel
 from app.plugin.module_product.archive.schema import ItemCreateSchema
-from app.plugin.module_product.capture.pool_model import CapturedProduct, CapturedSku
+from app.plugin.module_product.capture.pool_model import CapturedProduct, CapturedSku, ProductCategoryReview
 from app.plugin.module_product.capture.pool_service import (
     capture_image as _image,
 )
@@ -21,6 +21,7 @@ from app.plugin.module_product.capture.pool_service import (
 )
 from app.plugin.module_product.mapping.model import SourceModel
 
+from .category_review import resolve
 from .identity import claim_codes, sku_cost
 
 
@@ -76,7 +77,7 @@ def _variant_view(snapshot, variant):
     }
 
 
-def _summary(row, linked):
+def _summary(row, linked, review):
     pics = row.snapshot.get("images") or []
     return {
         **product_data(row),
@@ -86,11 +87,19 @@ def _summary(row, linked):
         "linked": linked,
         "code_sync_status": row.code_sync_status,
         "code_sync_error": row.code_sync_error,
+        "category_abnormal": bool(review and review.state == "abnormal"),
+        "category_reviewed": bool(review and review.review_complete),
+        "category_review_reason": review.reason if review else None,
+        "category_review_resolution": review.resolution if review else None,
     }
 
 
-async def list_products(db, *, keyword, category_id, page, page_size):
+async def list_products(db, *, keyword, category_id, page, page_size, abnormal_only=False):
     filters = [CapturedProduct.is_deleted.is_(False)]
+    if abnormal_only:
+        filters.append(select(ProductCategoryReview.product_id).where(
+            ProductCategoryReview.product_id == CapturedProduct.id, ProductCategoryReview.state == "abnormal",
+        ).exists())
     if keyword:
         filters.append(or_(
             CapturedProduct.title.contains(keyword, autoescape=True),
@@ -114,7 +123,10 @@ async def list_products(db, *, keyword, category_id, page, page_size):
             ItemModel.is_deleted.is_(False), ItemModel.status == 0, ItemModel.active_status == 1,
         )
     )) if rows else set()
-    return {"items": [_summary(row, row.source_id in linked) for row in rows], "total": total}
+    reviews = {review.product_id: review for review in await db.scalars(select(ProductCategoryReview).where(
+        ProductCategoryReview.product_id.in_([row.id for row in rows]),
+    ))} if rows else {}
+    return {"items": [_summary(row, row.source_id in linked, reviews.get(row.id)) for row in rows], "total": total}
 
 
 async def get_product(db, identifier, *, lock=False):
@@ -154,9 +166,10 @@ async def edit_product(db, identifier, data):
             "library_weight": edit.weight,
         })
     category = data.category_code or row.category_code
+    category_changed = category != row.category_code
     code, sequence = row.code, row.sequence
     path = row.category_path
-    if category != row.category_code:
+    if category_changed:
         paths = {cat["code"]: cat.get("path") for cat in await categories(db, include_path=True)}
         if category not in paths:
             raise CustomException(msg="请选择已启用的末级采集类目")
@@ -192,6 +205,9 @@ async def edit_product(db, identifier, data):
                 sku.sku_code, sku.sku_name = variant["sku_code"], variant["library_name"]
                 sku.weight_kg = variant["library_weight"]
             row.category_code, row.sequence, row.code = category, sequence, code
+            if category_changed:
+                row.category_revision += 1
+                await resolve(db, row.id, "运营已变更类目")
             row.category_path = path
             row.title = title
             row.snapshot = {**row.snapshot, "sku": {**row.snapshot["sku"], "variants": updated}}

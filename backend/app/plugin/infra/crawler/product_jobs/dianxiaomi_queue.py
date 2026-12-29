@@ -4,7 +4,7 @@ import json
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from app.plugin.module_product.dianxiaomi_workflow import ListingPreparation
+from app.plugin.module_product.dianxiaomi_workflow import PLATFORM_CATEGORY_MISMATCH, ListingPreparation
 
 from .schema import JobError, ProductReference
 from .store import JobStore
@@ -126,6 +126,29 @@ class ClaimQueue(JobStore):
         with self.connection() as db:
             db.execute("BEGIN")
             return {"matches": self.local_matches(db, owner, batch.model_dump())}
+
+    def category_history(self, owner, after):
+        # Old results without a captured library revision cannot prove the category is unchanged.
+        with self.connection() as db:
+            rows = db.execute("""
+                SELECT l.value->>'$.category_mismatch.product_id' AS product_id,
+                       MAX(l.value->>'$.category_mismatch.revision') AS revision
+                FROM jobs j, json_each(j.request,'$.listings') l
+                WHERE j.owner=? AND j.state='succeeded'
+                  AND json_type(l.value,'$.category_mismatch.product_id')='integer'
+                  AND json_type(l.value,'$.category_mismatch.revision')='integer'
+                  AND l.value->>'$.category_mismatch.product_id'>?
+                  AND EXISTS (
+                    SELECT 1 FROM json_each(l.value,'$.issues') issue
+                    WHERE issue.value->>'$.field'='平台类目'
+                      AND instr(issue.value->>'$.message', ?)>0
+                  )
+                GROUP BY product_id ORDER BY product_id LIMIT 101
+            """, (owner, after, PLATFORM_CATEGORY_MISMATCH)).fetchall()
+        return {
+            "items": [{"product_id": row[0], "revision": row[1]} for row in rows[:100]],
+            "next_after": rows[99][0] if len(rows) > 100 else None,
+        }
 
     @staticmethod
     def local_history(db, owner):

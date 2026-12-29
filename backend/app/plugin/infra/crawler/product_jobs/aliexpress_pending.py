@@ -10,6 +10,7 @@ from uuid import uuid4
 import re
 from contextlib import suppress
 from pathlib import PurePosixPath
+from unicodedata import normalize
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -347,6 +348,7 @@ class AliexpressPendingPages(DianxiaomiPages):
             self.mark_editor_stage("保存前核对规格 Size")
             await form.attempt(SIZE_LABEL, form.fill_size, listing.variants)
             try:
+                await form.verify_mapped_sku_codes()
                 self.mark_editor_stage("提交保存并等待响应")
                 await form.save_with_dimensions(PENDING_BUTTON)
             except ListingIncomplete as exc:
@@ -505,6 +507,54 @@ def english_size(value, variants):
     return ", ".join(result)
 
 
+def variant_name_key(value):
+    text = " ".join(normalize("NFKC", value or "").split())
+    return re.sub(r"\s*([()])\s*", r"\1", text).casefold()
+
+
+def match_mapped_variants(rows, variants):
+    """Return one distinct page row per selected variant, in selection order."""
+    positions = []
+    for variant in variants:
+        name = variant_name_key(variant.source_name)
+        image = image_key(variant.image) if variant.image else ""
+        ranked = []
+        for index, row in enumerate(rows):
+            labels = {variant_name_key(label) for label in [*row["names"], row.get("code")]}
+            # The mapped Color label can add an English gloss to an exact source value.
+            mapped_labels = {re.sub(r"(?<=[\u3400-\u9fff])\([a-z][a-z -]*\)$", "", label) for label in labels}
+            identifiers = (
+                (variant.source_sku_id, row.get("source_sku_id")),
+                (variant.source_spec_id, row.get("source_spec_id")),
+            )
+            if any(source and observed and source != observed for source, observed in identifiers):
+                continue
+            if variant.source_sku_id and variant.source_sku_id == row.get("source_sku_id"):
+                rank = 4
+            elif variant.source_spec_id and variant.source_spec_id == row.get("source_spec_id"):
+                rank = 3
+            elif variant.sku_code == row.get("code"):
+                rank = 2
+            elif name and name in labels:
+                rank = 1
+            elif name and name in mapped_labels:
+                rank = 0
+            elif image and row.get("image") and image == image_key(row["image"]):
+                rank = -1
+            else:
+                continue
+            ranked.append((rank, index))
+        best = max((rank for rank, _ in ranked), default=-2)
+        matches = [index for rank, index in ranked if rank == best]
+        if len(matches) != 1 or matches[0] in positions:
+            raise ListingIncomplete(ListingIssue(
+                field="变种", sku=variant.sku_code,
+                message=f"店小秘规格身份匹配到 {len(matches)} 行或与其他 SKU 冲突，未保存",
+            ))
+        positions.append(matches[0])
+    return positions
+
+
 class ListingForm:
     def __init__(self, page, failure_screenshots=None):
         self.package_codes = []
@@ -517,6 +567,7 @@ class ListingForm:
         self.report_stage = lambda stage: None
         self.keep_category = False
         self.native_mapping = False
+        self.mapped_sku_codes = None
         self.identity = None
         self.reload_error = None
         self.issues = []
@@ -1107,12 +1158,14 @@ class ListingForm:
         await self.page.get_by_text("删除全部", exact=True).filter(visible=True).first.click()
         await self.page.get_by_role("dialog").filter(visible=True).get_by_role("button", name=CONFIRM).click()
 
-    async def wait_variant_rows(self, expected, controls, *, choosing=False):
+    async def wait_variant_rows(self, expected, controls, *, choosing=False, allow_extra=False):
         deadline = monotonic() + 15
         while True:
             counts = {key: await control.count() for key, control in controls.items()}
             if choosing:
                 ready = counts["可选规格"] >= expected
+            elif allow_extra:
+                ready = len(set(counts.values())) == 1 and min(counts.values()) >= expected
             else:
                 ready = all(n == expected for n in counts.values())
             if ready:
@@ -1141,6 +1194,73 @@ class ListingForm:
             positions.append(matches[0])
         return positions
 
+    async def mapped_sku_rows(self, rows):
+        return await rows.evaluate_all("""rows => rows.map(row => ({
+            source_sku_id: row.getAttribute('data-1688-sku-id') || row.getAttribute('data-source-sku-id'),
+            source_spec_id: row.getAttribute('data-1688-spec-id') || row.getAttribute('data-source-spec-id'),
+            code: row.querySelector('input[name=variationSku]')?.value.trim(),
+            names: [...row.cells].slice(0, [...row.cells].findIndex(cell => cell.querySelector('input[name=variationSku]')))
+                .map(cell => cell.innerText.trim()).filter(Boolean),
+            image: row.querySelector('img')?.src
+        }))""")
+
+    async def mapped_swatch_rows(self, swatches):
+        return await swatches.evaluate_all("""nodes => nodes.map(node => {
+            const label = node.parentElement;
+            const input = label.querySelector('input[type=checkbox]');
+            const attribute = name => node.getAttribute(name) || label.getAttribute(name) || input?.getAttribute(name);
+            return {
+                source_sku_id: attribute('data-1688-sku-id') || attribute('data-source-sku-id'),
+                source_spec_id: attribute('data-1688-spec-id') || attribute('data-source-spec-id'),
+                names: [node.innerText.trim()],
+                image: label.querySelector('img')?.src,
+                checked: input?.checked ?? null
+            };
+        })""")
+
+    async def prune_mapped_variants(self, variants, swatches, sku_rows):
+        rows = await self.mapped_sku_rows(sku_rows)
+        if any(len(row["names"]) != 1 for row in rows):
+            raise ListingIncomplete(ListingIssue(field="变种", message="店小秘没有逐组合的规格勾选控件，未保存"))
+        positions = match_mapped_variants(rows, variants)
+        options = await self.mapped_swatch_rows(swatches)
+        active = [index for index, option in enumerate(options) if option["checked"]]
+        if len(active) != len(rows) or any(option["checked"] is None for option in options):
+            raise ListingIncomplete(ListingIssue(
+                field="变种", message=f"店小秘有 {len(rows)} 个规格，未找到逐个对应的规格勾选控件，未保存",
+            ))
+        # A selected option must represent a full SKU, not a single dimension of a combination.
+        labels = [variant_name_key(" ".join(row["names"])) for row in rows]
+        row_names = set(labels)
+        option_names = {variant_name_key(options[index]["names"][0]) for index in active}
+        if not row_names or "" in row_names or row_names != option_names or len(row_names) != len(rows):
+            raise ListingIncomplete(ListingIssue(
+                field="变种", message="店小秘规格选项无法与完整 SKU 行一一对应，未保存",
+            ))
+        keep = {labels[position] for position in positions}
+        expected = options.copy()
+        for index in active:
+            if variant_name_key(options[index]["names"][0]) in keep:
+                continue
+            if await self.mapped_swatch_rows(swatches) != expected:
+                raise ListingIncomplete(ListingIssue(field="变种", message="筛选期间规格选项发生变化，未保存"))
+            try:
+                await swatches.nth(index).click()
+                await expect(swatches.nth(index).locator("..").locator("input[type=checkbox]")).not_to_be_checked()
+            except (BrowserError, AssertionError) as exc:
+                raise ListingIncomplete(ListingIssue(field="变种", message="店小秘未确认取消多余规格，未保存")) from exc
+            expected[index] = {**expected[index], "checked": False}
+        if await self.mapped_swatch_rows(swatches) != expected:
+            raise ListingIncomplete(ListingIssue(field="变种", message="规格勾选结果与计划不一致，未保存"))
+
+    async def verify_mapped_sku_codes(self):
+        if self.mapped_sku_codes is None:
+            return
+        rows, expected = self.mapped_sku_codes
+        actual = await rows.locator("input[name=variationSku]").evaluate_all("inputs => inputs.map(input => input.value)")
+        if actual != expected:
+            raise ListingIncomplete(ListingIssue(field="变种", message="保存前 SKU 编码与选中的产品库规格不一致，未保存"))
+
     async def fill_variants(self, variants, shipping_origin, sku_images=None):
         swatches = self.page.locator(".sku-checkbox:visible")
         if len(variants) > 1 and not self.native_mapping:
@@ -1162,14 +1282,23 @@ class ListingForm:
         sku_rows = table.locator("tbody tr").filter(has=self.page.locator("input[name=variationSku]"))
         goods_rows = goods.locator("tbody tr").filter(has=self.page.locator("input[name=variationWeight]"))
         controls = {"编码行": sku_rows, "重量行": goods_rows}
+        if self.native_mapping:
+            await self.wait_variant_rows(len(variants), controls, allow_extra=True)
+            if await sku_rows.count() > len(variants):
+                await self.prune_mapped_variants(variants, swatches, sku_rows)
         await self.wait_variant_rows(len(variants), controls)
 
         def row_keys(rows):
             return rows.evaluate_all("rs => rs.map(r => r.cells[1]?.innerText.trim() || '')")
 
-        sku_keys, goods_keys = await row_keys(sku_rows), await row_keys(goods_rows)
-        if len(variants) > 1 and (sku_keys != goods_keys or len(set(sku_keys)) != len(variants) or not all(sku_keys)):
+        mapped = await self.mapped_sku_rows(sku_rows) if self.native_mapping else None
+        sku_keys = await row_keys(sku_rows)
+        goods_keys = await row_keys(goods_rows)
+        if mapped is not None and (not all(sku_keys) or set(sku_keys) != set(goods_keys)):
+            sku_keys = [" ".join(row["names"]) for row in mapped]
+        if len(variants) > 1 and (set(sku_keys) != set(goods_keys) or len(set(sku_keys)) != len(variants) or not all(sku_keys)):
             raise ListingIncomplete(ListingIssue(field="变种", message="无法确认供货价和包装资料属于同一规格"))
+        goods_positions = [goods_keys.index(key) for key in sku_keys] if len(variants) > 1 else [0]
         candidates = self.page.locator("tr input[maxlength='20']:visible")
         name_rows = await candidates.evaluate_all("""inputs => inputs.map(input => [
             input.closest('tr')?.cells[0]?.innerText.trim() || '',
@@ -1183,7 +1312,15 @@ class ListingForm:
         names = [candidates.nth(i) for i in positions]
         saved_codes = await sku_rows.locator("input[name=variationSku]").evaluate_all("inputs => inputs.map(input => input.value)")
         variants_by_code = {variant.sku_code: variant for variant in variants}
-        if len(saved_codes) == len(variants) and set(saved_codes) == set(variants_by_code):
+        if self.native_mapping:
+            for row, i in zip(mapped, positions):
+                _, original_name, image = name_rows[i]
+                row["names"].append(original_name)
+                row["image"] = row.get("image") or image
+            order = match_mapped_variants(mapped, variants)
+            variants = [variant for _, variant in sorted(zip(order, variants), key=lambda pair: pair[0])]
+            self.mapped_sku_codes = (sku_rows, [variant.sku_code for variant in variants])
+        elif len(saved_codes) == len(variants) and set(saved_codes) == set(variants_by_code):
             variants = [variants_by_code[code] for code in saved_codes]
         elif len(variants) > 1:
             keys = [name_rows[i][2] for i in positions]
@@ -1191,19 +1328,13 @@ class ListingForm:
             ordered = [image_key(url) for url in keys]
             if len(set(ordered)) == len(variants) and set(ordered) == set(by_image) and "" not in ordered:
                 variants = [by_image[key] for key in ordered]
-            elif self.native_mapping:
-                values = [name_rows[i][1] for i in positions]
-                original = {v.source_name: v for v in variants if v.source_name}
-                if len(set(values)) != len(variants) or set(values) != set(original):
-                    raise ListingIncomplete(ListingIssue(field="变种主题", message="映射后名称、图片无法唯一对应来源 SKU，未覆盖"))
-                variants = [original[value] for value in values]
             elif any(key in by_image for key in ordered):
                 raise ListingIncomplete(ListingIssue(field="规格", message="变种图片无法唯一对应 SKU，未按行号猜测"))
         self.package_codes = [v.sku_code for v in variants]
         stock_column = await self.attempt("库存列", self.stock_column, table)
         for index, variant in enumerate(variants):
             self.report_stage(f"填写第 {index+1}/{len(variants)} 个规格及库存")
-            sku_row, good_row = sku_rows.nth(index), goods_rows.nth(index)
+            sku_row, good_row = sku_rows.nth(index), goods_rows.nth(goods_positions[index])
             await self.attempt("SKU 编码", sku_row.locator("input[name=variationSku]").fill,
                                variant.sku_code, sku=variant.sku_code)
             if variant.supply_price_cny is not None:

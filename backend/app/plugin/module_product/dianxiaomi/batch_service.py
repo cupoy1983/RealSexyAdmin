@@ -12,11 +12,12 @@ from app.plugin.module_ecommerce.store.model import StoreModel
 from app.plugin.module_product.archive.crud import ItemCRUD
 from app.plugin.module_product.archive.model import ItemModel
 from app.plugin.module_product.capture.config import capture_settings
-from app.plugin.module_product.capture.pool_model import CapturedProduct
+from app.plugin.module_product.capture.pool_model import CapturedProduct, ProductCategoryReview
 from app.plugin.module_product.capture.pool_service import capture_image, formal_product
 from app.plugin.module_product.capture.schema import SessionScopeSchema
 from app.plugin.module_product.capture.service import CaptureServiceUnavailable, _run, access, canonical_offer_url, entry, operation, status
 from app.plugin.module_product.dianxiaomi_workflow import LISTING_BATCH_BYTES
+from app.plugin.module_product.library.category_review import mark_platform_mismatch
 from app.plugin.module_product.mapping.mirror import image_url as mirror_image_url
 from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
 from . import listing
@@ -193,10 +194,22 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
     source_refs.update({by_source[id_]: (id_, False) for id_ in source_ids})
     if len(source_refs) != len(source_ids) + len(pool_ids):
         raise CustomException(msg="同一来源链接请只选择一次")
+    blocked = await db.execute(select(CapturedProduct.source_url, CapturedProduct.code).join(
+        ProductCategoryReview, ProductCategoryReview.product_id == CapturedProduct.id,
+    ).where(
+        CapturedProduct.is_deleted.is_(False),
+        CapturedProduct.source_id.in_([row.product_id for row in rows] + [row.source_id for row in pool_rows]),
+        ProductCategoryReview.state == "abnormal",
+    ))
+    abnormal = {canonical_offer_url(url): code for url, code in blocked}
+    blocked_messages = [f"{code} · 产品库类目待核对，请先处理「异常信息」" for code in abnormal.values()]
+    payload["source_urls"] = [url for url in payload["source_urls"] if url not in abnormal]
+    if not payload["source_urls"]:
+        return {"skipped": blocked_messages, "submitted": 0}
     async with AsyncExitStack() as stack:
         locks = []
         if redis is not None:
-            for url in sorted(source_refs):
+            for url in sorted(payload["source_urls"]):
                 for shop in sorted(targets, key=lambda t: t["name"]):
                     lock = redis.lock(f"dx:prepare:{url}:{shop['platform']}:{shop['name']}", timeout=900)
                     if not await lock.acquire(blocking=False):
@@ -207,6 +220,7 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
             "POST", "dianxiaomi/preflight", json=payload
         ))
         groups, skipped = _plan(payload, check["matches"])
+        skipped = blocked_messages + skipped
         if not groups:
             return {"skipped": skipped, "submitted": 0}
         all_refs = source_refs
@@ -242,6 +256,7 @@ async def submit_batch(auth, db, source_ids, store_ids, request_key, pool_ids=()
             return {**results[0], "submitted": len(results), "skipped": skipped}
         args = () if selected is None else (selected,)
         prepared = await listing.prepare_batch(auth, db, source_refs, *args, redis=redis)
+        await _record_category_mismatches(db, prepared)
         _apply_choices(prepared, source_refs, sku_selections)
         jobs = []
         for indices, urls in groups.items():
@@ -341,6 +356,12 @@ async def login_entry(operation_id):
 _tasks = set()
 
 
+async def _record_category_mismatches(db, prepared):
+    matches = [item["category_mismatch"] for item in prepared.values() if item.get("category_mismatch")]
+    for item in sorted(matches, key=lambda item: item["product_id"]):
+        await mark_platform_mismatch(db, item["product_id"], item["revision"])
+
+
 def _apply_choices(prepared, source_refs, sku_selections):
     # The operator's choice belongs to this submission, never to cached AI output.
     power_by_ref = {(row.id, row.from_pool): (row.power_supply or "").strip() for row in sku_selections or ()}
@@ -379,6 +400,11 @@ async def _generate(jobs, sources, snapshot, selections, redis):
     try:
         batch_ids = {url: identifier for part, _, identifier in jobs for url in part["source_urls"]}
         prepared = await listing.render_batch(sources, snapshot, redis=redis, batch_ids=batch_ids)
+        if any(item.get("category_mismatch") for item in prepared.values()):
+            from app.core.database import async_db_session
+
+            async with async_db_session() as db, db.begin():
+                await _record_category_mismatches(db, prepared)
         _apply_choices(prepared, sources, selections)
         for job in list(jobs):
             part, key, identifier = job

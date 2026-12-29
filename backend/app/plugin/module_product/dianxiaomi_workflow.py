@@ -6,6 +6,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
 
 LISTING_BATCH_BYTES = 8 * 1024 * 1024
+PLATFORM_CATEGORY_MISMATCH = "商品用途与已配置的候选末级类目不符，请核对商品库类目或平台映射"
 
 MATERIAL_ALIASES = {
     "硅胶": "Silicone", "不锈钢": "Stainless Steel", "金属": "Metal",
@@ -30,6 +31,8 @@ class ListingPackage(BaseModel):
 class ListingVariant(BaseModel):
     omit_image: bool = False
     source_name: str | None = None
+    source_sku_id: str | None = Field(default=None, max_length=64)
+    source_spec_id: str | None = Field(default=None, max_length=128)
     sku_code: str = Field(min_length=1, max_length=50)
     name: str | None = Field(default=None, min_length=1, max_length=20, pattern=r"^[A-Za-z0-9 ().-]+$")
     supply_price_cny: PositiveFloat | None = None
@@ -71,9 +74,15 @@ class PendingListing(BaseModel):
     gallery_translation_failed: bool = False
 
 
+class CategoryReviewReference(BaseModel):
+    product_id: int = Field(gt=0)
+    revision: int = Field(ge=0)
+
+
 class ListingPreparation(BaseModel):
     listing: PendingListing | None = None
     issues: list[ListingIssue] = Field(default_factory=list, max_length=600)
+    category_mismatch: CategoryReviewReference | None = None
 
 
 @dataclass(frozen=True)

@@ -8,8 +8,8 @@ from app.core.exceptions import CustomException
 from app.plugin.module_product.archive import service as archive_service
 from app.plugin.module_product.archive.model import ItemModel, ItemSkuModel, SellerCatModel
 from app.plugin.module_product.capture import pool_service
-from app.plugin.module_product.capture.pool_model import CapturedProduct, CapturedSku, CodeOwner
-from app.plugin.module_product.library import service
+from app.plugin.module_product.capture.pool_model import CapturedProduct, CapturedSku, CodeOwner, ProductCategoryReview
+from app.plugin.module_product.library import category_review, service
 from app.plugin.module_product.mapping import capture as source_capture
 from app.plugin.module_product.mapping.model import SourceModel
 from tests.conftest import _app
@@ -51,7 +51,7 @@ async def test_library_edit_transfer_and_delete_preserve_source_and_codes(monkey
     monkeypatch.setattr(source_capture, "preflight", AsyncMock(return_value={"state": "new"}))
     try:
         async with engine.begin() as connection:
-            for model in (CapturedProduct, CapturedSku, CodeOwner, SourceModel, ItemModel, ItemSkuModel, SellerCatModel):
+            for model in (CapturedProduct, CapturedSku, CodeOwner, ProductCategoryReview, SourceModel, ItemModel, ItemSkuModel, SellerCatModel):
                 await connection.run_sync(model.__table__.create)
         async with AsyncSession(engine) as db:
             db.add_all([
@@ -112,7 +112,7 @@ async def test_change_category_renumbers_only_library_codes(monkeypatch):
     monkeypatch.setattr(service, "categories", AsyncMock(return_value=[{"code": "new"}]))
     try:
         async with engine.begin() as conn:
-            for model in (CapturedProduct, CapturedSku, CodeOwner, SourceModel, ItemModel, ItemSkuModel):
+            for model in (CapturedProduct, CapturedSku, CodeOwner, ProductCategoryReview, SourceModel, ItemModel, ItemSkuModel):
                 await conn.run_sync(model.__table__.create)
         async with AsyncSession(engine) as db:
             row = CapturedProduct(
@@ -132,6 +132,10 @@ async def test_change_category_renumbers_only_library_codes(monkeypatch):
             await register_product(db, row)
             detail = await service.detail(db, row.id)
             assert detail["category_code"] == "old"
+            assert await category_review.mark_platform_mismatch(db, row.id, 0)
+            assert not await category_review.mark_platform_mismatch(db, row.id, 0)
+            exceptions = await service.list_products(db, keyword="", category_id=None, page=1, page_size=20, abnormal_only=True)
+            assert exceptions["total"] == 1 and exceptions["items"][0]["category_abnormal"]
             edit = service.ProductEdit(**detail)
             edit.category_code = "unknown"
             with pytest.raises(CustomException, match="末级"):
@@ -139,6 +143,11 @@ async def test_change_category_renumbers_only_library_codes(monkeypatch):
             edit.category_code = "new"
             result = await service.edit_product(db, row.id, edit)
             assert result["code"] == "SXY-NEW0010"
+            review = await category_review.review_row(db, row.id)
+            assert review.review_complete and review.state == "reviewed"
+            assert review.resolution == "运营已变更类目"
+            assert not await category_review.mark_platform_mismatch(db, row.id, 0, historical=True)
+            assert not await category_review.mark_platform_mismatch(db, row.id, 1, historical=True)
             assert row.source_id == "1" and row.sequence == 10
             assert row.snapshot["sku"]["variants"][0]["source_sku_id"] == "8"
             after = await service.detail(db, row.id)
@@ -149,5 +158,43 @@ async def test_change_category_renumbers_only_library_codes(monkeypatch):
                 await service.edit_product(db, row.id, edit)
             await service.edit_product(db, row.id, service.ProductEdit(**after))
             assert row.code == "SXY-NEW0010"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_category_ai_review_does_not_recode_and_manual_confirmation_completes(monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(category_review, "async_db_session", factory)
+    monkeypatch.setattr(category_review, "categories", AsyncMock(return_value=[
+        {"code": "old", "path": [{"name": "当前"}]},
+        {"code": "new", "path": [{"name": "新类目"}]},
+    ]))
+    classify = AsyncMock(return_value="new")
+    monkeypatch.setattr(category_review, "classify", classify)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(CapturedProduct.__table__.create)
+            await conn.run_sync(ProductCategoryReview.__table__.create)
+        async with factory.begin() as db:
+            row = CapturedProduct(
+                source_id="11", source_url="https://detail.1688.com/offer/11.html", code="OLD01",
+                category_code="old", sequence=1, title="测试", snapshot={"title": "测试"},
+            )
+            db.add(row)
+            await db.flush()
+            identifier = row.id
+        assert (await category_review._review_product(identifier))["status"] == "abnormal"
+        async with factory.begin() as db:
+            product = await db.get(CapturedProduct, identifier)
+            assert (product.category_code, product.code) == ("old", "OLD01")
+            review = await category_review.review_row(db, identifier)
+            assert not review.review_complete and "新类目" in review.reason
+            await category_review.confirm_current(db, identifier)
+        assert (await category_review._review_product(identifier))["status"] == "skipped"
+        classify.assert_awaited_once()
     finally:
         await engine.dispose()

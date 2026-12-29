@@ -244,6 +244,9 @@ async def restore_prepared_product(db, product, title, category_code, path, snap
     old_category = product.category_code
     if old_category != category_code:
         product.sequence, _ = await next_pool_code(db,category_code)
+        product.category_revision += 1
+        from ..library.category_review import resolve
+        await resolve(db, product.id, "重新入库时已变更类目")
     product.category_code = category_code
     product.category_path = path
     product.title = title[:256]

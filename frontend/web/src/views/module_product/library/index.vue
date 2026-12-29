@@ -20,6 +20,10 @@
     </ElCard>
 
     <ElCard shadow="never" class="products">
+      <ElTabs v-model="activeTab" @tab-change="changeTab">
+        <ElTabPane label="全部商品" name="products" />
+        <ElTabPane label="异常信息" name="exceptions" />
+      </ElTabs>
       <div class="filters">
         <ElInput
           v-model="keyword"
@@ -30,6 +34,24 @@
         />
         <ElButton @click="search">查询</ElButton>
         <ElButton @click="loadProducts">刷新</ElButton>
+        <ElButton
+          v-hasPerm="['module_product:library:update']"
+          :disabled="!reviewSelection.length || !!reviewProgress || !mayReviewSelected"
+          @click="reviewCategories(reviewSelection)"
+        >
+          AI 复核类目
+        </ElButton>
+        <ElButton
+          v-if="activeTab === 'exceptions'"
+          v-hasPerm="['module_product:library:update']"
+          :loading="backfilling"
+          @click="backfillCategories"
+        >
+          补标历史异常
+        </ElButton>
+      </div>
+      <div v-if="reviewProgress" class="category-review-progress" role="status">
+        已复核 {{ reviewProgress.done }} / {{ reviewProgress.total }} 件
       </div>
       <ElTable
         ref="productTable"
@@ -39,10 +61,18 @@
         border
         @row-click="toggleProduct"
         @expand-change="handleExpand"
+        @selection-change="setReviewSelection"
       >
+        <ElTableColumn v-hasPerm="['module_product:library:update']" type="selection" width="48" />
         <ElTableColumn type="expand">
           <template #default="{ row }">
             <div v-loading="skuDetails.get(row.id)?.loading ?? false" class="sku-details">
+              <div v-if="row.category_review_reason" class="category-review-reason">
+                类目备注 · {{ row.category_review_reason }}
+              </div>
+              <div v-if="row.category_review_resolution" class="category-review-reason">
+                上次处理 · {{ row.category_review_resolution }}
+              </div>
               <div class="sku-heading">规格明细（共 {{ row.variant_count }} 项）</div>
               <div v-if="skuDetails.get(row.id)?.failed">
                 <ElButton link type="primary" @click.stop="loadSkuDetails(row.id)">重试</ElButton>
@@ -96,9 +126,15 @@
         <ElTableColumn prop="code" label="库内编码" min-width="155" show-overflow-tooltip />
         <ElTableColumn prop="title" label="商品名称" min-width="185" show-overflow-tooltip />
         <ElTableColumn label="类目" min-width="130" show-overflow-tooltip>
-          <template #default="{ row }">{{
-            categoryNames.get(row.category_code) || row.category_code
-          }}</template>
+          <template #default="{ row }">
+            {{ categoryNames.get(row.category_code) || row.category_code }}
+            <ElTag v-if="row.category_abnormal" size="small" type="warning">待核对</ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn v-if="activeTab === 'exceptions'" label="异常备注" min-width="190">
+          <template #default="{ row }">
+            <div class="category-review-reason">{{ row.category_review_reason }}</div>
+          </template>
         </ElTableColumn>
         <ElTableColumn prop="variant_count" label="规格数" width="75" align="center" />
         <ElTableColumn label="来源" width="80" align="center">
@@ -139,6 +175,26 @@
               @click.stop="open(row.id, 'edit')"
             >
               编辑
+            </ElButton>
+            <ElButton
+              v-if="row.category_abnormal"
+              v-hasPerm="['module_product:library:update']"
+              link
+              type="primary"
+              :disabled="confirmingCategory"
+              @click.stop="confirmCategory(row as LibraryProduct)"
+            >
+              原类目正确
+            </ElButton>
+            <ElButton
+              v-else-if="!row.category_reviewed"
+              v-hasPerm="['module_product:library:update']"
+              link
+              type="primary"
+              :disabled="!!reviewProgress"
+              @click.stop="reviewCategories([row as LibraryProduct])"
+            >
+              复核类目
             </ElButton>
             <ElButton
               v-hasPerm="['module_product:library:delete']"
@@ -317,6 +373,7 @@ import LibraryAPI, {
   type LibraryDetail,
   type LibraryProduct,
   type LibraryVariant,
+  type CategoryReviewResult,
 } from "@/api/module_product/library";
 import type { ElTree, TableInstance } from "element-plus";
 
@@ -365,6 +422,12 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
 const loading = ref(false);
+const activeTab = ref<"products" | "exceptions">("products");
+const reviewSelection = ref<LibraryProduct[]>([]);
+const mayReviewSelected = computed(() => reviewSelection.value.some((row) => !row.category_reviewed));
+const reviewProgress = ref<{ done: number; total: number }>();
+const confirmingCategory = ref(false);
+const backfilling = ref(false);
 let listRequest = 0;
 let dialogRequest = 0;
 
@@ -377,6 +440,7 @@ async function loadProducts() {
       category_id: categoryId.value,
       page: page.value,
       page_size: pageSize.value,
+      abnormal_only: activeTab.value === "exceptions",
     });
     if (requestId !== listRequest) return;
     products.value = data.data?.items ?? [];
@@ -389,6 +453,92 @@ async function loadProducts() {
     // HTTP interceptor displays the request error.
   } finally {
     if (requestId === listRequest) loading.value = false;
+  }
+}
+
+function changeTab() {
+  categoryId.value = undefined;
+  categoryTree.value?.setCurrentKey(null);
+  productTable.value?.clearSelection();
+  search();
+}
+
+function setReviewSelection(rows: LibraryProduct[]) {
+  reviewSelection.value = rows;
+}
+
+async function reviewCategories(rows: LibraryProduct[]) {
+  if (reviewProgress.value) return;
+  const eligible = rows.filter((row) => !row.category_reviewed);
+  if (!eligible.length) return;
+  reviewProgress.value = { done: 0, total: eligible.length };
+  const reports: CategoryReviewResult[] = [];
+  try {
+    for (let offset = 0; offset < eligible.length; offset += 3) {
+      await Promise.all(eligible.slice(offset, offset + 3).map(async (row) => {
+        try {
+          reports.push((await LibraryAPI.reviewCategory(row.id)).data.data);
+        } catch {
+          reports.push({ status: "unresolved", reason: "类目复核请求失败" });
+        } finally {
+          if (reviewProgress.value) reviewProgress.value.done++;
+        }
+      }));
+    }
+    const count = (status: CategoryReviewResult["status"]) =>
+      reports.filter((report) => report.status === status).length;
+    const [firstReport] = reports;
+    if (firstReport && reports.length === 1) {
+      ElMessage[firstReport.status === "reviewed" ? "success" : "warning"](firstReport.reason);
+    } else {
+      ElMessage.info(
+        `类目正常 ${count("reviewed")} 件，待人工处理 ${count("abnormal")} 件，未完成 ${count("unresolved")} 件，跳过 ${rows.length - eligible.length + count("skipped")} 件`
+      );
+    }
+  } finally {
+    reviewProgress.value = undefined;
+    await loadProducts();
+  }
+}
+
+async function confirmCategory(row: LibraryProduct) {
+  if (confirmingCategory.value) return;
+  confirmingCategory.value = true;
+  try {
+    await ElMessageBox.confirm(
+      `确认 ${row.code} 的原类目正确，并从「异常信息」移出？`,
+      "确认类目"
+    );
+    await LibraryAPI.confirmCategory(row.id);
+    ElMessage.success("已确认原类目正确");
+    await loadProducts();
+  } catch {
+    // The HTTP interceptor displays request errors.
+  } finally {
+    confirmingCategory.value = false;
+  }
+}
+
+async function backfillCategories() {
+  if (backfilling.value) return;
+  backfilling.value = true;
+  let marked = 0;
+  try {
+    let after = 0;
+    for (;;) {
+      const { data } = await LibraryAPI.backfillCategoryReviews(after);
+      marked += data.data.marked;
+      const next = data.data.next_after;
+      if (next === null) break;
+      if (next <= after) throw new Error("类目异常历史分页异常");
+      after = next;
+    }
+    ElMessage.success(`历史核对完成，补标 ${marked} 件`);
+  } catch {
+    ElMessage.warning(`历史核对未完成，已补标 ${marked} 件，可再次运行`);
+  } finally {
+    backfilling.value = false;
+    await loadProducts();
   }
 }
 
@@ -605,6 +755,16 @@ onMounted(() => {
 
 .filters {
   margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.category-review-progress {
+  margin-bottom: 12px;
+}
+
+.category-review-reason {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .filters .el-input {

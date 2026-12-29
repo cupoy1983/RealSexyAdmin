@@ -62,7 +62,7 @@ def prepare(row, catalog):
 
 
 async def classify(row, catalog):
-    from ..dianxiaomi.listing import _english_content
+    from ..dianxiaomi.listing import CategoryChoiceError, _english_content
 
     if not catalog or not row["result"]:
         return None
@@ -73,8 +73,8 @@ async def classify(row, catalog):
     choices = [{"leaf_id":str(index+1), "path":catalog[key]} for index,key in enumerate(keys)]
     try:
         choice = await _english_content(title,variants,[],category_choices=choices)
-    except CustomException as exc:
-        if not snapshot.get("images") or "未能唯一确定" not in exc.msg:
+    except CategoryChoiceError as exc:
+        if not snapshot.get("images") or exc.reason_code != "insufficient_info":
             raise
         choice = await _english_content(title,variants,snapshot["images"][:1],category_choices=choices)
     return keys[int(choice["leaf_id"])-1]

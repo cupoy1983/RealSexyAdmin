@@ -15,7 +15,7 @@ from app.plugin.module_product.archive.model import ItemModel, ItemSellerCatMode
 from app.plugin.module_product.archive.service import ProductArchiveService
 from app.plugin.module_product.capture import pool_service
 from app.plugin.module_product.capture import service as capture_service
-from app.plugin.module_product.capture.pool_model import CapturedProduct, CapturedSku, CodeOwner
+from app.plugin.module_product.capture.pool_model import CapturedProduct, CapturedSku, CodeOwner, ProductCategoryReview
 from app.plugin.module_product.dianxiaomi import batch_service
 from app.plugin.module_product.dianxiaomi.listing import package_fields
 from app.plugin.module_product.mapping.model import MirrorModel, SourceModel
@@ -107,7 +107,7 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             for table in (
                 UserModel.__table__, StoreModel.__table__, TagModel.__table__, StoreTagModel.__table__,
                 ItemModel.__table__, ItemSellerCatModel.__table__, ItemSkuModel.__table__, SkuDeliveryModel.__table__,
-                SourceModel.__table__, MirrorModel.__table__, CapturedProduct.__table__,
+                SourceModel.__table__, MirrorModel.__table__, CapturedProduct.__table__, ProductCategoryReview.__table__,
             ):
                 await connection.run_sync(table.create)
         async with AsyncSession(engine) as db:
@@ -185,6 +185,21 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             delivery = request.await_args.kwargs["json"]
             assert delivery["preparation"] == "ready" and delivery["job_id"] == result["job_id"]
             assert delivery["batch"]["listings"] == prepared
+            flagged = CapturedProduct(
+                source_id="2", source_url="https://detail.1688.com/offer/2.html", code="TEST0001",
+                category_code="TEST", sequence=1, title="库内商品",
+                snapshot={"title": "库内原始标题", "collected_at": 80},
+            )
+            db.add(flagged)
+            await db.flush()
+            review = ProductCategoryReview(product_id=flagged.id, state="abnormal", reason="类目不符")
+            db.add(review)
+            result = await batch_service.submit_batch(auth, db, [1], [1], "test-mixed", pool_ids=[flagged.id])
+            assert result["submitted"] == 1 and "类目待核对" in result["skipped"][0]
+            assert request.await_args.kwargs["json"]["source_urls"] == [url]
+            blocked = await batch_service.submit_batch(auth, db, [], [1], "test-blocked", pool_ids=[flagged.id])
+            assert blocked["submitted"] == 0 and "类目待核对" in blocked["skipped"][0]
+            await db.delete(review)
             with pytest.raises(CustomException, match="请选择已启用店小秘采集"):
                 await batch_service.submit_batch(auth, db, [1], [5], "test-unmarked")
             with pytest.raises(CustomException, match="可用速卖通全托管店铺"):
@@ -194,7 +209,7 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
                 await batch_service.submit_batch(auth, db, [1], [1], "test-ambiguous")
             assert not (await service.update(1, StoreUpdateSchema(dianxiaomi_enabled=False))).dianxiaomi_enabled
             assert [shop["id"] for shop in await batch_service.eligible_shops(auth, db)] == [5]
-            assert request.await_count == 5  # 同步路径两次，后台路径预检、登记、交付各一次
+            assert request.await_count == 7  # 两次同步提交各两次，后台路径预检、登记、交付各一次
             assert request.await_args_list[0].args == ("POST", "dianxiaomi/preflight")
             request.return_value = {"matches": [dict(url=url, platform="aliexpress_full", name=(await batch_service.eligible_shops(auth, db))[0]["name"],
                                                      busy=False, record="draft")]}
@@ -206,10 +221,6 @@ async def test_batch_uses_only_tagged_local_stores_without_catalog_request(monke
             assert (await batch_service.batch_result(db, "fixture"))["items"][0]["image"] == (
                 "https://cbu01.alicdn.com/img/ibank/test.jpg"
             )
-            db.add(CapturedProduct(source_id="2", source_url="https://detail.1688.com/offer/2.html",
-                                   title="库内商品", category_code="TEST", sequence=1, code="TEST0001",
-                                   snapshot={"title": "库内原始标题", "collected_at": 80}))
-            await db.flush()
             pool_options = await batch_service.source_options(ordinary_user, db, "2")
             assert [(row["code"], row["from_pool"]) for row in pool_options["sources"]] == [("TEST0001", True)]
             newest = await batch_service.source_options(auth, db, times={url: 99}, page_size=1)

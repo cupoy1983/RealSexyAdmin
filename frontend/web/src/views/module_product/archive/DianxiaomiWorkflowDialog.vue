@@ -1,5 +1,5 @@
 <template>
-  <ElDialog v-model="visible" title="店小秘采集池" width="min(1040px, 96vw)">
+  <ElDialog v-model="visible" title="店小秘采集池" width="clamp(min(800px, 94vw), 50vw, 94vw)">
     <ElAlert
       :type="sessionNotice.type"
       :title="sessionNotice.title"
@@ -246,12 +246,12 @@
         <template #default="{ row: batch }">
           <div v-if="batch.job_id === expandedJobId" class="batch-detail">
             <ElTable v-loading="resultsLoading" :data="results">
-              <ElTableColumn label="主图" min-width="120" align="center">
+              <ElTableColumn label="主图" width="56" align="center">
                 <template #default="{ row }">
                   <ElImage v-if="row.image" :src="row.image" class="source-image" fit="contain" lazy referrerpolicy="no-referrer" alt="" />
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="1688 offerId" min-width="120" align="center">
+              <ElTableColumn label="1688 offerId" width="106" align="center">
                 <template #default="{ row }">
                   <ElLink v-if="offerId(row.source_url)" :href="offerUrl(row.source_url)" target="_blank" rel="noopener noreferrer">
                     {{ offerId(row.source_url) }}
@@ -259,24 +259,24 @@
                   <span v-else>—</span>
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="平台" align="center" min-width="110">
+              <ElTableColumn label="平台" align="center" width="76">
                 <template #default="{ row }">{{ shopPlatforms.find(p => p.platform === row.shop.platform)?.label ?? row.shop.platform }}</template>
               </ElTableColumn>
-              <ElTableColumn label="平台类目" align="center" min-width="140">
+              <ElTableColumn label="平台类目" align="center" width="84">
                 <template #default="{ row }">{{ row.category || "未获取" }}</template>
               </ElTableColumn>
-              <ElTableColumn prop="shop.shop_id" label="店小秘店铺" min-width="120" align="center" />
-              <ElTableColumn label="处理结果" min-width="120" align="center">
+              <ElTableColumn prop="shop.shop_id" label="店小秘店铺" width="94" align="center" />
+              <ElTableColumn label="处理结果" width="72" align="center">
                 <template #default="{ row }">{{ resultLabels[row.state] ?? row.state }}</template>
               </ElTableColumn>
-              <ElTableColumn label="未填写项与原因" min-width="290" align="center">
+              <ElTableColumn label="未填写项与原因" min-width="188">
                 <template #default="{ row }">
-                  <div v-for="(issue, index) in visibleIssues(row as ClaimItem)" :key="index">
+                  <div v-for="(issue, index) in visibleIssues(row as ClaimItem)" :key="index" class="batch-issue">
                     {{ [issue.sku, issue.field, issueReason(issue.message)].filter(Boolean).join(" · ") }}
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn v-if="batch.can_delete" label="操作" width="96" fixed="right" align="center">
+              <ElTableColumn v-if="batch.can_delete" label="操作" width="76" align="center">
                 <template #default="{ row }">
                   <ElButton link type="danger" :disabled="!!deletingId || switching || queueLoading"
                     @click.stop="deleteVerified(batch.job_id, row as ClaimItem)">删除单项</ElButton>
@@ -873,6 +873,10 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
+.batch-issue {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 .workflow-actions,
 .session-actions {

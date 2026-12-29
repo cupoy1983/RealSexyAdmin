@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func, text
+from sqlalchemy import JSON, BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -16,6 +16,7 @@ class CapturedProduct(MappedBase):
     source_url: Mapped[str] = mapped_column(String(160))
     title: Mapped[str] = mapped_column(String(256))
     category_code: Mapped[str] = mapped_column(String(64))
+    category_revision: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     sequence: Mapped[int] = mapped_column(Integer)
     code: Mapped[str] = mapped_column(String(80), unique=True)
     snapshot: Mapped[dict] = mapped_column(JSON)
@@ -48,6 +49,20 @@ class CapturedSku(MappedBase):
     created_time: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_time: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"))
+
+
+class ProductCategoryReview(MappedBase):
+    __tablename__ = "epc_product_category_review"
+    __table_args__ = (
+        CheckConstraint("state IN ('abnormal','reviewed')", name="ck_epc_product_category_review_state"),
+        Index("ix_epc_product_category_review_state", "state"),
+    )
+
+    product_id: Mapped[int] = mapped_column(ForeignKey("epc_captured_product.id"), primary_key=True)
+    state: Mapped[str] = mapped_column(String(16))
+    review_complete: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
+    reason: Mapped[str] = mapped_column(String(512))
+    resolution: Mapped[str | None] = mapped_column(String(240))
 
 
 class CodeOwner(MappedBase):

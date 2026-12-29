@@ -180,13 +180,20 @@ def handler(store, registry, claim_queue=None, claim_shops=None, category_sync=N
                 return self.reply(200, claim_queue.overview(owner))
             if self.command == "GET" and match:
                 return self.reply(200, claim_queue.get(owner, match[1], result=bool(match[2])))
-            if self.command != "POST" or path not in {prefix + "jobs", prefix + "switch", prefix + "preflight", prefix + "coverage"}:
+            if self.command != "POST" or path not in {
+                prefix + "jobs", prefix + "switch", prefix + "preflight", prefix + "coverage", prefix + "category-history",
+            }:
                 raise JobError(404, "not_found")
             size = int(self.headers.get("Content-Length", "0"))
-            limit = 8192 if path == prefix + "switch" else LISTING_BATCH_BYTES
+            limit = 8192 if path in {prefix + "switch", prefix + "category-history"} else LISTING_BATCH_BYTES
             if not 0 < size <= limit or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 raise JobError(422, "invalid_request")
             body = self.rfile.read(size)
+            if path == prefix + "category-history":
+                data = json.loads(body)
+                if not isinstance(data, dict) or set(data) != {"after"} or type(data["after"]) is not int or not 0 <= data["after"] <= 2147483647:
+                    raise JobError(422, "invalid_request")
+                return self.reply(200, claim_queue.category_history(owner, data["after"]))
             if path == prefix + "coverage":
                 query = CoverageQuery.model_validate_json(body)
                 return self.reply(200, claim_queue.covered_urls(owner, query.shops))
