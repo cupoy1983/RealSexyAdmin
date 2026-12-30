@@ -14,6 +14,7 @@ from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
+from app.common.enums import EnvironmentEnum
 from app.config.setting import settings
 from app.core.exceptions import CustomException
 from app.core.logger import logger
@@ -34,6 +35,7 @@ from app.plugin.module_product.dianxiaomi_workflow import (
 )
 from app.plugin.module_product.mapping.model import SourceModel
 
+from .dev_ai_proxy import invalidate_proxy, reaches_openai
 from .image_translation import TextRegion, translate_image
 
 QUOTA_ERRORS = {
@@ -421,6 +423,14 @@ async def _english_content(title, names, images, *, redis=None, ambiguous_materi
     )
     if not all(primary):
         raise CustomException(msg="刊登视觉模型未配置完整，请检查 OPENAI_BASE_URL、OPENAI_MODEL 和 OPENAI_API_KEY")
+    model_origin = httpx.URL(primary[0])
+    primary_proxy = config.OPENAI_PROXY_URL.strip()
+    dev_proxy = config.OPENAI_DEV_PROXY_URL.strip()
+    automatic_proxy = (
+        model_origin.scheme == "https" and model_origin.host == "api.openai.com"
+        and model_origin.port in (None, 443) and settings.ENVIRONMENT == EnvironmentEnum.DEV
+    )
+    selected_proxy = None
     prompt = (
         "Prepare an AliExpress listing from the input facts. Return only JSON with keys title, description, variants, images. "
         "Title is printable English within 124 characters. Description is plain English using known facts only. "
@@ -490,7 +500,7 @@ async def _english_content(title, names, images, *, redis=None, ambiguous_materi
     for number, image in enumerate(images, 1):
         content.extend([{"type": "text", "text": f"Image {number}"},
                         {"type": "image_url", "image_url": {"url": image}}])
-    async def complete(base, model, key, *, primary_request=False, repair=None, prior=None):
+    async def complete(base, model, key, *, primary_request=False, repair=None, prior=None, proxy_override=None):
         timeout = httpx.Timeout(45, connect=6)
         options = {}
         target = httpx.URL(base)
@@ -498,7 +508,7 @@ async def _english_content(title, names, images, *, redis=None, ambiguous_materi
             # Keep fallback requests (including format repairs) off system and OpenAI proxies.
             options["http_client"] = httpx.AsyncClient(trust_env=False, timeout=timeout)
         elif target.scheme == "https" and target.host == "api.openai.com" and target.port in (None, 443):
-            proxy = config.OPENAI_PROXY_URL.strip()
+            proxy = primary_proxy if proxy_override is None else proxy_override
             try:
                 if proxy:
                     address = httpx.URL(proxy)
@@ -538,19 +548,36 @@ async def _english_content(title, names, images, *, redis=None, ambiguous_materi
             try:
                 return await send()
             except APIConnectionError:
-                if repair or not primary_request:
+                if repair or not primary_request or proxy_override is not None:
                     raise
                 return await send()
+
+    async def primary_completion():
+        nonlocal selected_proxy
+        if not automatic_proxy:
+            return await complete(*primary, primary_request=True)
+        for proxy in dict.fromkeys((primary_proxy, dev_proxy)):
+            if not proxy or not await reaches_openai(proxy):
+                continue
+            try:
+                result = await complete(*primary, primary_request=True, proxy_override=proxy)
+            except APIConnectionError:
+                invalidate_proxy(proxy)
+                continue
+            selected_proxy = proxy
+            logger.info("开发刊登 AI 使用 {}", "OPENAI_PROXY_URL" if proxy == primary_proxy else "OPENAI_DEV_PROXY_URL")
+            return result
+        raise APIConnectionError(request=httpx.Request("POST", primary[0]))
 
     try:
         try:
             active = primary
-            response = await complete(*primary, primary_request=True)
+            response = await primary_completion()
         except (APIConnectionError, APIStatusError) as exc:
             if isinstance(exc, APIConnectionError):
                 if not all(fallback):
                     raise
-                reason = "主用刊登 AI 网络重试后仍失败"
+                reason = "开发环境的刊登 AI 代理均不可用" if automatic_proxy else "主用刊登 AI 网络重试后仍失败"
             elif exc.status_code in (402, 429) and (exc.code in QUOTA_ERRORS or exc.type in QUOTA_ERRORS):
                 reason = "主用刊登 AI 额度已用完"
             else:
@@ -575,7 +602,7 @@ async def _english_content(title, names, images, *, redis=None, ambiguous_materi
                 reply = category_reply(response)
                 prior = getattr(reply.message, "content", None) if reply else None
                 corrected = await complete(*active, primary_request=active is primary, repair=exc.msg,
-                                           prior=prior if isinstance(prior, str) else None)
+                                           prior=prior if isinstance(prior, str) else None, proxy_override=selected_proxy)
                 return selected_category(corrected, category_choices, attempt=2)
         output = _parse_content(response, names, len(images), image_only)
         if output.failures:
@@ -584,7 +611,7 @@ async def _english_content(title, names, images, *, redis=None, ambiguous_materi
             try:
                 prior = response.choices[0].message.content if getattr(response, "choices", None) else None
                 corrected = await complete(*active, primary_request=active is primary, repair=details[:900],
-                                           prior=prior if isinstance(prior, str) else None)
+                                           prior=prior if isinstance(prior, str) else None, proxy_override=selected_proxy)
                 repaired = _parse_content(corrected, names, len(images), image_only, output)
                 if "响应" not in repaired.failures:
                     output = repaired

@@ -82,7 +82,7 @@
       max-height="255"
       @selection-change="selectSources"
     >
-      <ElTableColumn type="selection" width="50" />
+      <ElTableColumn type="selection" width="50" align="center" />
       <ElTableColumn label="主图" width="68" align="center">
         <template #default="{ row }">
           <ElImage v-if="row.image" :src="row.image" class="source-image" fit="contain" lazy referrerpolicy="no-referrer" alt="" />
@@ -149,7 +149,7 @@
     <div v-if="skuProduct" v-loading="variantsLoading" class="sku-selection-panel">
       <ListingPowerSelect v-model="powerDraft" />
       <ElScrollbar max-height="230px" class="sku-selection-list">
-        <ElCheckboxGroup v-model="checkedSkus">
+        <ElCheckboxGroup v-model="checkedSkus" @change="skuDraftChanged = true">
           <div v-for="sku in skuOptions" :key="sku.sku_code">
             <ElCheckbox :value="sku.sku_code" :disabled="(sku.stock ?? 0) <= 0" class="sku-checkbox">
               <span class="sku-choice">
@@ -162,14 +162,18 @@
         <ElEmpty v-if="!variantsLoading && !skuOptions.length" description="没有可选规格" />
       </ElScrollbar>
       <ElSpace>
-        <ElButton :disabled="!checkedSkus.length || checkedSkus.length > 100 || variantsLoading" @click="saveSkuSelection()">
-          确认 SKU
+        <ElButton
+          v-if="skuDraftChanged || powerDraft !== powerChoices[skuKey(skuProduct)]"
+          :disabled="!checkedSkus.length || checkedSkus.length > 100 || variantsLoading"
+          @click="saveSkuSelection()"
+        >
+          应用规格设置
         </ElButton>
         <ElButton
           :disabled="!checkedSkus.length || checkedSkus.length > 100 || variantsLoading || preparingSkus.has(skuKey(skuProduct))"
           @click="saveSkuSelection(true)"
         >
-          确认并生成刊登资料
+          生成刊登资料
         </ElButton>
         <ElButton @click="closeSkuSelection">取消</ElButton>
       </ElSpace>
@@ -213,6 +217,9 @@
     <div v-if="storeIds.length" role="status" class="selected-stores">
       本次提交 {{ storeIds.length }} 家店铺：{{ selectedShopNames.join("、") }}
     </div>
+    <div v-if="sourceIds.length || poolIds.length" class="selected-stores">
+      勾选的商品默认采集全部有库存的 SKU。手动筛选过的商品按所选 SKU 采集。
+    </div>
     <ElSpace wrap class="workflow-actions">
       <ElSwitch
         :model-value="queue?.enabled ?? false"
@@ -251,7 +258,7 @@
                   <ElImage v-if="row.image" :src="row.image" class="source-image" fit="contain" lazy referrerpolicy="no-referrer" alt="" />
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="1688 offerId" width="106" align="center">
+              <ElTableColumn label="1688 offerId" width="122" align="center">
                 <template #default="{ row }">
                   <ElLink v-if="offerId(row.source_url)" :href="offerUrl(row.source_url)" target="_blank" rel="noopener noreferrer">
                     {{ offerId(row.source_url) }}
@@ -266,20 +273,20 @@
                 <template #default="{ row }">{{ row.category || "未获取" }}</template>
               </ElTableColumn>
               <ElTableColumn prop="shop.shop_id" label="店小秘店铺" width="94" align="center" />
-              <ElTableColumn label="处理结果" width="72" align="center">
+              <ElTableColumn label="处理结果" width="96" align="center">
                 <template #default="{ row }">{{ resultLabels[row.state] ?? row.state }}</template>
               </ElTableColumn>
-              <ElTableColumn label="未填写项与原因" min-width="188">
+              <ElTableColumn label="未填写项与原因" min-width="188" header-align="center">
                 <template #default="{ row }">
                   <div v-for="(issue, index) in visibleIssues(row as ClaimItem)" :key="index" class="batch-issue">
                     {{ [issue.sku, issue.field, issueReason(issue.message)].filter(Boolean).join(" · ") }}
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn v-if="batch.can_delete" label="操作" width="76" align="center">
+              <ElTableColumn v-if="batch.can_delete" label="操作" width="84" align="center" header-align="center">
                 <template #default="{ row }">
                   <ElButton link type="danger" :disabled="!!deletingId || switching || queueLoading"
-                    @click.stop="deleteVerified(batch.job_id, row as ClaimItem)">删除单项</ElButton>
+                    @click.stop="deleteVerified(batch.job_id, row as ClaimItem)">删除</ElButton>
                 </template>
               </ElTableColumn>
             </ElTable>
@@ -370,6 +377,7 @@ const skuOptions = ref<AliexpressListing["variants"]>([]);
 const powerDraft = ref<string>();
 const powerChoices = ref<Record<string, string | undefined>>({});
 const checkedSkus = ref<string[]>([]);
+const skuDraftChanged = ref(false);
 const skuSelections = ref<Record<string, string[]>>({});
 const variantsLoading = ref(false);
 let skuRequest = 0;
@@ -469,12 +477,20 @@ function closeSkuSelection() {
   ++skuRequest;
   variantsLoading.value = false;
   skuProduct.value = undefined;
+  skuDraftChanged.value = false;
 }
 
 function rememberOpenSelection() {
   if (skuProduct.value && !variantsLoading.value) {
-    powerChoices.value[skuKey(skuProduct.value)] = powerDraft.value;
-    skuSelections.value[skuKey(skuProduct.value)] = [...checkedSkus.value];
+    const key = skuKey(skuProduct.value);
+    powerChoices.value[key] = powerDraft.value;
+    if (skuDraftChanged.value) {
+      if (checkedSkus.value.length === skuOptions.value.filter((sku) => (sku.stock ?? 0) > 0).length) {
+        delete skuSelections.value[key];
+      } else {
+        skuSelections.value[key] = [...checkedSkus.value];
+      }
+    }
   }
 }
 
@@ -489,6 +505,7 @@ async function toggleListingSkus(id: number, fromPool: boolean) {
   const request = ++skuRequest;
   variantsLoading.value = true;
   skuProduct.value = row;
+  skuDraftChanged.value = false;
   powerDraft.value = powerChoices.value[skuKey(row)];
   listing.value = undefined;
   skuOptions.value = [];
@@ -512,8 +529,7 @@ async function saveSkuSelection(preview = false) {
   const key = skuKey(row);
   if (preview && preparingSkus.value.has(key)) return;
   const codes = [...checkedSkus.value];
-  powerChoices.value[key] = powerDraft.value;
-  skuSelections.value[key] = codes;
+  rememberOpenSelection();
   closeSkuSelection();
   if (!preview) return;
   const request = ++previewRequest;
@@ -870,6 +886,7 @@ onBeforeUnmount(() => {
 }
 
 .batch-detail {
+  padding-inline-end: 8px;
   overflow-wrap: anywhere;
 }
 

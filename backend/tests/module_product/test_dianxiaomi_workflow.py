@@ -287,6 +287,78 @@ async def test_listing_requires_shared_openai_configuration(monkeypatch):
     client.assert_not_called()
 
 
+@pytest.mark.parametrize("env,primary_configured,dev_configured,primary_ok,dev_ok,primary_errors,expected", [
+    ("dev", True, True, True, True, False, ["primary"]),
+    ("dev", True, True, False, True, False, ["dev"]),
+    ("dev", True, True, True, True, True, ["primary", "dev"]),
+    ("dev", True, True, False, False, False, ["backup"]),
+    ("dev", False, True, False, True, False, ["dev"]),
+    ("dev", True, False, True, False, False, ["primary"]),
+    ("dev", True, False, False, False, False, ["backup"]),
+    ("dev", False, False, False, False, False, ["backup"]),
+    ("prod", True, True, False, True, False, ["primary"]),
+    ("prod", False, True, False, True, False, ["direct"]),
+])
+async def test_listing_dev_selects_current_proxy(
+    monkeypatch, env, primary_configured, dev_configured, primary_ok, dev_ok, primary_errors, expected,
+):
+    from app.plugin.module_product.capture.config import _CaptureSettings
+
+    base = "https://api.openai.com/v1"
+    primary_proxy = "http://192.0.2.5:7890"
+    dev_proxy = "http://127.0.0.1:7890"
+    monkeypatch.setattr(listing_service, "settings", SimpleNamespace(
+        ENVIRONMENT=env, OPENAI_BASE_URL=base, OPENAI_MODEL="primary", OPENAI_API_KEY="fixture",
+    ))
+    config = _CaptureSettings(
+        _env_file=None, OPENAI_PROXY_URL=primary_proxy if primary_configured else "",
+        OPENAI_DEV_PROXY_URL=dev_proxy if dev_configured else "",
+        OPENAI_FALLBACK_BASE_URL="https://backup.example", OPENAI_FALLBACK_MODEL="backup",
+        OPENAI_FALLBACK_API_KEY="fixture",
+    )
+    monkeypatch.setattr(listing_service, "capture_settings", lambda: config)
+    probe = AsyncMock(side_effect=lambda proxy: {primary_proxy: primary_ok, dev_proxy: dev_ok}[proxy])
+    notify = AsyncMock()
+    monkeypatch.setattr(listing_service, "reaches_openai", probe)
+    monkeypatch.setattr(listing_service, "notify_fallback_switch", notify)
+    monkeypatch.setattr(listing_service.httpx, "AsyncClient", lambda **opts: opts["proxy"] if "proxy" in opts else None)
+
+    called = []
+    output = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+        content='{"title":"Example","description":"Example","variants":[],"images":[]}',
+    ))])
+
+    def client(**options):
+        proxy = options["http_client"]
+        name = {primary_proxy: "primary", dev_proxy: "dev", None: "direct"}[proxy]
+        if options["base_url"] == "https://backup.example":
+            assert proxy is None
+            name = "backup"
+        called.append(name)
+        send = AsyncMock(return_value=output)
+        if name == "primary" and primary_errors:
+            send.side_effect = APIConnectionError(request=httpx.Request("POST", base))
+        wrapper = MagicMock()
+        wrapper.__aenter__.return_value = SimpleNamespace(chat=SimpleNamespace(
+            completions=SimpleNamespace(create=send),
+        ))
+        return wrapper
+
+    monkeypatch.setattr(listing_service, "AsyncOpenAI", client)
+    assert (await listing_service.english_content("Example", [], [])).title == "Example"
+    assert called == expected
+    if "backup" in expected:
+        notify.assert_awaited_once_with(None, "开发环境的刊登 AI 代理均不可用")
+    else:
+        notify.assert_not_awaited()
+    if env == "prod":
+        probe.assert_not_awaited()
+    if not primary_configured:
+        assert all(call.args != (primary_proxy,) for call in probe.await_args_list)
+    if not dev_configured:
+        assert all(call.args != (dev_proxy,) for call in probe.await_args_list)
+
+
 @pytest.mark.parametrize("primary_base,proxy_url", [
     ("https://api.openai.com/v1", "http://proxy.example:7890"),
     ("https://api.openai.com/v1", ""),
@@ -314,7 +386,7 @@ async def test_listing_retries_network_failures_and_uses_backup_for_network_or_q
     from app.plugin.module_product.capture.config import _CaptureSettings
 
     shared = SimpleNamespace(
-        OPENAI_BASE_URL=primary_base, OPENAI_MODEL="primary", OPENAI_API_KEY="test-primary",
+        ENVIRONMENT="prod", OPENAI_BASE_URL=primary_base, OPENAI_MODEL="primary", OPENAI_API_KEY="test-primary",
     )
     config = _CaptureSettings(
         _env_file=None, OPENAI_FALLBACK_BASE_URL="https://fallback.example",
@@ -3036,6 +3108,28 @@ async def test_required_size_does_not_guess_or_partially_replace():
         english_size("同名", [SimpleNamespace(source_name="同名", name=name) for name in ("A", "B")])
 
 
+def test_mapped_swatches_match_complete_rows_despite_platform_english_labels():
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import mapped_swatch_positions
+
+    rows = [{"names": ["浅绿色（Light green） (原始浅蓝规格（对）)"]}, {"names": ["示例+红（对）"]}]
+    options = [
+        {"names": ["示例+红 (对)"], "checked": True},
+        {"names": ["浅绿色(Light green)"], "checked": True},
+    ]
+    assert mapped_swatch_positions(rows, options) == [1, 0]
+
+
+def test_mapped_swatches_refuse_ambiguous_labels_and_dimension_options():
+    from app.plugin.infra.crawler.product_jobs.aliexpress_pending import mapped_swatch_positions
+    from app.plugin.module_product.dianxiaomi_workflow import ListingIncomplete
+
+    options = [{"names": ["黑色"], "checked": True}, {"names": ["黑色（black）"], "checked": True}]
+    with pytest.raises(ListingIncomplete):
+        mapped_swatch_positions([{"names": ["黑色"]}, {"names": ["浅黑色"]}], options)
+    with pytest.raises(ListingIncomplete):
+        mapped_swatch_positions([{"names": ["黑色 / L"]}, {"names": ["黑色 / S"]}], options)
+
+
 def test_mapped_sku_identity_prefers_source_id_and_survives_library_rename():
     from app.plugin.infra.crawler.product_jobs.aliexpress_pending import match_mapped_variants
     from app.plugin.module_product.dianxiaomi_workflow import ListingVariant
@@ -3046,7 +3140,7 @@ def test_mapped_sku_identity_prefers_source_id_and_survives_library_rename():
     ]
     rows = [
         {"names": ["New B", "旧名A"], "source_sku_id": "1688-999"},
-        {"names": ["原始名称 (蓝)"]},
+        {"names": ["浅绿色（Light green） (原始名称（蓝）)"]},
         {"names": ["店小秘中的另一名称"], "source_sku_id": "1688-001"},
     ]
     assert match_mapped_variants(rows, chosen) == [2, 1]

@@ -512,6 +512,53 @@ def variant_name_key(value):
     return re.sub(r"\s*([()])\s*", r"\1", text).casefold()
 
 
+def variant_source_label(value):
+    key = variant_name_key(value)
+    original, separator, note = key.rpartition("(")
+    if separator and re.search(r"[\u3400-\u9fff]", original) and re.fullmatch(r"[a-z][a-z -]*\)", note):
+        return original
+    return key
+
+
+def mapped_row_parts(value):
+    """Split a platform label followed by its parenthesized original SKU name."""
+    key = variant_name_key(value)
+    if not key.endswith(")"):
+        return key, ""
+    depth = 0
+    for index in range(len(key) - 1, -1, -1):
+        if key[index] == ")":
+            depth += 1
+        elif key[index] == "(":
+            depth -= 1
+            if depth == 0:
+                prefix = key[:index]
+                if prefix.endswith(")") and index < len(key) - 2:
+                    return prefix, key[index + 1:-1]
+                break
+    return key, ""
+
+
+def mapped_swatch_positions(rows, options):
+    """Match each complete SKU row to one checked selector before changing any selector."""
+    active = {index: variant_source_label(option["names"][0])
+              for index, option in enumerate(options) if option["checked"]}
+    active_labels = set(active.values())
+    row_labels = []
+    for row in rows:
+        full = variant_source_label(row["names"][0])
+        platform, _ = mapped_row_parts(row["names"][0])
+        row_labels.append(full if full in active_labels else variant_source_label(platform))
+    if (not all(row_labels) or len(set(row_labels)) != len(rows)
+            or len(active_labels) != len(active)
+            or set(row_labels) != active_labels):
+        raise ListingIncomplete(ListingIssue(
+            field="变种", message="店小秘规格选项无法与完整 SKU 行一一对应，未保存",
+        ))
+    option_positions = {label: index for index, label in active.items()}
+    return [option_positions[label] for label in row_labels]
+
+
 def match_mapped_variants(rows, variants):
     """Return one distinct page row per selected variant, in selection order."""
     positions = []
@@ -522,7 +569,8 @@ def match_mapped_variants(rows, variants):
         for index, row in enumerate(rows):
             labels = {variant_name_key(label) for label in [*row["names"], row.get("code")]}
             # The mapped Color label can add an English gloss to an exact source value.
-            mapped_labels = {re.sub(r"(?<=[\u3400-\u9fff])\([a-z][a-z -]*\)$", "", label) for label in labels}
+            mapped_labels = {variant_source_label(label) for label in labels}
+            mapped_labels.update(original for label in labels if (original := mapped_row_parts(label)[1]))
             identifiers = (
                 (variant.source_sku_id, row.get("source_sku_id")),
                 (variant.source_spec_id, row.get("source_spec_id")),
@@ -1230,17 +1278,11 @@ class ListingForm:
                 field="变种", message=f"店小秘有 {len(rows)} 个规格，未找到逐个对应的规格勾选控件，未保存",
             ))
         # A selected option must represent a full SKU, not a single dimension of a combination.
-        labels = [variant_name_key(" ".join(row["names"])) for row in rows]
-        row_names = set(labels)
-        option_names = {variant_name_key(options[index]["names"][0]) for index in active}
-        if not row_names or "" in row_names or row_names != option_names or len(row_names) != len(rows):
-            raise ListingIncomplete(ListingIssue(
-                field="变种", message="店小秘规格选项无法与完整 SKU 行一一对应，未保存",
-            ))
-        keep = {labels[position] for position in positions}
+        matched_options = mapped_swatch_positions(rows, options)
+        keep = {matched_options[position] for position in positions}
         expected = options.copy()
         for index in active:
-            if variant_name_key(options[index]["names"][0]) in keep:
+            if index in keep:
                 continue
             if await self.mapped_swatch_rows(swatches) != expected:
                 raise ListingIncomplete(ListingIssue(field="变种", message="筛选期间规格选项发生变化，未保存"))
@@ -1285,7 +1327,15 @@ class ListingForm:
         if self.native_mapping:
             await self.wait_variant_rows(len(variants), controls, allow_extra=True)
             if await sku_rows.count() > len(variants):
-                await self.prune_mapped_variants(variants, swatches, sku_rows)
+                if self.failure_screenshots:
+                    target = swatches.first if await swatches.count() else table
+                    before = await self.failure_screenshots.before(self.page, target=target)
+                try:
+                    await self.prune_mapped_variants(variants, swatches, sku_rows)
+                except ListingIncomplete:
+                    if self.failure_screenshots:
+                        await self.failure_screenshots.failed(self.page, "筛选映射后规格", before, target=target)
+                    raise
         await self.wait_variant_rows(len(variants), controls)
 
         def row_keys(rows):
