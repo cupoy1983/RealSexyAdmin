@@ -96,6 +96,8 @@ def _layout_space(image, box, background, vertical, occupied):
     protected = Image.new("L", pixels.size)
     draw = ImageDraw.Draw(protected)
     for x, y, end_x, end_y in occupied:
+        if end_x <= x or end_y <= y:
+            continue
         draw.rectangle((x - strip[0], y - strip[1], end_x - strip[0] - 1, end_y - strip[1] - 1),
                        fill=255)
     start, end = (top, bottom) if vertical else (left, right)
@@ -403,12 +405,12 @@ def _complete_label(image, box, background, vertical, count, occupied):
     return left, top, right, end
 
 
-def _panel_fit(draw, text, w, h, *, minimum=14):
+def _panel_fit(draw, text, w, h, *, minimum=14, single_limit=None):
     """Try balanced line breaks in reading coordinates, including rotated strips."""
     from PIL import ImageFont
     from textwrap import wrap
 
-    words = text.split()
+    words = [] if single_limit else text.split()
     options = [text]
     splits = sorted(range(1, len(words)), key=lambda k: abs(2 * len(" ".join(words[:k])) - len(text)))
     options.extend(" ".join(words[:k]) + "\n" + " ".join(words[k:]) for k in splits[:4])
@@ -416,7 +418,7 @@ def _panel_fit(draw, text, w, h, *, minimum=14):
         if len(words) >= lines:
             options.append("\n".join(wrap(text, -(-len(text)//lines), break_long_words=False,
                                            break_on_hyphens=False)))
-    low, high = minimum, min(h * 2, 320)
+    low, high = minimum, min(single_limit or h * 2, h * 2, 320)
     best = None
     while low <= high:
         size = (low + high) // 2
@@ -699,6 +701,40 @@ def _record_text(trace, label, area, size, bounds, vertical):
                  text_box_px=[left+x*sx, top+y*sy, left+r*sx, top+b*sy])
 
 
+def _horizontal_panel(draw, artwork, area, box, occupied, text, short_text, scale, fixed, guard):
+    """Measure the full safe strip, then reserve only the width the label needs."""
+    from statistics import median
+
+    left, top, right, bottom = area
+    before = after = 0
+    if not fixed:
+        x, _, r, _ = box
+        # Sample above and below the source so adjacent numbers do not set the background.
+        rim = [artwork.getpixel((col, row)) for row in (top, bottom-1) for col in range(x, r)]
+        background = tuple(round(median(channel)) for channel in zip(*rim, strict=True))
+        ink = _cover_strokes(artwork, box, background, occupied)
+        x, r = max(left, ink[0]), min(right, ink[2])
+        (before, after), _ = _layout_space(artwork, (x, top, r, bottom), background, False, occupied)
+        left, right = max(left, x-before), min(right, r+after)
+        before -= x-left
+        after -= right-r
+    width = right-left-2*guard
+    h = (bottom-top)*scale
+    limit = max(24, round((box[3]-box[1])*scale*1.2))
+    available = (width+before+after)*scale
+    for label, compression in ((text, 1), (text, .8), (short_text, .8)):
+        if not label:
+            continue
+        fit = _panel_fit(draw, label, available/compression, h, minimum=24, single_limit=limit)
+        if not fit:
+            continue
+        x0, _, x1, _ = fit[3]
+        extra = max(0, min(before+after, (x1-x0+scale-1)//scale+8-width))
+        shift = _expansion_shift(extra, before, after, before, after, False, None)
+        return (left-shift, top, right+extra-shift, bottom), fit
+    return (left-before, top, right+after, bottom), None
+
+
 def _render_caption(image, artwork, box, occupied, text, vertical, short_text=None, *, frame=None, trace=None, expanded=False):
     """Keep an existing frame intact or place a new panel over unframed lettering."""
     from math import ceil
@@ -769,18 +805,26 @@ def _render_caption(image, artwork, box, occupied, text, vertical, short_text=No
     if vertical:
         width, height = height, width
     scale = 2
+    draw = ImageDraw.Draw(Image.new("L", (1, 1)))
+    fit = None
+    if not vertical and len(text.split()) > 1:
+        area, fit = _horizontal_panel(draw, artwork, area, box, occupied, text, short_text,
+                                    scale, bool(frame), side_guard if narrow_frame else 0)
+        left, top, right, bottom = area
+        width = right-left
     w, h = width * scale, height * scale
     patch = Image.new("RGBA", (w, h))
-    draw = ImageDraw.Draw(patch)
     fit_width = (width - 2 * side_guard) * scale if narrow_frame else w
     # Only compress the glyphs, never the panel or its ornaments.
     target = max(24, round(h * .45))
-    fit = _panel_fit(draw, text, fit_width, h, minimum=24)
-    if not fit or fit[0] < target:
+    single = fit is not None
+    if not fit:
+        fit = _panel_fit(draw, text, fit_width, h, minimum=24)
+    if not single and (not fit or fit[0] < target):
         squeezed = _panel_fit(draw, text, fit_width * 1.25, h, minimum=24)
         if squeezed and (not fit or squeezed[0] > fit[0]):
             fit = squeezed
-    if short_text and (not fit or fit[0] < target):
+    if not single and short_text and (not fit or fit[0] < target):
         compact = _panel_fit(draw, short_text, fit_width * 1.25, h, minimum=24)
         if compact and (not fit or compact[0] > fit[0]):
             fit = compact
@@ -793,6 +837,7 @@ def _render_caption(image, artwork, box, occupied, text, vertical, short_text=No
         raise ValueError("translation does not fit the text region")
     _, label, font, (x0, y0, x1, y1) = fit
     if not frame:
+        draw = ImageDraw.Draw(patch)
         radius = min(18, max(4, round(min(width, height) * .11))) * scale
         stroke = max(1, min(2, round(min(width, height) * .015))) * scale
         draw.rounded_rectangle((0, 0, w-1, h-1), radius=radius, fill="#35191d",

@@ -3054,17 +3054,35 @@ def test_plain_caption_uses_short_translation_but_preserves_measurements():
             assert image.crop(guard).tobytes() == source.crop(guard).tobytes()
 
 
-def test_tiny_strip_expands_and_wraps_full_translation():
+def test_horizontal_panel_expands_before_wrapping_and_keeps_adjacent_numbers():
+    from PIL import Image, ImageDraw
+    from app.plugin.module_product.dianxiaomi.image_translation import _render_caption
+
+    source = Image.new("RGB", (460, 70), "white")
+    box = (180, 23, 240, 43)
+    ImageDraw.Draw(source).text((149, 25), "88g", fill="black")
+    image, trace = source.copy(), {}
+    _render_caption(image, source, box, [box], "Including product", False, "Included", trace=trace)
+    assert trace["label"] == "Including product"
+    assert trace["draw_box_px"][2] > 280
+    assert image.crop((0, 0, 170, 70)).tobytes() == source.crop((0, 0, 170, 70)).tobytes()
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_tiny_strip_wraps_only_when_horizontal_space_is_blocked(blocked):
     from PIL import Image
     from app.plugin.module_product.dianxiaomi.image_translation import _render_caption
 
     image = Image.new("RGB", (400, 200))
     trace = {}
     text = "Width 12 cm Height 20 cm"
-    _render_caption(image, image.copy(), (170, 95, 230, 105), [], text, False,
+    guards = [(0, 0, 150, 200), (250, 0, 400, 200)] if blocked else []
+    _render_caption(image, image.copy(), (170, 95, 230, 105), guards, text, False,
                     frame=(165, 94, 235, 106), trace=trace)
     assert trace["draw_box_px"][0] < 165
-    assert "\n" in trace["label"]
+    assert ("\n" in trace["label"]) == blocked
+    if blocked:
+        assert trace["draw_box_px"][0] >= 150 and trace["draw_box_px"][2] <= 250
     assert trace["label"].replace("\n", " ") == text
 
 
